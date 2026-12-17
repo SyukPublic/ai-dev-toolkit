@@ -44,6 +44,13 @@
       "description": "DPDK dataplane C/C++ engineering skill: hot-path packet-processing code, mbuf-ownership and performance review, mempool/queue sizing, and evidence-first tuning of systems that miss their packets-per-second target",
       "category": "development",
       "author": { "name": "Roman Halas" }
+    },
+    {
+      "name": "cpp-engineering",
+      "source": "./plugins/cpp-engineering",
+      "description": "General C++ style skill for modern C++ (C++20): naming, headers, interfaces, ownership and lifetime, error handling, concepts, ranges and formatting, basic concurrency, and style review that puts the project's own rules first",
+      "category": "development",
+      "author": { "name": "Roman Halas" }
     }
   ]
 }
