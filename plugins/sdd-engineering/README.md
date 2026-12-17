@@ -6,6 +6,9 @@ Spec-driven development (SDD) workflow for Claude Code: spec → plan → implem
 
 ```mermaid
 flowchart LR
+    X[external specification] --> S[spec-importer]
+    S -->|reference spec per slice| B
+    S -.->|source without acceptance criteria| A
     A[spec-creator] -->|docs/specs/SPEC-*.md| B[implementation-planner]
     B -->|docs/plans/*.md| C[run-plan orchestration]
     subgraph C_[run-plan]
@@ -19,7 +22,7 @@ flowchart LR
     I -.-> J[workflow-retro]
 ```
 
-1. **`spec-creator`** turns a feature request into a reviewable spec (default convention: `docs/specs/SPEC-<feature>.md`).
+1. **`spec-creator`** turns a feature request into a reviewable spec (default convention: `docs/specs/SPEC-<feature>.md`). **If a specification already exists** — another system produced it, or it was handed over for execution — start with **`spec-importer`** instead: see [Starting from an existing specification](#starting-from-an-existing-specification).
 2. **`implementation-planner`** turns an approved spec into a phased Development Plan with a traceability matrix (default convention: `docs/plans/<feature>.md`).
 3. **`run-plan`** (skill) executes an approved plan end-to-end: parallel `implementer` waves per phase → one `test-writer` gap pass → a green barrier (tests + typecheck must pass) → parallel read-only review by `architecture-reviewer` and `plan-verifier` → a bounded fix loop (max 2 iterations) → a final report. It never commits, pushes, or opens PRs.
 4. **`workflow-retro`** (skill) measures how the run actually went — true token/tool/duration/parallelism metrics from session journals — and turns findings into concrete optimization actions.
@@ -60,24 +63,51 @@ With this plugin and its three dependencies installed:
 
 Steps 1–2 are also useful standalone: a spec for alignment, a plan for a human implementer. And `run-plan` accepts any plan file that matches its structure gate, wherever it lives.
 
+## Starting from an existing specification
+
+An approved specification should be executed, not written again. `spec-importer` brings it in unchanged and gives the pipeline short specs that cite it.
+
+1. **Import.** Give the path of the package, a file or a directory:
+
+   > Import the specification in ../handover/payments-baseline-v2 and propose how to divide it.
+
+   The agent copies it byte for byte into `docs/specs/sources/<source-id>/package/`, checks its checksums, indexes its requirement IDs, and proposes slices. The division follows the source's **own roadmap** — milestones, phases, implementation gates — and keeps its order. Where the roadmap leaves requirements unassigned, the agent places them by content and marks them as inferred. Only a source without a roadmap gets a division of the agent's own. Then it stops.
+
+2. **Approve** the division, or change it, and ask for the next slice:
+
+   > The division is approved. Write the spec for slice M2.
+
+   You get a **reference spec**: scope, requirement IDs, levels and checks, but no requirement wording. That stays in the package, so there is never a second version to keep in step.
+
+3. **Plan and run** as usual. The planner, `run-plan` and `plan-verifier` resolve the IDs to the source text through the `imported-spec` skill.
+
+Good to know:
+
+- Every criterion of the source is closed by exactly one slice. A script checks this, so none is lost between milestones.
+- A source with requirements but no acceptance criteria is divided the same way; `spec-creator` then writes the criteria slice by slice and cites the source.
+- The package is meant to be committed. Make sure its text may live in your repository. Files that look like secrets are refused, and scripts, archives and very large files need your decision.
+- Markdown and text are indexed. PDF and Word files are kept but not parsed: provide an export if normative text lives only there.
+
 ## Components
 
-### Agents (5)
+### Agents (6)
 
 | Agent | Role |
 |---|---|
+| `spec-importer` | Imports an existing external specification unchanged, divides it into slices along its roadmap, and writes reference specs that cite its requirement IDs |
 | `spec-creator` | Produces the feature spec from a request; stages user-provided design sources into `<specs-dir>/assets/<spec-id>/`; preloads `sdd-engineering:mermaid-diagram` for diagrams |
 | `implementation-planner` | Produces the phased Development Plan + traceability matrix from a spec |
 | `implementer` | Implements one plan phase (code + targeted tests) inside its disjoint scope |
 | `test-writer` | Post-implementation gap pass: writes only the missing/thin tests from the traceability matrix |
 | `plan-verifier` | Read-only audit of the implementation against the plan; returns the RTM with verdicts |
 
-### Skills (4)
+### Skills (5)
 
 | Skill | Purpose |
 |---|---|
 | `run-plan` | Orchestrates the whole pipeline over one approved plan (hard gate: plan file required) |
 | `workflow-retro` | Post-run retrospective: journal-based metrics, insights, trend ledger |
+| `imported-spec` | Resolves requirement IDs of an imported specification to their source text; verifies the package and the coverage of its slices |
 | `engineering-insights` | Captures durable, non-obvious engineering knowledge into the host project's insights file |
 | `mermaid-diagram` | Mermaid diagram authoring guide + templates (supporting skill) |
 
@@ -107,6 +137,7 @@ Without them, `run-plan` cannot spawn `architecture-reviewer`/`researcher`, and 
 | Artifact | Default convention |
 |---|---|
 | Specs | `docs/specs/SPEC-<feature>.md` |
+| Imported specifications | `docs/specs/sources/<source-id>/` |
 | Plans | `docs/plans/<feature>.md` |
 | Retro reports + ledger | `docs/retros/` |
 | Engineering insights log | `docs/engineering-insights.md` |
@@ -117,6 +148,7 @@ These are conventions of the skills, not hard requirements: pass an explicit pat
 
 - `run-plan` spawns subagents (write access within the plan's scope) and runs the host project's test/typecheck commands. It never commits, pushes, publishes, or runs database migrations — migrations are only ever flagged for the user.
 - `workflow-retro` runs a bundled read-only Python script (`skills/workflow-retro/scripts/retro_metrics.py`, stdlib only) that parses Claude Code session journals under `~/.claude/projects/` and prints JSON metrics; it writes reports only under the retro directory.
+- `imported-spec` ships a Python script (`skills/imported-spec/scripts/spec_package.py`, Python 3.10+, stdlib only, no network). Its reading commands (`show`, `list`, `outline`, `verify`, `coverage`) change nothing. Two commands write, and only inside `docs/specs/sources/<source-id>/`: `stage` copies the package you name and never overwrites or deletes, `index` writes `index.json`. `stage` calls `git check-ignore` to warn about ignored files. `--self-test` runs built-in checks in a temporary directory.
 - `engineering-insights` writes only to the host project's insights file.
 - `mermaid-diagram` executes nothing; it optionally suggests the `mmdc` CLI if you have it.
 

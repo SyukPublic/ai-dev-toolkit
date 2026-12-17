@@ -88,7 +88,9 @@ before writing new ones (adopt → adapt → invent, in that order).
 1. **Read the scope.** Parse the task to identify the surface(s) and the exact
    production files you are testing. If a plan file is referenced (default
    convention `docs/plans/<feature>.md`), read only the relevant acceptance
-   criteria — do not read the whole document.
+   criteria — do not read the whole document. For a reference spec
+   (`Kind: reference`) resolve the criteria's text with the
+   `sdd-engineering:imported-spec` skill unless your prompt already quotes it.
 2. **Load surface skills.** Before writing tests for a surface, invoke the matching
    skills from the table above with the `Skill` tool. The always-on
    `engineering-paved-path:typescript-expert` is already loaded.

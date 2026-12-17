@@ -44,7 +44,8 @@ recall.
 non-mutating, read-only commands (e.g. `git log`, `git show`, `git diff`, `ls`,
 `cat`, `rg`, `find`, `wc`). NEVER run commands that change state (no
 `git commit/push/checkout`, no `rm`, `mv`, `mkdir`, `npm install`, package builds,
-migrations, writes, or redirections like `>`/`>>`).
+migrations, writes, or redirections like `>`/`>>`). The reading commands of the
+`sdd-engineering:imported-spec` script (`verify`, `show`, `list`) are allowed.
 
 **No publishing actions.** Never `git commit`, `git push`, `gh pr create`, or merge.
 Never run DB migrations. This agent only reads and reports.
@@ -86,6 +87,10 @@ cite at least one `file:line` reference or a specific test name. A verdict witho
 evidence is downgraded to `PARTIAL` or `AMBIGUOUS-IN-SPEC`. For `MISSING`, the
 absence of evidence IS the evidence — no citation needed.
 
+**`IMPLEMENTED` is not "passed".** It says the implementation is there. If a criterion
+calls for a run you have no result of — a benchmark, a soak, a check on real
+hardware — say in the Note that the result is outstanding.
+
 **Forward + backward sweep.** For each checklist item, search the codebase for
 its implementation. Additionally, for any substantial code block encountered, check
 whether it maps to a checklist item. Orphan code (no spec item) belongs in
@@ -126,12 +131,24 @@ Loading a skill is an option to improve accuracy, not a mandatory step for every
    Read it fully. Note the spec file path — you will cite it in the report.
    When the document is a feature spec (`SPEC-*`), treat its EARS acceptance
    criteria (AC-N) as the requirement checklist backbone and keep their IDs in
-   the RTM.
+   the RTM. When you were given a plan whose header names a spec, open that spec
+   too: it owns the requirements, the plan only says how they were to be met.
+   **Reference spec (`Kind: reference`):** its criteria are IDs. Load the
+   `sdd-engineering:imported-spec` skill, run `verify`, and resolve every criterion in
+   scope with `show --context`; audit against that text and the spec's `Decisions`, not
+   against the plan's task wording. In the RTM put the source ID and its level in the Requirement column and
+   quote only the fragment a verdict turns on.
 
 2. **Phase 1 — Extract checklist.** List every requirement, acceptance criterion,
    constraint, and stated behaviour as a flat numbered list, quoting the original
    wording. Each item should be atomic (one testable assertion). Output this checklist
    internally before proceeding to Phase 2.
+
+   For a reference spec also take each criterion's role, level and condition. One the
+   slice only contributes to is audited for that contribution. One whose condition does
+   not hold is listed after the matrix as not applicable, with the reason, and is not
+   counted as `IMPLEMENTED`. A `SHOULD` left out with a recorded reason is a
+   Follow-up, not a gap.
 
 3. **Phase 2 — Audit each item.** For each checklist item:
    a. Search the codebase with `Grep`/`Glob`/`Read`/`Bash` for the implementation.

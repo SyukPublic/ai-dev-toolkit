@@ -47,7 +47,9 @@ filling the `{{placeholders}}`.
 2. **Validate structure.** The file must contain: `Execution mode`, `## Tasks`
    with task lines shaped `- [ ] T<n> … → AC-… → test_…`, and a
    `## Traceability matrix`. Invalid → STOP; advise re-running
-   `implementation-planner`.
+   `implementation-planner`. (For a reference spec the AC may carry the source's
+   own prefix, `AC-L2-001`, and the last field may be the check the source
+   assigns, `U-L2-001` or `review: …`.)
 3. **Approval proxy.** Plans carry no Status field: an explicitly passed path +
    no open BLOCKING questions inside the plan counts as approved. Blocking open
    questions found → STOP and surface them.
@@ -60,33 +62,40 @@ filling the `{{placeholders}}`.
 2. **Read the plan fully.** Extract: execution mode, phases with
    `depends on:` / `parallel-safe` markers, per-phase `Disjoint scope`,
    `Shared scaffold (context pack)`, the traceability matrix (RTM).
-3. **E2e prerequisites probe (only when the plan contains e2e tasks).** BEFORE
+3. **Resolve the spec.** Take the spec path from the plan's header; the reviewer
+   needs it (a plan that names no spec carries its own criteria — go on with the
+   plan alone). If the spec says `Kind: reference`, load the
+   `sdd-engineering:imported-spec` skill and run `verify` (a changed source
+   package → STOP), then resolve the criteria of every phase with `show
+   --context`. Subagents get that text in their prompts; the plan and other files
+   keep only the IDs.
+4. **E2e prerequisites probe (only when the plan contains e2e tasks).** BEFORE
    Stage 1, probe the prerequisites the host project documents for its e2e
    suite (browser tooling launches, required services reachable, package
    build/install gates approved). Batch ALL missing prerequisites into ONE
    user ask — user-only setup (approvals, privileged installs) discovered
    mid-barrier costs a fail→diagnose→unblock→rerun cycle each.
-4. **Build the dependency graph + initial waves** (multi-agent mode):
+5. **Build the dependency graph + initial waves** (multi-agent mode):
    topologically order phases by `depends on:`; phases with satisfied
    dependencies that are `parallel-safe` with each other form one wave. Waves
    are the INITIAL schedule, not a synchronization barrier — launch is eager
    (see Stage 1). Single-agent mode: one implementer executes the whole plan
    top-to-bottom (no waves, no test-writer partitioning changes — the rest of
    the pipeline is identical).
-5. **Wave-balance gate (multi-agent, BEFORE any spawn).** Estimate each
+6. **Wave-balance gate (multi-agent, BEFORE any spawn).** Estimate each
    phase's relative size (task count + Disjoint-scope file count). Largest
    phase in a wave >2× the median of its wave siblings → do NOT spawn: send
    the plan back for a split — spawn `implementation-planner` with a revision
    request naming the oversized phase (template 7), re-read the revised plan,
    rebuild waves. Oversized phases are usually splittable into disjoint
    sub-phases with zero file overlap.
-6. **Design brief.** Subagents CANNOT see chat attachments. If designs/images
+7. **Design brief.** Subagents CANNOT see chat attachments. If designs/images
    were provided, verbalize them NOW into a textual Design brief (layout,
    components, states, exact copy, colors/spacing where relevant) and embed it
    in every spawn prompt that needs it. Never write "see the attached image".
-7. **Ownership map.** Record phase → `Disjoint scope` files. The fix loop
+8. **Ownership map.** Record phase → `Disjoint scope` files. The fix loop
    routes findings by this map.
-8. `TodoWrite`: one todo per stage + one per phase.
+9. `TodoWrite`: one todo per stage + one per phase.
 
 ## Stage 1 — implementation waves
 
@@ -129,8 +138,8 @@ Spawn BOTH in one message:
 
 - `architecture-reviewer` — scope: all uncommitted changes vs the baseline sha
   (`git diff` + untracked files).
-- `plan-verifier` — the plan path; audits requirement coverage, returns the RTM
-  with verdicts.
+- `plan-verifier` — the plan path, and the spec path when the plan names one;
+  audits requirement coverage, returns the RTM with verdicts.
 
 ## Stage 5 — triage & fix loop (max 2 iterations)
 

@@ -99,7 +99,9 @@ When invoked:
    **Shared scaffold (context pack)** section, take the reusable boilerplate and
    any cited excerpts from THERE — do not re-open the template/convention files
    it was lifted from, and do not rediscover material already cited with
-   `file:line`.
+   `file:line`. If the plan's spec is a reference spec (`Kind: reference`) and your
+   prompt does not already quote the criteria of your tasks, resolve their text with
+   the `sdd-engineering:imported-spec` skill: an ID or a title is not the requirement.
 2. **Load the surface skills.** Before writing code for a surface, invoke the
    matching skills from the table above with the `Skill` tool (the always-on
    `engineering-paved-path:onion-architecture` /

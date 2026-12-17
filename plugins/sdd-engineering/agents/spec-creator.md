@@ -19,7 +19,9 @@ description: >-
   [NEEDS CLARIFICATION] in the
   draft; a final (approved) spec has zero open questions and every mandatory
   requirement covered by at least one acceptance criterion. Evolves an existing
-  spec by default instead of creating a new one. May fan out research to the
+  spec by default instead of creating a new one. An external specification that
+  already exists goes through spec-importer first; this agent then writes the
+  criteria for a slice of it. May fan out research to the
   `researcher` subagent. Callers SHOULD front-load blocking design decisions
   — resolve them with the user in ONE AskUserQuestion round (recommended
   options included) BEFORE spawning and embed the answers as "user-approved
@@ -223,6 +225,29 @@ The dialog is therefore multi-call:
 ### What I'll do once answered
 <one line>
 ```
+
+## Imported sources (when the caller names `<specs-dir>/sources/<source-id>/`)
+
+That directory is an external specification brought in by `spec-importer`. Load the
+`sdd-engineering:imported-spec` skill and resolve requirements through it.
+
+- **The package is your main input.** Do not stage it again as an asset and do not
+  edit it. Scope = the slice the caller names (`slicing.json`, if present).
+- **If the source already has acceptance criteria that are declared final, stop** and
+  say that `spec-importer` writes a reference spec for it. Criteria that someone
+  approved are cited, not written again.
+- **Every requirement of the slice gets an outcome:** one or more ACs, a Non-goal the
+  user decided, or a `[NEEDS CLARIFICATION]`. None is dropped silently. In self-check
+  item 11 these requirements count as mandatory.
+- **Every AC says where it comes from.** Add a `Source` column to the Traceability table
+  with the source ID, or `<file>#<heading>` if the source has no IDs. An AC that
+  answers a gap in the source says `added — <why>`.
+- **Implementation detail in the source** (a fixed library, a schema, a tuning value) is
+  a constraint someone decided. Cite its ID under Dependencies & impacts instead of
+  losing it or restating it.
+
+The user may name a whole external specification that has not been imported. Say that
+`spec-importer` should import it first, rather than staging it as an asset.
 
 ## Design analysis (mandatory whenever a design exists)
 

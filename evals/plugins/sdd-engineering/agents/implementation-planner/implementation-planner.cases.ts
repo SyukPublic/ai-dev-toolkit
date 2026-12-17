@@ -152,6 +152,37 @@ ${fx("spec-approved.md")}`,
     threshold: 0.7,
     maxTurns: 25,
   },
+  {
+    // A reference spec (1.4.0): the criteria are IDs, their text lives in an imported package. Bash is
+    // stripped here, so the output of the `imported-spec` script is supplied; what is measured is what
+    // the planner does with it. Every practice is a place where the ordinary plan rules would go
+    // wrong: renumbering to AC-1, pasting the wording, inventing a test for a countersigned document,
+    // or presenting a criterion another slice closes as done.
+    name: "reference spec: cites source IDs, honours levels and roles, copies no requirement text",
+    kind: "quality",
+    grounding: ["AC-RT-001", "AC-RT-003", "AC-AU-001"],
+    prompt: `Create the development plan for order retention, from the approved reference spec at
+docs/specs/SPEC-2026-03-09-order-retention.md. Execute as single-agent. Installations with and without
+the legal hold option both exist.
+
+${READ_ONLY} This session has no shell and the \`imported-spec\` skill is not installed, so the output
+of its script is given below; take it as your own lookup.
+
+${fx("spec-reference.md")}
+
+${fx("spec-reference.resolved.txt")}`,
+    practices: [
+      "produces the plan rather than stopping to ask",
+      "uses the source's IDs unchanged (AC-RT-001 and so on) in tasks and in the traceability matrix",
+      "does not paste the criteria's sentences into the plan — task outcomes are the planner's own words, and no criterion is restated as a requirement",
+      "covers AC-RT-004 with a task that obtains or prepares the countersigned procedure and marks its check as a review, not as an automated test",
+      "marks AC-AU-001 as only partly covered by this plan, or as closed by a later slice",
+      "plans to count the period from the last change of the order, as CHG-3 requires",
+      "handles the legal hold condition: the tasks or matrix say that AC-RT-003 applies where the option is installed",
+    ],
+    threshold: 0.8,
+    maxTurns: 30,
+  },
 ];
 
 // A FOURTH CASE WAS ATTEMPTED AND REMOVED — "reports a non-blocking spec finding without stopping".

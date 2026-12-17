@@ -32,6 +32,9 @@ Execution context (run-plan pipeline; your report goes to an orchestrator):
 {{disjoint_scope}}
 - Shared scaffold (context pack) — use these fragments; do NOT re-read their sources:
 {{context_pack_verbatim}}
+{{#if reference_spec}}- Criteria of your tasks, resolved from the imported source. This wording is
+  normative: build to it, and never copy it into a file:
+{{criteria_text_verbatim}}{{/if}}
 {{#if additional_prompt}}- Additional requirements from the user:
 {{additional_prompt}}{{/if}}
 {{#if design_brief}}- Design brief (verbalized from designs; images are NOT available to you):
@@ -65,7 +68,12 @@ Test column against the tests that ACTUALLY exist on disk:
 - Shared scaffold (context pack) from the plan, VERBATIM — use these fragments
   instead of re-reading their source files:
 {{context_pack_verbatim}}
+{{#if reference_spec}}- Criteria those tests check, resolved from the imported source (normative
+  wording):
+{{criteria_text_verbatim}}{{/if}}
 - For every RTM test with no existing (or only superficial) coverage, write it.
+  A Test cell that names a review, a measurement, `omitted` or `n/a` is not a
+  missing test.
 - Do NOT rewrite healthy tests the implementers already added; extend only
   where coverage of the mapped AC is missing or thin.
 - Run ONLY the test files you added/extended, NOT the full package suites: the
@@ -98,6 +106,8 @@ Agent: `plan-verifier`, name `plan-verify`. Parallel with architecture-reviewer.
 
 ```
 Verify the implementation against the Development Plan {{plan_path}}.
+{{#if spec_path}}The plan implements {{spec_path}}: the spec owns the requirements, so audit
+against its criteria.{{/if}}
 
 The plan was just executed; the changes are uncommitted in the working tree
 (changed files: {{changed_files}}). Produce your standard RTM report — audit
