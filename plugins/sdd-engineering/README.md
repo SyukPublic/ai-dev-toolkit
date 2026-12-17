@@ -95,7 +95,7 @@ The pipeline is the same for every language. What differs is how much the agents
 | Code | Coding guidance | Tests |
 |---|---|---|
 | TypeScript (React, Next.js, Fastify, Node) | skills of `engineering-paved-path` | Vitest, React Testing Library, the project's e2e suite |
-| C/C++ | your project's rules; for DPDK code also the [`dataplane-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/dataplane-engineering) plugin, **installed separately** | the project's framework, usually GoogleTest through CTest |
+| C/C++ | your project's rules, then the [`cpp-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/cpp-engineering) plugin for C++ style and [`dataplane-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/dataplane-engineering) for DPDK code, both optional and **installed separately** | the project's framework, usually GoogleTest through CTest |
 | Python | your project's rules | pytest |
 
 For C/C++ the pipeline also handles what only compiled code has:
@@ -104,7 +104,7 @@ For C/C++ the pipeline also handles what only compiled code has:
 - **Parallel work.** Implementers that run at the same time build in separate directories, and phases that compile into one target do not run in parallel.
 - **Checks this machine cannot run**, such as a sanitizer build that exists only on Linux, are reported as not run. They are never counted as passed.
 
-Put the configure, build and test commands into your project's `CLAUDE.md` or `AGENTS.md`: the agents take them from there. There is no general C++ or Python coding skill, so write your coding rules down there too.
+Put the configure, build and test commands into your project's `CLAUDE.md` or `AGENTS.md`: the agents take them from there. Write your coding rules down there too: there is no general Python coding skill, and `cpp-engineering` only fills the gaps your own C++ rules leave.
 
 ## Shared work context: `.agent-work/`
 

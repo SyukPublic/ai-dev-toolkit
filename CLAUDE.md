@@ -41,7 +41,7 @@ scripts/                          release automation (prepare-release, tag-relea
 docs/                             PLUGIN-GUIDELINES, RELEASES, SECURITY, DEPENDENCIES, COMPATIBILITY
 ```
 
-### The five plugins and how they compose
+### The six plugins and how they compose
 
 `engineering-paved-path` (8 stack skills) and `research-tools` (`researcher` +
 `brainstormer` agents) are leaves. `architecture-review` (`architecture-reviewer` agent)
@@ -68,6 +68,12 @@ depends on nothing; `implementation-planner`, `implementer` and `test-writer` lo
 for DPDK code **if it is installed**, and go on without it otherwise. It ships three read-only
 helper scripts under `skills/<name>/scripts/`, invoked through `${CLAUDE_SKILL_DIR}`, and no hooks
 or MCP servers.
+`cpp-engineering` (`cpp-style` skill) is the other standalone leaf: general C++ style, targeting C++20,
+used by the same three agents in the same optional way. The name carries no standard on purpose: moving
+to C++23 must not rename the skill. The host project's rules outrank its defaults, and on a packet path
+the DPDK skill outranks it. Every `cpp` block in its `references/` must compile with
+`-std=c++20 -Wall -Wextra -Wpedantic -pedantic-errors` (GCC and Clang, all blocks of one file as one
+translation unit) unless it is marked `BAD`, and cited rule IDs must exist in the C++ Core Guidelines.
 
 Two composition mechanisms that are easy to miss when editing agent definitions:
 

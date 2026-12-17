@@ -194,7 +194,7 @@ touches so implementers apply the same subset.
 |---|---|
 | React / Next.js frontend | `engineering-paved-path:react-frontend-architecture`, `engineering-paved-path:react-best-practices`, `engineering-paved-path:next-best-practices` (+ `engineering-paved-path:react-testing-library` for tests) |
 | Fastify / Node backend | `engineering-paved-path:fastify-best-practices` — `engineering-paved-path:onion-architecture` is already preloaded |
-| C/C++ | `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, if it is installed; otherwise the project's coding rules. Plan per "C/C++ and Python projects" below |
+| C/C++ | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both. Plan per "C/C++ and Python projects" below |
 | Python | the project's coding rules; same section |
 | Cross-cutting (untrusted input, secrets, authz) | `engineering-paved-path:security` is already preloaded |
 | Plan diagrams (optional) | `sdd-engineering:mermaid-diagram` — when a flow / architecture / ER diagram clarifies the plan |

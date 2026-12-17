@@ -21,7 +21,8 @@ evals/
     ├── architecture-review/agents/architecture-reviewer/
     ├── sdd-engineering/agents/{spec-importer,spec-creator}/
     ├── sdd-engineering/workflow/
-    └── dataplane-engineering/skills/dpdk-dataplane-engineering/
+    ├── dataplane-engineering/skills/dpdk-dataplane-engineering/
+    └── cpp-engineering/skills/cpp-style/
 ```
 
 Each suite is a trio: `<name>.eval.ts` (registration), `<name>.cases.ts` (prompts +

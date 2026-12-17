@@ -29,8 +29,9 @@ Then install a plugin:
 | [architecture-review](plugins/architecture-review/README.md) | `architecture-reviewer` — read-only layering/dependency-direction auditor | engineering-paved-path |
 | [sdd-engineering](plugins/sdd-engineering/README.md) | Spec-driven development workflow: spec → plan → implement → verify → retro; starts from a request or from an imported external specification | all three above |
 | [dataplane-engineering](plugins/dataplane-engineering/README.md) | `dpdk-dataplane-engineering` — DPDK dataplane C/C++ engineering: hot-path code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning; three read-only helper scripts | — |
+| [cpp-engineering](plugins/cpp-engineering/README.md) | `cpp-style` — general style for modern C++ (C++20): naming, interfaces, ownership and lifetime, errors, C++20 features and their border to C++23, style review; the project's own rules come first | — |
 
-Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `dataplane-engineering` stands alone: it targets a different stack (C/C++ packet processing) and is installed by name. If it is there, the `sdd-engineering` agents load its skill for DPDK code. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `cpp-engineering` and `dataplane-engineering` stand alone: they target a different stack (C++, and C/C++ packet processing) and are installed by name. If they are there, the `sdd-engineering` agents load their skills for C++ and DPDK code. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 
 ## Permission prompts
 
