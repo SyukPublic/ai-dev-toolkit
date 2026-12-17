@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0 - 2026-12-17
+
+- **The planner, the implementer and the test-writer use a general C++ style skill if it is installed:**
+  `cpp-engineering:cpp-style` from the new `cpp-engineering` plugin. It is not a declared dependency, and
+  the agents go on without it. Your project's coding rules come before it, and for DPDK code the agents
+  still load `dataplane-engineering:dpdk-dataplane-engineering`.
+- `test-writer` names the skill in its working loop, not only in the table of skills. With the table
+  alone it loaded the skill in 0 of 3 real C++ sessions, with the explicit step in 3 of 3.
+- Checked in real sessions on a small C++20 project. With the plugin the planner and the implementer
+  loaded the skill too (one session each); without it the implementer and the test-writer worked as
+  before. The implementer's code compiled with GCC 14 and Clang 18 and passed a check of its acceptance
+  criteria. The existing C++ eval cases of the three agents stay green.
+
 ## 1.6.0 - 2026-12-17
 
 - **New skill `agent-work`: a shared work context in `.agent-work/`, tracked by Git and readable without
