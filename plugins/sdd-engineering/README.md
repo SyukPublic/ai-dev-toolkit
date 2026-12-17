@@ -106,6 +106,35 @@ For C/C++ the pipeline also handles what only compiled code has:
 
 Put the configure, build and test commands into your project's `CLAUDE.md` or `AGENTS.md`: the agents take them from there. There is no general C++ or Python coding skill, so write your coding rules down there too.
 
+## Shared work context: `.agent-work/`
+
+Optional. By default the state of a run lives in the session, and it is gone when the session is. If several people or several AI tools work on a project, ask for a shared work context:
+
+> Set up .agent-work for this project.
+
+```
+.agent-work/
+├── README.md               the rules, for any tool or person
+├── project-context.md      purpose, scope, which documents decide
+├── project-status.md       one row per task
+├── policies/               what may be run, and what may be published
+└── tasks/<task-id>/
+    ├── plan.md  status.md  decisions.md  verification.md  handoff.md
+    └── agents/<role>/      reviewed reports of single agents
+```
+
+Once it exists, the pipeline uses it on its own: the planner writes the plan there, and `run-plan` reads the policies, records every phase as it happens, and leaves a handoff. If a session breaks off, start `run-plan` with the same plan again: it continues with the first unfinished phase.
+
+What to expect:
+
+- **A check has one of six statuses**: `PASSED`, `FAILED`, `BLOCKED`, `NOT RUN`, `WAIVED`, `N/A`. A check that did not run is never `PASSED`, and `WAIVED` needs a recorded decision of the person who may approve it.
+- **Evidence belongs to a commit.** `run-plan` works on uncommitted code, so its results are provisional. After you have committed, ask: *"Confirm the evidence for the task at this commit."* Later code changes make it out of date again.
+- **Requirements are cited, not copied.** The files carry IDs such as `SPEC-2026-04-02-quota/AC-3`.
+- **The policies are yours.** They can restrict what the pipeline does. They cannot allow what it never does: commit, push, migrate.
+- A bundled script checks all this. It needs Python 3.10+ and the full Git history (in CI: `fetch-depth: 0`).
+
+The directory is meant to be committed. In a public repository it is public.
+
 ## Components
 
 ### Agents (6)
@@ -119,13 +148,14 @@ Put the configure, build and test commands into your project's `CLAUDE.md` or `A
 | `test-writer` | Post-implementation gap pass: writes only the missing/thin tests from the traceability matrix (TypeScript, C/C++, Python) |
 | `plan-verifier` | Read-only audit of the implementation against the plan; returns the RTM with verdicts |
 
-### Skills (5)
+### Skills (6)
 
 | Skill | Purpose |
 |---|---|
 | `run-plan` | Orchestrates the whole pipeline over one approved plan (hard gate: plan file required) |
 | `workflow-retro` | Post-run retrospective: journal-based metrics, insights, trend ledger |
 | `imported-spec` | Resolves requirement IDs of an imported specification to their source text; verifies the package and the coverage of its slices |
+| `agent-work` | Keeps the shared work context in `.agent-work/`: project context, policies, and per task status, decisions, verification at a commit, and handoff |
 | `engineering-insights` | Captures durable, non-obvious engineering knowledge into the host project's insights file |
 | `mermaid-diagram` | Mermaid diagram authoring guide + templates (supporting skill) |
 
@@ -156,7 +186,7 @@ Without them, `run-plan` cannot spawn `architecture-reviewer`/`researcher`, and 
 |---|---|
 | Specs | `docs/specs/SPEC-<feature>.md` |
 | Imported specifications | `docs/specs/sources/<source-id>/` |
-| Plans | `docs/plans/<feature>.md` |
+| Plans | `docs/plans/<feature>.md`, or `.agent-work/tasks/<task-id>/plan.md` where that directory exists |
 | Retro reports + ledger | `docs/retros/` |
 | Engineering insights log | `docs/engineering-insights.md` |
 
@@ -167,6 +197,7 @@ These are conventions of the skills, not hard requirements: pass an explicit pat
 - `run-plan` spawns subagents (write access within the plan's scope) and runs the host project's test/typecheck commands. It never commits, pushes, publishes, or runs database migrations — migrations are only ever flagged for the user.
 - `workflow-retro` runs a bundled read-only Python script (`skills/workflow-retro/scripts/retro_metrics.py`, stdlib only) that parses Claude Code session journals under `~/.claude/projects/` and prints JSON metrics; it writes reports only under the retro directory.
 - `imported-spec` ships a Python script (`skills/imported-spec/scripts/spec_package.py`, Python 3.10+, stdlib only, no network). Its reading commands (`show`, `list`, `outline`, `verify`, `coverage`) change nothing. Two commands write, and only inside `docs/specs/sources/<source-id>/`: `stage` copies the package you name and never overwrites or deletes, `index` writes `index.json`. `stage` calls `git check-ignore` to warn about ignored files. `--self-test` runs built-in checks in a temporary directory.
+- `agent-work` ships a Python script (`skills/agent-work/scripts/agent_work.py`, Python 3.10+, stdlib only, no network). `init` and `task` create files below `.agent-work/` and never change an existing one; `check` only reads, and calls `git` to look at commits and status. `--self-test` runs built-in checks in a temporary directory.
 - `engineering-insights` writes only to the host project's insights file.
 - `mermaid-diagram` executes nothing; it optionally suggests the `mmdc` CLI if you have it.
 

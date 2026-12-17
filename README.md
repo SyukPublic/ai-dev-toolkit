@@ -46,7 +46,7 @@ Claude Code keeps installed plugins in its plugin cache (`~/.claude/plugins/cach
   }
   ```
 
-- **Running a bundled script.** Each run asks. Every plugin README states what the plugin executes. The scripts shipped here are read-only, with one exception: when you import an external specification, `sdd-engineering` copies it into your project's specs directory. The dialog's "don't ask again for: `python *`" option would allow every Python command, not just these scripts.
+- **Running a bundled script.** Each run asks. Every plugin README states what the plugin executes. The scripts shipped here are read-only, with two exceptions, both in `sdd-engineering` and both create-only: importing an external specification copies it into your project's specs directory, and setting up a shared work context creates `.agent-work/` from templates. The dialog's "don't ask again for: `python *`" option would allow every Python command, not just these scripts.
 
 Auto mode makes these decisions without asking. A headless `claude -p` session cannot show a prompt, so it denies these reads and script runs unless you pre-approve them with `--allowedTools`.
 

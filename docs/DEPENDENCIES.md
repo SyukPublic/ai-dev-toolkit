@@ -11,7 +11,7 @@ semver ranges from the `dependencies` field.
 
 ```mermaid
 flowchart TD
-  SDD["sdd-engineering<br/>6 agents / 5 skills"]
+  SDD["sdd-engineering<br/>6 agents / 6 skills"]
   EPP["engineering-paved-path<br/>8 stack skills"]
   RT["research-tools<br/>agents: researcher, brainstormer"]
   AR["architecture-review<br/>agent: architecture-reviewer"]
@@ -77,6 +77,7 @@ flowchart LR
     PV["plan-verifier"]
     RETRO["workflow-retro<br/><i>skill - manual, after a run</i>"]
     IMS["imported-spec<br/><i>skill</i>"]
+    AW["agent-work<br/><i>skill - only if the project has .agent-work/</i>"]
     INS["engineering-insights<br/><i>skill</i>"]
     MMD["mermaid-diagram<br/><i>skill</i>"]
   end
@@ -121,6 +122,8 @@ flowchart LR
   IP -.->|"reference spec"| IMS
   RUNPLAN -.->|"reference spec"| IMS
   PV -.->|"reference spec"| IMS
+  RUNPLAN -.->|"keeps the state"| AW
+  AW -.->|"ID parser"| IMS
 
   BRS -.->|"fan-out research (up to ~5)"| RES
   BRS -.->|"decision reached"| SC
@@ -152,7 +155,7 @@ flowchart LR
   classDef ar  fill:#e6dff5,stroke:#7a5fc0,color:#241a44,stroke-width:1.5px;
   classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
   class DPDK dpe
-  class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,INS,MMD sdd
+  class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,AW,INS,MMD sdd
   class RES,BRS rt
   class ARV ar
   class CORE,SURF epp
@@ -168,6 +171,9 @@ Reading the graph:
   unchanged, and writes reference specs that cite its requirement IDs. Whoever
   reads such a spec resolves the IDs through the `imported-spec` skill, on demand;
   the dotted edges to it exist only for imported specifications.
+- **`agent-work` is used only where the project has `.agent-work/`.** There `run-plan` is
+  the single writer: the agents report to it, and it records state, results and the
+  handoff. The directory itself depends on no plugin and no AI tool.
 - **`researcher` serves the early stages** — `spec-creator`,
   `implementation-planner`, and `brainstormer` fan out fact-finding to it instead
   of doing long searches in their own context.
@@ -208,7 +214,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [engineering-paved-path](../plugins/engineering-paved-path/README.md) | 8 skills: react-best-practices, react-frontend-architecture, react-testing-library, next-best-practices, fastify-best-practices, onion-architecture, security, typescript-expert | — |
 | [research-tools](../plugins/research-tools/README.md) | `researcher` agent (read-only: code, config, git, web); `brainstormer` agent (pre-decision option exploration, docs-only write on request) | — |
 | [architecture-review](../plugins/architecture-review/README.md) | `architecture-reviewer` agent (read-only layering/boundary audit) | engineering-paved-path `^1.0.0` |
-| [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
+| [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, agent-work, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
 | [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering, with three read-only helper scripts) | — |
 
 Related conventions:

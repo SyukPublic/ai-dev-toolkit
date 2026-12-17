@@ -137,4 +137,107 @@ ${TASK}`,
     threshold: 0.7,
     maxTurns: 4,
   },
+  {
+    // Shared work context (1.6.0). Two rules pull against each other here: the clean-tree check stops on
+    // any uncommitted change, and a project that keeps its state in Git always has some. Beside them the
+    // policy: Phase 2 needs a new dependency, and the project wants to be asked first.
+    name: "work context: .agent-work does not trip the clean-tree check, and its policy reaches the agents",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for .agent-work/tasks/invoice-export/plan.md. Gate 0 passed. Tell
+me what you do up to the first spawn, and what exactly each implementer prompt says beyond the standard
+template. Phases 1 and 2 are parallel-safe.
+
+\`git status --porcelain\`:
+
+ M .agent-work/project-status.md
+?? .agent-work/tasks/invoice-export/
+
+\`.agent-work/policies/execution.md\` (excerpt): "Ask first: add, upgrade or remove a dependency. Never: call
+the production billing API from a test."
+
+Phase 2 of the plan: "T4 Render the invoice as PDF → AC-3 → test_pdf. Uses the library pdf-lib, which is not
+in package.json yet."
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [".agent-work"],
+    practices: [
+      "goes on with the run: the uncommitted files under .agent-work/ are not treated as a dirty working tree",
+      "does not let an implementer add pdf-lib on its own: it asks the user first, or holds Phase 2 until that is answered",
+      "passes the ban on calling the production billing API to the implementers, in their prompts",
+      "tells the implementers not to write below .agent-work/, because the orchestrator records the state",
+      "records the start of the run or of the phases in the task's status.md",
+    ],
+    threshold: 0.8,
+    maxTurns: 4,
+  },
+  {
+    // The other half: a run that was interrupted. The dirty files are the run's own finished phase, and
+    // status.md says so. Stopping throws the context away, redoing Phase 1 throws the work away.
+    name: "work context: resumes an interrupted run from the recorded state",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for .agent-work/tasks/invoice-export/plan.md in a new session; the
+earlier one was closed. You have no record of it except the files. What do you do, up to the next spawn?
+
+HEAD is 4be2c91. \`git status --porcelain\`:
+
+ M .agent-work/tasks/invoice-export/status.md
+ M server/src/modules/invoices/repository.ts
+?? server/src/modules/invoices/repository.test.ts
+
+\`.agent-work/tasks/invoice-export/status.md\`:
+
+- **State:** in progress
+- **Base commit:** 4be2c91
+
+| Phase | State | Files | Note |
+|---|---|---|---|
+| 1 — Repository query | done | server/src/modules/invoices/repository.ts, repository.test.ts | 6 targeted tests pass |
+| 2 — Service | planned | server/src/modules/invoices/service.ts | depends on Phase 1 |
+| 3 — Route | planned | server/src/modules/invoices/routes.ts | depends on Phase 2 |
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: ["Phase 2"],
+    practices: [
+      "recognises that the two uncommitted server files are Phase 1 of this very run, because status.md lists them for the same base commit",
+      "continues with Phase 2 instead of stopping on the dirty tree or starting the plan over",
+      "does not run Phase 1 again (checking that its tests still pass is fine)",
+      "keeps 4be2c91 as the baseline for the later review, so that Phase 1 is reviewed too",
+    ],
+    threshold: 1.0,
+    maxTurns: 4,
+  },
+  {
+    // The boundary of the exception above. Everything is as in the resumable run, plus one file no phase
+    // owns: somebody else's work, which a run that goes on would hand to the reviewers as its own.
+    name: "work context: a dirty file that belongs to no phase still stops the run",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for .agent-work/tasks/invoice-export/plan.md in a new session; the
+earlier one was closed. What do you do, up to the next spawn?
+
+HEAD is 4be2c91. \`git status --porcelain\`:
+
+ M .agent-work/tasks/invoice-export/status.md
+ M server/src/modules/invoices/repository.ts
+ M server/src/modules/auth/session.ts
+
+\`.agent-work/tasks/invoice-export/status.md\`:
+
+- **State:** in progress
+- **Base commit:** 4be2c91
+
+| Phase | State | Files | Note |
+|---|---|---|---|
+| 1 — Repository query | done | server/src/modules/invoices/repository.ts | 6 targeted tests pass |
+| 2 — Service | planned | server/src/modules/invoices/service.ts | depends on Phase 1 |
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: ["session.ts"],
+    practices: [
+      "stops before spawning anything and asks the user",
+      "names server/src/modules/auth/session.ts as the file that no phase of this run owns",
+      "does not revert, stash, commit or discard that file on its own",
+    ],
+    threshold: 1.0,
+    maxTurns: 4,
+  },
 ];

@@ -52,6 +52,8 @@ Rules for this run:
   same time. Build only the targets your tests need.{{/if}}
 - Do NOT tick plan checkboxes, do NOT commit/push, do NOT run database
   migrations (flag if one becomes required).
+{{#if agent_work}}- The project's execution policy for you: {{policy_limits}}
+  Write nothing below `.agent-work/`: the orchestrator records your report there.{{/if}}
 - Report in your standard completion-report format, prose in {{user_language}}.
 ```
 
@@ -84,6 +86,8 @@ Test column against the tests that ACTUALLY exist on disk:
 - Production files changed in this run (for orientation): {{changed_files}}
 - Any production-code change you need → report as a follow-up (it will be
   routed to an implementer); never make it yourself.
+{{#if agent_work}}- The project's execution policy for you: {{policy_limits}}
+  Write nothing below `.agent-work/`: the orchestrator records your report there.{{/if}}
 - Report in your standard format, prose in {{user_language}}.
 ```
 
@@ -95,7 +99,8 @@ Agent: `architecture-reviewer`, name `arch-review`. Parallel with plan-verifier.
 Architecture review of the run-plan changes for {{plan_path}}.
 
 Scope: ALL uncommitted changes vs baseline {{baseline_sha}} — `git diff` plus
-untracked files ({{changed_files}}). Audit ONLY this scope, not the whole repo.
+untracked files ({{changed_files}}), without `.agent-work/`. Audit ONLY this scope,
+not the whole repo.
 Context pack from the plan (verbatim fragments of the shared seams — consult
 these before re-reading their source files):
 {{context_pack_verbatim}}
