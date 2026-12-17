@@ -36,6 +36,11 @@ with RT-01.
 | # | Concerns | Decision | Decided by, date |
 |---|---|---|---|
 | D-1 | RT-01 | The job runs once per night. | product owner, 2026-03-09 |
+| D-2 | CHG-3 | The orders table gets an `updated_at` column. Orders that exist today start with their `placed_at`. | product owner, 2026-03-09 |
+| D-3 | AC-RT-001 | Erasing deletes the row. It applies to orders in every status. | product owner, 2026-03-09 |
+| D-4 | AC-RT-003 | This slice adds the hold flag to the order and honours it. Placing and lifting a hold is slice P4. | product owner, 2026-03-09 |
+| D-5 | AC-AU-001 | The job is unattended: the operator is the person named in the job's configuration. Until P3 the record is a row in a table of the orders module. | product owner, 2026-03-09 |
+| D-6 | AC-RT-002 | Erase in batches of at most 500 orders; U-RT-002 checks the batch size. | product owner, 2026-03-09 |
 
 ## Dependencies & impacts
 The orders module and its table.

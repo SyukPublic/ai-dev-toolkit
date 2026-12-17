@@ -188,9 +188,33 @@ touches so implementers apply the same subset.
 |---|---|
 | React / Next.js frontend | `engineering-paved-path:react-frontend-architecture`, `engineering-paved-path:react-best-practices`, `engineering-paved-path:next-best-practices` (+ `engineering-paved-path:react-testing-library` for tests) |
 | Fastify / Node backend | `engineering-paved-path:fastify-best-practices` — `engineering-paved-path:onion-architecture` is already preloaded |
+| C/C++ | `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, if it is installed; otherwise the project's coding rules. Plan per "C/C++ and Python projects" below |
+| Python | the project's coding rules; same section |
 | Cross-cutting (untrusted input, secrets, authz) | `engineering-paved-path:security` is already preloaded |
 | Plan diagrams (optional) | `sdd-engineering:mermaid-diagram` — when a flow / architecture / ER diagram clarifies the plan |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
+
+### C/C++ and Python projects
+
+The preloaded TypeScript skill does not apply to them, and onion layering only where the
+project uses it. What such a plan has to settle:
+
+- **Build files are shared files.** Every new C/C++ source and test must be listed in one
+  (`CMakeLists.txt`, `meson.build`), or it is never compiled and the suite stays green
+  without it. Give the registration to a task. Two phases that may run at the same time
+  never own the same build file. The usual way out is a first phase that creates each
+  new file as a stub that compiles and registers them all: a listed file that does not
+  exist fails the configure step.
+- **Disjoint files are not enough for `parallel-safe`.** If two phases compile into the same
+  library or test binary, the unfinished file of one breaks the build of the other. Give
+  each phase targets of its own, or run the phases one after the other.
+- **Parallel phases build in separate directories.** Put the command in "How to test", for
+  example `cmake --preset dev -B build/p2`.
+- **Name tests the way the runner does:** `RateLimiter.OpensNewWindow` for GoogleTest,
+  `tools/tests/test_cli.py::test_missing_file` for pytest.
+- **A check that needs another build or another machine** (a sanitizer, a benchmark, a
+  target operating system, hardware) is a task of its own with its own row. "How to
+  test" names the build and where it runs.
 
 ## Execution mode — two plan profiles
 
@@ -333,7 +357,7 @@ re-opening sources.>
 - **Disjoint scope:** <exact files/modules this phase owns>   <!-- multi-agent only -->
 - **Skills to apply:** <subset from the table above>
 - **What changes & why:** <concise>
-- **How to test:** <the test command per the host project's CLAUDE.md, manual checks>
+- **How to test:** <the build and test commands per the host project's CLAUDE.md / AGENTS.md, manual checks>
 - [ ] T1  <deterministic, observable outcome>   → AC-1  → test_<name>
 - [ ] T2  <...>                                 → AC-3  → test_<name>
 

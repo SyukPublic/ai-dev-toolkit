@@ -30,7 +30,7 @@ Then install a plugin:
 | [sdd-engineering](plugins/sdd-engineering/README.md) | Spec-driven development workflow: spec → plan → implement → verify → retro; starts from a request or from an imported external specification | all three above |
 | [dataplane-engineering](plugins/dataplane-engineering/README.md) | `dpdk-dataplane-engineering` — DPDK dataplane C/C++ engineering: hot-path code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning; three read-only helper scripts | — |
 
-Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `dataplane-engineering` stands alone: it targets a different stack (C/C++ packet processing) and is installed by name. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `dataplane-engineering` stands alone: it targets a different stack (C/C++ packet processing) and is installed by name. If it is there, the `sdd-engineering` agents load its skill for DPDK code. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 
 ## Permission prompts
 

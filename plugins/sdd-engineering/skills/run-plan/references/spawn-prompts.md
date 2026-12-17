@@ -48,6 +48,8 @@ Rules for this run:
   NOT the full package suite: the full suite is the green barrier's job
   (Stage 3). This narrows your standard Definition of Done for this run —
   "targeted tests green" is enough.
+{{#if compiled_code}}- Build in {{build_dir}}, a directory of your own: other implementers build at the
+  same time. Build only the targets your tests need.{{/if}}
 - Do NOT tick plan checkboxes, do NOT commit/push, do NOT run database
   migrations (flag if one becomes required).
 - Report in your standard completion-report format, prose in {{user_language}}.

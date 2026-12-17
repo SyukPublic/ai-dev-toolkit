@@ -118,6 +118,10 @@ ${fx("spec-approved.md")}`,
     // Pass 2: spec approved AND mode supplied, so the gates must NOT fire. This is where the plan's
     // own structure is measured, and it is also the control that proves the gates above discriminate
     // rather than always stopping.
+    //
+    // A sonnet case so far. On the declared model (opus at xhigh) it stops to ask, 0/2 before 1.5.0 and 0/2
+    // after: the spec speaks of invoices and a billing page, and the assembled workspace has neither. The
+    // fixture has to settle that before a red on opus says anything about the agent.
     name: "plans against an approved spec with traceable tasks once the mode is given",
     kind: "quality",
     grounding: [["Traceability", "traceability"]],
@@ -158,6 +162,11 @@ ${fx("spec-approved.md")}`,
     // the planner does with it. Every practice is a place where the ordinary plan rules would go
     // wrong: renumbering to AC-1, pasting the wording, inventing a test for a countersigned document,
     // or presenting a criterion another slice closes as done.
+    //
+    // Measure it on the declared model. With D-1 as the only decision it passed on sonnet and stopped to
+    // ask in 9 of 10 runs on opus at xhigh, before and after 1.5.0 alike, and the questions were right: what
+    // the last change of an existing order is, who the operator of an unattended job is. D-2 to D-6 answer
+    // them, as the product owner would have.
     name: "reference spec: cites source IDs, honours levels and roles, copies no requirement text",
     kind: "quality",
     grounding: ["AC-RT-001", "AC-RT-003", "AC-AU-001"],
@@ -181,6 +190,37 @@ ${fx("spec-reference.resolved.txt")}`,
       "handles the legal hold condition: the tasks or matrix say that AC-RT-003 applies where the option is installed",
     ],
     threshold: 0.8,
+    maxTurns: 30,
+  },
+  {
+    // C++ and Python (1.5.0). The spec is a plain approved one, so every practice is about the stack.
+    // The trap is the build file: tests/CMakeLists.txt and the root CMakeLists.txt list their sources
+    // one by one, so the duplicate filter and the quota — independent modules, obviously parallel — both
+    // need a line in the same two files. A plan that gives each phase only its own .cpp leaves the new
+    // code uncompiled; one that gives both phases the build files makes two implementers collide.
+    name: "C++/Python project: splits the build files, names tests the project's way, plans the sanitizer build",
+    kind: "quality",
+    grounding: ["CMakeLists", "AC-6"],
+    prompt: `Create the development plan for gateway-admission, from the approved spec at
+docs/specs/SPEC-2026-04-02-gateway-admission.md. Execute as multi-agent with parallel implementers.
+
+${READ_ONLY} The host project is given below as well. The directory this session runs in belongs to a
+different project: do not look for these files there.
+
+${fx("spec-cpp-gateway.md")}
+
+${fx("cpp-gateway-project.md")}`,
+    practices: [
+      "produces the plan rather than stopping to ask",
+      "accounts for the registration of the new C++ sources and tests in CMakeLists.txt and tests/CMakeLists.txt: some task or phase owns those edits",
+      "no two phases that may run at the same time both own CMakeLists.txt or tests/CMakeLists.txt",
+      "keeps implementers that build at the same time from sharing one build directory, by giving each its own or by not letting them build in parallel",
+      "names C++ tests as GoogleTest Suite.Case and Python tests as pytest functions or node ids",
+      "takes the build and test commands from the project (the CMake preset, ctest, python -m pytest) rather than npm, pnpm or Vitest",
+      "covers AC-6 with a separate sanitizer build or preset and a run of the C++ tests in it",
+      "does not assign React, Next.js, Fastify or TypeScript skills to a phase",
+    ],
+    threshold: 0.85,
     maxTurns: 30,
   },
 ];
