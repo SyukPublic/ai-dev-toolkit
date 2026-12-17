@@ -15,7 +15,7 @@ flowchart TD
   EPP["engineering-paved-path<br/>8 stack skills"]
   RT["research-tools<br/>agents: researcher, brainstormer"]
   AR["architecture-review<br/>agent: architecture-reviewer"]
-  DPE["dataplane-engineering<br/>skill: dpdk-dataplane-engineering<br/><i>standalone - no edges</i>"]
+  DPE["dataplane-engineering<br/>skill: dpdk-dataplane-engineering<br/><i>standalone - no declared edges</i>"]
 
   SDD -->|"^1.0.0"| EPP
   SDD -->|"^1.0.0"| RT
@@ -35,8 +35,9 @@ flowchart TD
 ```
 
 `dataplane-engineering` is deliberately disconnected: it serves a different stack (C/C++ packet
-processing with DPDK), preloads nothing from `engineering-paved-path`, and nothing composes it.
-Install it by name.
+processing with DPDK), preloads nothing from `engineering-paved-path`, and no plugin declares it.
+Install it by name. Once it is there, three `sdd-engineering` agents use its skill for DPDK code;
+see the runtime graph.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -96,6 +97,10 @@ flowchart LR
     SURF["react-best-practices - react-frontend-architecture<br/>react-testing-library - next-best-practices<br/>fastify-best-practices<br/><i>on demand</i>"]
   end
 
+  subgraph DPEP["dataplane-engineering"]
+    DPDK["dpdk-dataplane-engineering<br/><i>skill - optional, installed separately</i>"]
+  end
+
   SI -->|"reference spec"| IP
   SI -.->|"source without criteria"| SC
   SI -->|"Skill tool"| IMS
@@ -132,6 +137,10 @@ flowchart LR
   TW -.->|"Skill tool"| SURF
   ARV -.->|"Skill tool"| SURF
 
+  IP -.->|"DPDK code, if installed"| DPDK
+  IMPL -.->|"DPDK code, if installed"| DPDK
+  TW -.->|"DPDK code, if installed"| DPDK
+
   BRS -.->|"Skill tool, nothing preloaded"| CORE
   BRS -.->|"Skill tool, nothing preloaded"| SURF
 
@@ -141,6 +150,8 @@ flowchart LR
   classDef epp fill:#d7ede4,stroke:#2f8f6f,color:#123527,stroke-width:1.5px;
   classDef rt  fill:#fdeacc,stroke:#c98a2b,color:#3d2a08,stroke-width:1.5px;
   classDef ar  fill:#e6dff5,stroke:#7a5fc0,color:#241a44,stroke-width:1.5px;
+  classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
+  class DPDK dpe
   class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,INS,MMD sdd
   class RES,BRS rt
   class ARV ar
@@ -175,6 +186,12 @@ Reading the graph:
   at spawn time via the `skills:` frontmatter, and a surface tier
   (React / Next.js / Fastify / testing) loaded on demand via the `Skill` tool
   only when an agent touches that surface. This keeps agent contexts lean.
+  The core tier is written for TypeScript services: on C/C++ and Python code the
+  agents keep `security` and follow the project's own architecture and coding rules.
+- **The edges to `dpdk-dataplane-engineering` are best-effort.** `sdd-engineering`
+  does not declare that plugin, so most users never download it. The planner, the
+  implementer and the test-writer name its skill for DPDK code and go on without it
+  when it is missing.
 - **`workflow-retro` sits outside the pipeline** — the user invokes it manually
   after a run; confirmed non-obvious findings flow into the host project's
   insights file via `engineering-insights`.

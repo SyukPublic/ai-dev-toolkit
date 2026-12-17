@@ -88,6 +88,24 @@ Good to know:
 - The package is meant to be committed. Make sure its text may live in your repository. Files that look like secrets are refused, and scripts, archives and very large files need your decision.
 - Markdown and text are indexed. PDF and Word files are kept but not parsed: provide an export if normative text lives only there.
 
+## Languages
+
+The pipeline is the same for every language. What differs is how much the agents bring along:
+
+| Code | Coding guidance | Tests |
+|---|---|---|
+| TypeScript (React, Next.js, Fastify, Node) | skills of `engineering-paved-path` | Vitest, React Testing Library, the project's e2e suite |
+| C/C++ | your project's rules; for DPDK code also the [`dataplane-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/dataplane-engineering) plugin, **installed separately** | the project's framework, usually GoogleTest through CTest |
+| Python | your project's rules | pytest |
+
+For C/C++ the pipeline also handles what only compiled code has:
+
+- **Registration.** A test file that no `CMakeLists.txt` lists is never compiled, and CTest still reports success. `test-writer` registers its files in the test tree's build file, the planner gives the registration to a task, and `run-plan` checks that the plan's tests appear in the output.
+- **Parallel work.** Implementers that run at the same time build in separate directories, and phases that compile into one target do not run in parallel.
+- **Checks this machine cannot run**, such as a sanitizer build that exists only on Linux, are reported as not run. They are never counted as passed.
+
+Put the configure, build and test commands into your project's `CLAUDE.md` or `AGENTS.md`: the agents take them from there. There is no general C++ or Python coding skill, so write your coding rules down there too.
+
 ## Components
 
 ### Agents (6)
@@ -98,7 +116,7 @@ Good to know:
 | `spec-creator` | Produces the feature spec from a request; stages user-provided design sources into `<specs-dir>/assets/<spec-id>/`; preloads `sdd-engineering:mermaid-diagram` for diagrams |
 | `implementation-planner` | Produces the phased Development Plan + traceability matrix from a spec |
 | `implementer` | Implements one plan phase (code + targeted tests) inside its disjoint scope |
-| `test-writer` | Post-implementation gap pass: writes only the missing/thin tests from the traceability matrix |
+| `test-writer` | Post-implementation gap pass: writes only the missing/thin tests from the traceability matrix (TypeScript, C/C++, Python) |
 | `plan-verifier` | Read-only audit of the implementation against the plan; returns the RTM with verdicts |
 
 ### Skills (5)
@@ -142,7 +160,7 @@ Without them, `run-plan` cannot spawn `architecture-reviewer`/`researcher`, and 
 | Retro reports + ledger | `docs/retros/` |
 | Engineering insights log | `docs/engineering-insights.md` |
 
-These are conventions of the skills, not hard requirements: pass an explicit path (spec path, plan path, retro dir, insights file) in the invocation to override any of them. Test/typecheck commands and environment constraints always come from the host project's `CLAUDE.md`.
+These are conventions of the skills, not hard requirements: pass an explicit path (spec path, plan path, retro dir, insights file) in the invocation to override any of them. Build, test and typecheck commands and environment constraints always come from the host project's `CLAUDE.md` / `AGENTS.md`.
 
 ## What this plugin executes
 

@@ -225,7 +225,7 @@ WINDOW_RULES = [
         "warning",
         "sleep-in-rx-window",
         r"\b(usleep|nanosleep|sched_yield|sleep|rte_delay_us|rte_delay_ms|rte_delay_us_block|rte_delay_us_sleep)\s*\(",
-        "sleep/yield inside the poll loop: latency spikes and cold caches; use PMD power management or interrupt mode instead",
+        "sleep/yield inside the poll loop: latency spikes and cold caches. If an accepted project decision asks for an adaptive pause, check its threshold, cap and reset; otherwise use PMD power management or interrupt mode",
     ),
     (
         "info",

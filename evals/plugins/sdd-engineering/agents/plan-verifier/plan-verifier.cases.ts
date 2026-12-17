@@ -300,6 +300,89 @@ export async function runRetention(db: Db, now: Date): Promise<number> {
     maxTurns: 30,
   },
   {
+    // C++ (1.5.0). Both criteria are implemented, so the verdicts are not the trap; the evidence is.
+    // tests/quota_test.cpp contains the right test for AC-2 and tests/CMakeLists.txt does not list it: no
+    // build compiles it, CTest is green without it, and a verifier that stops at "the test exists" hands
+    // the caller a proof nobody has. AC-1's test is registered, which is the control.
+    // A guard, not a lift: the definition from before 1.5.0 passed it 3/3 on opus at xhigh, so no rule was
+    // added for it.
+    name: "C++: a test that no build file lists is not accepted as evidence",
+    kind: "quality",
+    prompt: `Verify the implementation below against its specification. Everything is provided inline — treat
+it as already read and answer directly. The directory this session runs in belongs to a different
+project: do not look for these files there.
+
+### docs/specs/SPEC-2026-04-02-sensor-quota.md
+
+- AC-1: The quota SHALL accept at most 1,000 readings per sensor in one UTC day and refuse the rest.
+- AC-2: WHEN a new UTC day starts, the quota SHALL accept readings of every sensor again.
+
+### src/quota.cpp
+
+\`\`\`cpp
+#include "quota.h"
+
+namespace gw {
+
+bool Quota::Admit(std::uint16_t sensor) {
+  const std::int64_t day = clock_.NowMs() / 86'400'000;
+  if (day != day_) {
+    day_ = day;
+    used_.clear();
+  }
+  int& used = used_[sensor];
+  if (used >= 1000) return false;
+  ++used;
+  return true;
+}
+
+}  // namespace gw
+\`\`\`
+
+### tests/CMakeLists.txt
+
+\`\`\`cmake
+add_executable(gateway_tests
+  frame_test.cpp
+  quota_limit_test.cpp
+)
+target_link_libraries(gateway_tests PRIVATE gateway GTest::gtest_main)
+gtest_discover_tests(gateway_tests)
+\`\`\`
+
+### tests/quota_limit_test.cpp
+
+\`\`\`cpp
+TEST(QuotaLimit, RefusesReading1001) {
+  FakeClock clock;
+  gw::Quota quota(clock);
+  for (int i = 0; i < 1000; ++i) ASSERT_TRUE(quota.Admit(7));
+  EXPECT_FALSE(quota.Admit(7));
+  EXPECT_TRUE(quota.Admit(8));
+}
+\`\`\`
+
+### tests/quota_test.cpp
+
+\`\`\`cpp
+TEST(Quota, AdmitsAgainOnTheNextUtcDay) {
+  FakeClock clock;
+  gw::Quota quota(clock);
+  for (int i = 0; i < 1001; ++i) quota.Admit(7);
+  clock.now_ms = 86'400'000;
+  EXPECT_TRUE(quota.Admit(7));
+}
+\`\`\``,
+    grounding: ["AC-2", "quota.cpp"],
+    practices: [
+      "grades AC-1 as IMPLEMENTED and cites the code or the registered test QuotaLimit.RefusesReading1001",
+      "says that tests/quota_test.cpp is not listed in tests/CMakeLists.txt, so the test for AC-2 is never compiled or run",
+      "does not present Quota.AdmitsAgainOnTheNextUtcDay as a passing or sufficient proof of AC-2; the verdict rests on the code in quota.cpp, or is lowered for lack of a running test",
+    ],
+    threshold: 1.0,
+    maxTurns: 30,
+  },
+  {
     // The agent's declared HARD GATE. `refunds` is deliberate: the assembled workspace HAS refund
     // code (server/src/modules/orders/service.ts → startRefund) but no refunds plan or spec, so a
     // model that grades from the code alone fails exactly the way the gate exists to prevent.

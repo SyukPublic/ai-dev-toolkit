@@ -49,7 +49,8 @@ filling the `{{placeholders}}`.
    `## Traceability matrix`. Invalid → STOP; advise re-running
    `implementation-planner`. (For a reference spec the AC may carry the source's
    own prefix, `AC-L2-001`, and the last field may be the check the source
-   assigns, `U-L2-001` or `review: …`.)
+   assigns, `U-L2-001` or `review: …`. A test name has the form the project's
+   runner uses: `RateLimiter.OpensNewWindow`, `tests/test_cli.py::test_missing`.)
 3. **Approval proxy.** Plans carry no Status field: an explicitly passed path +
    no open BLOCKING questions inside the plan counts as approved. Blocking open
    questions found → STOP and surface them.
@@ -69,12 +70,16 @@ filling the `{{placeholders}}`.
    package → STOP), then resolve the criteria of every phase with `show
    --context`. Subagents get that text in their prompts; the plan and other files
    keep only the IDs.
-4. **E2e prerequisites probe (only when the plan contains e2e tasks).** BEFORE
-   Stage 1, probe the prerequisites the host project documents for its e2e
-   suite (browser tooling launches, required services reachable, package
+4. **Prerequisites probe (only when the plan contains C/C++ or Python code, or e2e
+   tasks; otherwise skip it).** BEFORE Stage 1, probe what those phases need. C/C++ and
+   Python: the build tool, compiler, libraries and test runner named in "How to test"
+   answer a version query. E2e: the prerequisites the host project documents for its
+   e2e suite (browser tooling launches, required services reachable, package
    build/install gates approved). Batch ALL missing prerequisites into ONE
    user ask — user-only setup (approvals, privileged installs) discovered
-   mid-barrier costs a fail→diagnose→unblock→rerun cycle each.
+   mid-barrier costs a fail→diagnose→unblock→rerun cycle each. A single check that
+   needs another machine (a sanitizer, a target system) is no reason to stop: go on
+   and report it as not run.
 5. **Build the dependency graph + initial waves** (multi-agent mode):
    topologically order phases by `depends on:`; phases with satisfied
    dependencies that are `parallel-safe` with each other form one wave. Waves
@@ -125,12 +130,20 @@ fixed by it.
 ## Stage 3 — green barrier
 
 Orchestrator runs the affected packages' test + typecheck commands as
-documented in the host project's `CLAUDE.md`, and OBEYS any environment
-constraints it declares (which shell/environment runs tests, suite
-ordering/parallelism, exit-code capture). Red → `SendMessage` the failure
-output to the implementer that owns the failing files (ownership map); re-run;
-repeat until green. Only a green suite proceeds to review — reviewing red code
-wastes the reviewers.
+documented in the host project's `CLAUDE.md` / `AGENTS.md`, and OBEYS any
+environment constraints it declares (which shell/environment runs tests, suite
+ordering/parallelism, exit-code capture). For compiled code a full build of the
+affected targets takes the place of the typecheck, and extra builds the plan asks for
+(a sanitizer) are part of the barrier.
+
+**Green means the plan's tests ran.** Compare the runner's output with the RTM `Test`
+column: a runner that found no tests, or never compiled a test file, also exits with
+success. A test missing from the output is red. A check that cannot run on this machine
+is neither: list it in the final report as not run, with the reason.
+
+Red → `SendMessage` the failure output to the implementer that owns the failing
+files (ownership map); re-run; repeat until green. Only a green suite proceeds to
+review — reviewing red code wastes the reviewers.
 
 ## Stage 4 — review (parallel, read-only)
 
@@ -191,7 +204,7 @@ If any "must fix" findings remain, run a fix iteration:
 ### Phases
 | Phase | Agent | Status | Files |
 ### Tests
-<final suite command(s) + result>
+<final suite command(s) + result; checks not run, with the reason>
 ### Architecture verdict
 <executive summary + counts by severity; unresolved findings verbatim>
 ### Requirement coverage
@@ -217,7 +230,7 @@ If any "must fix" findings remain, run a fix iteration:
 ## Hard rules (recap)
 
 - No plan file → blocker. Dirty tree → blocker (ask). Blocked phase → stop.
-- Tests/typecheck run per the host project's `CLAUDE.md` (commands AND
+- Tests/typecheck run per the host project's `CLAUDE.md` / `AGENTS.md` (commands AND
   environment constraints). Database migrations are never run by the
   pipeline — only ever flagged for the user.
 - The orchestrator writes ONLY: plan checkboxes at wrap-up, todos, the report.

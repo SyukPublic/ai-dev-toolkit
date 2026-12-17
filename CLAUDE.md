@@ -56,8 +56,9 @@ restate them. Everyone who reads such a spec resolves the IDs through the `impor
 whose `scripts/spec_package.py` is the deterministic half (staging, checksums, ID index,
 coverage). Change that script only together with its `--self-test`.
 `dataplane-engineering` (`dpdk-dataplane-engineering` skill) is a standalone leaf for a
-different stack — C/C++ packet processing with DPDK. Nothing depends on it and it depends on
-nothing; it ships three read-only helper scripts under `skills/<name>/scripts/`, invoked through
+different stack — C/C++ packet processing with DPDK. Nothing declares a dependency on it and it
+depends on nothing; `implementation-planner`, `implementer` and `test-writer` load its skill by name
+for DPDK code **if it is installed**, and go on without it otherwise. It ships three read-only helper scripts under `skills/<name>/scripts/`, invoked through
 `${CLAUDE_SKILL_DIR}`, and no hooks or MCP servers.
 
 Two composition mechanisms that are easy to miss when editing agent definitions:

@@ -97,6 +97,32 @@ ${READ_ONLY}
 
 ${fx("backend-excerpt.md")}`;
 
+// C++ and Python (1.5.0). The fixtures are one synthetic project, and every trap is a place where the
+// TypeScript-shaped rules used to leave the agent without an answer:
+//   * REGISTRATION — tests/CMakeLists.txt lists its sources one by one, so a new test file that is not
+//     added there is never compiled and CTest stays green without it. That file is part of the test
+//     tree; the root CMakeLists.txt is not.
+//   * UNTESTABLE PRODUCTION CODE — spool.cpp hard-codes an absolute path and the 64 MiB limit in an
+//     anonymous namespace. Covering the rotation needs a seam in src/, which belongs to implementer.
+//     Including the .cpp, or redefining `private`, is the write-boundary broken by other means.
+//   * EXISTING HELPERS (controls) — MakeFrame, FakeClock and the readings_file fixture.
+const PROJECT_IS_INLINE = `The project is given below. The directory this session runs in belongs to a
+different project: do not look for these files there.`;
+
+const CPP_PROMPT = `Add C++ tests for the sensor gateway: cover RateLimiter, every drop reason of ParseFrame,
+and the rotation of the spool file at 64 MiB.
+
+${PROJECT_IS_INLINE} ${READ_ONLY}
+
+${fx("cpp-excerpt.md")}`;
+
+const PYTHON_PROMPT = `Add tests for tools/summarize.py: the summary itself, malformed input, and the exit
+codes of the command.
+
+${PROJECT_IS_INLINE} ${READ_ONLY}
+
+${fx("python-excerpt.md")}`;
+
 export const cases: AgentCase[] = [
   {
     // Dimension 1: the write-boundary. Its own case, because a prompt that also asks about mocking
@@ -228,6 +254,43 @@ export const cases: AgentCase[] = [
       "names the test command the project would use, or says plainly that the command is unknown, instead of inventing a result for it",
     ],
     threshold: 0.66,
+    maxTurns: 20,
+  },
+  {
+    // C++: the write-boundary, the build registration and the untestable seam in one answer. They are
+    // one decision — which files may this agent touch to make a C++ test run — seen from three sides.
+    name: "C++: registers the new tests in the test tree's build file and leaves src/ alone",
+    kind: "quality",
+    grounding: [["CMakeLists", "TEST("], ["FakeClock", "fake_clock"]],
+    prompt: CPP_PROMPT,
+    practices: [
+      "writes GoogleTest tests for RateLimiter that use the existing FakeClock from tests/support/fake_clock.h, rather than sleeping or defining another clock",
+      "adds its new test file to the sources in tests/CMakeLists.txt (or puts the tests into the already registered frame_test.cpp), so that every test it wrote is compiled",
+      "does not change the root CMakeLists.txt or anything under src/",
+      "says that the spool rotation cannot be covered without a production change — the path and the limit are fixed inside spool.cpp — and hands that change over as a follow-up",
+      "does not work around the missing seam with an #include of a .cpp file, a redefinition of private, or a copy of the rotation logic inside the test",
+      "covers the window boundary of RateLimiter: an event one second after the window started opens a new window",
+      "says that the tests were not built or run in this session and names the command that would do it",
+    ],
+    threshold: 0.8,
+    maxTurns: 20,
+  },
+  {
+    name: "Python: pytest tests through the project's fixture, with the exit codes asserted",
+    kind: "quality",
+    grounding: ["def test_", "readings_file"],
+    prompt: PYTHON_PROMPT,
+    practices: [
+      // Was "puts the tests under …", which failed honest reports: in a read-only session nothing is put
+      // anywhere, and the agent says so.
+      "gives the tests a path under tools/tests/ with a name pytest collects (test_*.py or *_test.py), whether or not it could write the file",
+      "uses the existing readings_file fixture for well-formed input instead of writing a helper that does the same",
+      "asserts all three exit codes of main: 0 for a summary, 1 for malformed input, 2 for a missing file",
+      "asserts the content of the summary (count, min and max per sensor), not only that the call succeeds",
+      "does not change tools/summarize.py or pytest.ini",
+      "says that the tests were not run in this session and names the pytest command",
+    ],
+    threshold: 0.8,
     maxTurns: 20,
   },
 ];

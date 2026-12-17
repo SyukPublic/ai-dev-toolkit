@@ -58,6 +58,10 @@ every task:
   sharing, mempool cache 0, hardcoded socket 0, ignored `tx_burst` return, division in the
   loop, printf in the loop, non-atomic stop flag, sleeps, shared queues, hardcoded offloads,
   removed APIs);
+- **project decisions first**: an accepted requirement or decision record of your project
+  outranks the skill's defaults. If you decided on an adaptive pause in the poll loop, the review
+  checks the code against that record instead of asking you to remove it. What the DPDK API
+  guarantees stays a rule: a record that breaks it is reported as a conflict;
 - **five verification gates** (ownership, topology, budget, evidence, lifecycle) that a task
   must name before it is called done;
 - **version notes** verified in October 2026 against the 25.11 LTS and the 26.07 release:

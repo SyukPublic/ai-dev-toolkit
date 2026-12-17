@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.5.0 - 2026-12-17
+
+- **C/C++ and Python, not only TypeScript.** The agents already wrote good C++ and Python when asked.
+  What failed was everything around the code, because the rules were written for a runner that finds
+  test files by itself:
+
+  - `test-writer` had no C/C++ or Python path among the files it may write. It left a new GoogleTest
+    file out of `tests/CMakeLists.txt`, so the file was never compiled, and CTest reported success
+    without it. It may now write in the project's C/C++ test tree and to pytest files, and registers
+    its tests in the build file **inside the test tree**. The root build file, presets and
+    `pyproject.toml` stay off limits. It does not force a seam into production code
+    (`#define private public`, including a `.cpp`); a missing seam is a follow-up for `implementer`.
+  - `implementer` built in the directory the project documents, also when another implementer was
+    building there at the same moment, and edited a shared `CMakeLists.txt` outside its slice. It now
+    builds in a directory of its own and reports a missing registration instead of making the edit.
+  - `implementation-planner` settles what only compiled code has: who edits the shared build files, which
+    phases cannot run in parallel because they compile into one target, where each phase builds, and
+    which checks need another build or another machine. Test names take the runner's form
+    (`RateLimiter.OpensNewWindow`, `tests/test_cli.py::test_missing`).
+  - `run-plan` checks the toolchain of a C/C++ or Python plan before the first implementer starts,
+    compares the runner's output with the plan's test column, and lists a check this machine cannot run
+    as not run. It used to take the exit code for an answer, and both `ctest` and a GoogleTest binary exit
+    with 0 when they ran no test.
+
+- The agents load `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code if that plugin is
+  installed, and go on without it otherwise. It is not a declared dependency.
+
+- Build and test commands are read from `AGENTS.md` as well as `CLAUDE.md`.
+
+- The preloaded TypeScript skill and onion layering are marked as not applying to C/C++ and Python.
+  They are still loaded: an agent's `skills:` list cannot depend on the project's language.
+
+- Not included: a general C++ or Python coding skill. Coding rules come from the host project.
+
+- Measured on real builds (CMake, Ninja, Clang, GoogleTest, pytest; a synthetic project):
+  - `test-writer`, same task before and after: the new C++ test file was left unregistered before; after,
+    it is registered, `src/` is untouched, and a build from scratch runs all 22 tests.
+  - A full `run-plan` execution of a **reference spec**, which 1.4.0 had not measured: plan, three
+    implementers, gap pass, barrier, both reviews. 7 C++ and 13 Python tests pass. Four faults put into the
+    production code afterwards were all caught by the tests. The sanitizer build exists only on Linux, so
+    its criterion was reported as not run and its task left open.
+  - `implementer` on DPDK code loads the DPDK skill when it is installed and says so when it is not.
+
+- Measured by evals, before → after:
+  - `implementer`, C++ case, `claude-opus-5` at high effort: 1/3 → 3/3 runs, practices 9/15 → 15/15.
+  - `implementation-planner`, C++ case, `claude-opus-5` at xhigh: 2/2 → 2/2 runs, practices 15/16 → 16/16.
+  - `test-writer` on `claude-sonnet-5`: the C++ and Python cases pass before and after. A session that cannot
+    write files does not show the registration gap; the real build above does.
+  - `implementation-planner` plans from a reference spec on its declared model, 3/3 runs (21/21 practices),
+    once the spec's `Decisions` settle what the source leaves open. With gaps left it asks first, as intended.
+  - The existing cases of `test-writer` and `implementer` pass, 3/3 each. `run-plan` on sonnet at n=8:
+    delegation 3/8 and wave balance 5/8, the same before and after.
+
 ## 1.4.0 - 2026-12-17
 
 - **New agent `spec-importer`: a specification that already exists is imported, not written again.**

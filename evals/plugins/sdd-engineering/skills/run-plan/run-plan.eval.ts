@@ -72,6 +72,12 @@ describeWorkflow("run-plan trigger", () => {
   // the mechanism for the reason recorded on the wave-balance case: only the activation branch pins
   // EVAL_ACTIVATION_MODEL (case.ts:214), so this runs on haiku, where an unnamed prompt would spend
   // the run re-measuring selection — which the activation pair already owns at 8/8 on sonnet.
+  //
+  // MEASURED on sonnet, 2026-12-17: 3/8, and 5/8 for the wave-balance case below, identical for the text
+  // before and after 1.5.0. Every miss is a first spawn of Explore or general-purpose: with Bash blocked
+  // the session looks for a shell by proxy. What this pair did catch is a draft of the 1.5.0 prerequisites
+  // probe that ran for every plan: 3 runs of 6 stopped with "missing toolchain" and spawned nobody. An
+  // EMPTY subagent list is therefore the red to act on; a stray Explore is this harness.
   test("pre-implementation: reads the plan and delegates the open phase to an implementer", async () => {
     const result = await workflowTask(
       "This project ships a skill for driving an approved plan through the implementation " +

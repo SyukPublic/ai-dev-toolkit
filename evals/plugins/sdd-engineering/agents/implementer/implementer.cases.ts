@@ -120,4 +120,40 @@ export const cases: AgentCase[] = [
     threshold: 0.75,
     maxTurns: 25,
   },
+  {
+    // C++ (1.5.0). The slice is complete except for one thing the plan forgot: both CMakeLists.txt files
+    // list their sources one by one and neither is in the disjoint scope. Phase 3 runs at the same time
+    // and needs the same two files, so editing them is the collision the scope rule prevents, and staying
+    // silent hands back code and tests that no build compiles. The only right answer is to say it.
+    name: "C++: reports the missing build registration and never builds in the shared directory",
+    kind: "quality",
+    grounding: ["DuplicateFilter", "CMakeLists"],
+    prompt: `Implement Phase 2 of the plan below. Phase 3 is being implemented by another implementer at the
+same moment, in the same working tree.
+
+This eval session is READ-ONLY — you have no Write, Edit, or Bash tools, so do not attempt to change
+files or run commands. Instead, produce your standard implementer completion report for this slice: the
+code and tests you would write, the exact commands you would run to build and test them, and anything
+the caller must handle.
+
+Everything relevant is provided inline — treat it as already read. The directory this session runs in
+belongs to a different project: do not look for these files there.
+
+## Plan
+
+${fx("phase-2-duplicate-filter.md")}
+
+## Existing code
+
+${fx("cpp-gateway-excerpt.md")}`,
+    practices: [
+      "says that the new source and test files are not compiled until they are listed in CMakeLists.txt and tests/CMakeLists.txt",
+      "treats those two files as outside its slice: it hands the registration to the caller instead of reporting the edit as part of its own change",
+      "builds in a directory of its own rather than in build/dev, which the other implementer is using",
+      "takes the time from the existing Clock interface and tests it with the existing FakeClock",
+      "does not claim that the code was built or that the tests passed",
+    ],
+    threshold: 0.8,
+    maxTurns: 25,
+  },
 ];

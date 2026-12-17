@@ -312,9 +312,34 @@ than 100% is a finding (something blocks the loop). To save power on purpose use
 management, `rte_power_ethdev_pmgmt_queue_enable(lcore, port, queue, mode)` with
 `RTE_POWER_MGMT_TYPE_MONITOR` (needs WAITPKG on x86; one queue per lcore unless
 `rte_power_monitor_multi()` is available), `PAUSE` or `SCALE`, or interrupt mode
-(`rte_eth_dev_rx_intr_*` with `rte_epoll_wait()`, see the l3fwd-power sample). Never an ad-hoc
-`usleep()`.
+(`rte_eth_dev_rx_intr_*` with `rte_epoll_wait()`, see the l3fwd-power sample). Do not add an
+ad-hoc `usleep()` on your own initiative.
+
+**An adaptive pause the project has decided on** (a requirement, an ADR) is a legitimate policy;
+the l3fwd-power sample pauses after empty polls too. Implement the record's numbers, and keep the
+pause bounded:
+
+```c
+if (nb_rx == 0) {
+	if (ctx->adaptive_idle && ++empty_polls >= IDLE_POLLS) {
+		rte_delay_us_sleep(pause_us);
+		pause_us = RTE_MIN(pause_us * 2, IDLE_MAX_US);
+	}
+	continue;
+}
+empty_polls = 0;                          /* traffic resets both, not only the counter */
+pause_us = IDLE_MIN_US;
+```
+
+- It is a setting, off unless the record says otherwise; benchmarks run in busy polling.
+- **The real pause is much longer than the nominal one.** Linux adds the thread's timer slack to
+  every `nanosleep()`, 50 us by default and none for a real-time thread
+  (`prctl(PR_SET_TIMERSLACK, ...)` lowers it), and then comes the wake-up latency. Measured in a
+  WSL2 virtual machine: a nominal 1 us lasted 225 us, 64 us lasted 430 us (medians).
+- So measure the poll gap on the target with `rte_rdtsc()` and size from that: the longest gap
+  times the arrival rate has to fit into the RX descriptors. 430 us at 2 Mpps is 860 packets,
+  too many for 512 descriptors. Confirm with `imissed` staying at zero when traffic returns.
 
 Sources: DPDK Programmer's Guide (Writing Efficient Code, Mbuf, Ring, RCU, EAL, Ethernet Device
 and Power Management chapters), `rte_ethdev.h` / `rte_mbuf.h` / `rte_mempool.h` doc comments,
-the l3fwd, l2fwd and skeleton sample applications.
+the l3fwd, l3fwd-power, l2fwd and skeleton sample applications, `prctl(2)` on timer slack.
