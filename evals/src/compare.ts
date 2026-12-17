@@ -26,7 +26,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
-import { loadRecords, skillRefsUsed, type EvalRecord } from "./records/stats.js";
+import { isUnscored, loadRecords, skillRefsUsed, type EvalRecord } from "./records/stats.js";
 
 const HISTORY = join(dirname(fileURLToPath(import.meta.url)), "..", "results", "history.jsonl");
 
@@ -91,7 +91,7 @@ interface Run {
   failedToRun: Set<string>;
 }
 
-function loadRuns(records: EvalRecord[]): Map<string, Run> {
+export function loadRuns(records: EvalRecord[]): Map<string, Run> {
   const runs = new Map<string, Run>();
   for (const r of records) {
     const run =
@@ -111,7 +111,9 @@ function loadRuns(records: EvalRecord[]): Map<string, Run> {
     run.efforts.add(r.effort ?? "default");
     if (r.config) run.configs.add(r.config);
     for (const s of skillRefsUsed([r])) run.skillRefs.add(s);
-    run.outcomes.set(r.nodeid, r.outcome);
+    // A row without a verdict has no outcome to compare. Left out here, it shows up below among the cases
+    // that were run and not scored.
+    if (!isUnscored(r)) run.outcomes.set(r.nodeid, r.outcome);
     run.labels.set(r.nodeid, r.label);
     // "error", not "error_max_turns": a turn-cap end is the normal, passing ending for a negative
     // activation case, while "error" means the session never got to produce an answer.
@@ -177,7 +179,9 @@ function suiteLabels(records: EvalRecord[]): Set<string> {
 
 /** Pooled lifetime pass rate for a case AT ONE MODEL. Pooling across models compares nothing. */
 function lifetime(records: EvalRecord[], nodeid: string, model: string | undefined) {
-  const rows = records.filter((r) => r.nodeid === nodeid && (r.model ?? "unknown") === (model ?? "unknown"));
+  const rows = records.filter(
+    (r) => r.nodeid === nodeid && (r.model ?? "unknown") === (model ?? "unknown") && !isUnscored(r),
+  );
   const passed = rows.filter((r) => r.outcome).length;
   return { passed, total: rows.length, rate: rows.length ? passed / rows.length : 0 };
 }
@@ -298,8 +302,9 @@ function main() {
   }
   if (!gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
 
-  // Cases vitest ran but that never reached scoring: the session threw inside task(), so record()
-  // never wrote a row. Only detectable because both ledgers now share the run id.
+  // Cases vitest ran but that were never scored: the session threw inside task(), so record() never
+  // wrote a row, or the judge gave no verdict (`judge_error`). Only detectable because both ledgers now
+  // share the run id.
   const history = loadHistoryNodes();
   const suites = suiteLabels(records);
   for (const [id, run] of [
@@ -315,7 +320,7 @@ function main() {
     });
     if (!dead.length) continue;
     console.log(`\n${YELLOW}died before scoring in ${id}: ${dead.length}${RESET}`);
-    console.log(`${DIM}  vitest executed these but no record was written — the session threw inside task().${RESET}`);
+    console.log(`${DIM}  vitest executed these, but the session threw inside task() or the judge gave no verdict (judge_error).${RESET}`);
     dead.forEach((n) => console.log(`   ! ${n}`));
   }
 }

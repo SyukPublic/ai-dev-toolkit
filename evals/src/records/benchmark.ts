@@ -22,6 +22,7 @@ import {
   byConfig,
   calcStats,
   computeFlags,
+  isUnscored,
   loadRecords,
   recordCount,
   type EvalRecord,
@@ -46,20 +47,28 @@ async function runConfig(config: string, times: number, vitestArgs: string[]): P
       if (captured) console.log(captured.split("\n").slice(-8).join("\n"));
       continue;
     }
-    const passed = fresh.filter((r) => r.outcome).length;
+    const scored = fresh.filter((r) => !isUnscored(r));
+    const passed = scored.filter((r) => r.outcome).length;
+    const lost = fresh.length - scored.length;
     const scores = fresh.map((r) => r.score).filter((s): s is number => s !== undefined);
     const meanScore = scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) : null;
     const mark = passed === fresh.length ? `${GREEN}✓${RESET}` : `${RED}✗${RESET}`;
-    console.log(`  ${label}  ${mark} ${passed}/${fresh.length} cases` + (meanScore !== null ? `  score ${meanScore}%` : ""));
+    console.log(
+      `  ${label}  ${mark} ${passed}/${scored.length} cases` +
+        (meanScore !== null ? `  score ${meanScore}%` : "") +
+        (lost ? `  ${RED}${lost} not scored${RESET}` : ""),
+    );
   }
 }
 
 /** Overall per-config summary: pass_rate + resource stats pooled across every record. */
 function summarize(records: EvalRecord[]) {
-  const passed = records.filter((r) => r.outcome).length;
+  const scored = records.filter((r) => !isUnscored(r));
+  const passed = scored.filter((r) => r.outcome).length;
   return {
-    n: records.length,
-    pass_rate: records.length ? passed / records.length : 0,
+    n: scored.length,
+    unscored: records.length - scored.length,
+    pass_rate: scored.length ? passed / scored.length : 0,
     outputTokens: calcStats(records.map((r) => r.metrics?.outputTokens ?? 0)),
     durationMs: calcStats(records.map((r) => r.metrics?.durationMs ?? 0)),
     numTurns: calcStats(records.map((r) => r.num_turns ?? 0)),

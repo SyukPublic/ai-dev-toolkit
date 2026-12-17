@@ -7,6 +7,7 @@ import { describe, expect, test } from "vitest";
 import {
   activationFloorBreaches,
   activationSeries,
+  aggregate,
   calcStats,
   computeFlags,
   engagementByOutcome,
@@ -38,6 +39,26 @@ const rec = (over: Partial<EvalRecord>): EvalRecord => ({
 /** An activation row: `activated` is the raw fact, `outcome` folds the polarity in. */
 const act = (over: Partial<EvalRecord>): EvalRecord =>
   rec({ case_kind: "activation", skill: "s", should_activate: true, indicative: true, ...over });
+
+describe("aggregate and rows without a verdict", () => {
+  const judged = (passed: boolean) =>
+    rec({ outcome: passed, score: passed ? 1 : 0, practices: [{ practice: "p", passed, evidence: "" }] });
+  const lost = rec({ outcome: false, judge_error: "judge returned no JSON" });
+
+  test("leaves them out of the pass rate and counts them apart", () => {
+    const [agg] = Object.values(aggregate([judged(true), judged(true), lost]));
+    expect(agg.pass).toEqual(series(2, 2));
+    expect(agg.unscored).toBe(1);
+    // The practice and the case now have the same denominator; 2/2 under a 3/3 was the visible symptom.
+    expect(agg.practices.p).toEqual(series(2, 2));
+  });
+
+  test("a series with no verdict at all is missing data, not an always-failing case", () => {
+    const [agg] = Object.values(aggregate([lost, lost]));
+    expect(agg.pass).toEqual(series(0, 0));
+    expect(computeFlags(agg.pass, series(3, 3))).toEqual(["missing_data"]);
+  });
+});
 
 describe("skillRefsUsed", () => {
   test("reports one setting when a series is homogeneous", () => {
