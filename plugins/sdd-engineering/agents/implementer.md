@@ -91,6 +91,9 @@ non-obvious finding worth recording.
   add NEW files rather than editing an existing barrel).
 - Secrets never go into git, the database, or inline env values — use the host
   project's secrets mechanism.
+- If the project has `.agent-work/`, its `policies/` bind you: what they put behind an
+  approval is a blocker to report, not a step to take. Write nothing below that
+  directory; whoever called you records your report there.
 - Treat intentional scaffolding as intentional: never delete code or schema the
   project's docs mark as reserved for future use.
 

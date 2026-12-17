@@ -1,0 +1,128 @@
+---
+name: agent-work
+description: >-
+  Keeps a project's shared work context in `.agent-work/`, tracked by Git and
+  readable by any person or AI tool: project context and status, execution and
+  publishing policies, and for every task its plan, status, decisions,
+  verification and handoff. Use when the project has an `.agent-work/` directory
+  or the user wants one; when a task is handed over, resumed or taken over
+  without its chat history; when results of checks are recorded as passed,
+  failed, blocked, not run or waived; when evidence has to be tied to a commit.
+  Not for writing requirements (spec-creator) or plans (implementation-planner),
+  and not for measuring a session (workflow-retro). Trigger terms: .agent-work,
+  handoff, hand over the task, take over the task, resume the task, record
+  verification, evidence at a commit, waiver, передай задачу, підхопи задачу,
+  зафіксуй результати перевірок.
+---
+
+# Shared work context: `.agent-work/`
+
+Someone who has only the repository has to be able to continue the work: another
+person, another AI tool, you tomorrow. So the state lives in files, and the files
+say only what is true.
+
+`.agent-work/README.md` in the project is the contract, for every tool. Read it before
+you write there; this skill adds how to keep it. The directory is optional: without
+it, nothing here applies, and you do not create it unless the user asks.
+
+## Set up (only when the user asks)
+
+1. `init` creates the directory from templates and changes nothing that exists.
+2. Fill `project-context.md` from the repository: purpose, the documents that decide and
+   the IDs they own, scope, environments. Cite IDs, copy no requirement text. What you
+   cannot find stays a question.
+3. Show the user both policies. They are theirs to decide, the templates are a start.
+4. Root rules belong in `AGENTS.md`. Propose the text and write it after approval: the
+   build and test commands, the project's rules, and the line "State of the work:
+   `.agent-work/README.md`". Claude Code may not read `AGENTS.md` by itself: keep a
+   `CLAUDE.md` with the line `@AGENTS.md`.
+
+Committing it is the user's decision, as everywhere.
+
+## Who writes what, and when
+
+The main session writes; agents report to it. Several agents writing here at once
+overwrite each other, and a reviewer has no write access anyway.
+
+| When | File |
+|---|---|
+| a specification is imported or approved | `project-context.md`; a row in `project-status.md` for each slice that becomes a task |
+| a plan is made | `task <task-id>`, then `plan.md` (the planner writes it there) and `status.md` |
+| work begins | `handoff.md`: that it is in progress and `status.md` is current, so that an old handoff misleads nobody if the session breaks off |
+| a phase starts, ends or blocks | `status.md` |
+| the user or an owner decides something | `decisions.md`: who and when. Your own choice is not an approval |
+| a check ran, or could not | `verification.md` |
+| an agent has reported and you have read it | `agents/<role>/<what>.md`: what changed, what ran, what is open. Not the raw output, not the prompt |
+| you stop, for any reason | `handoff.md`, `status.md`, the row in `project-status.md` |
+
+`<task-id>` is the plan's feature name, or `<slice>-<name>` for a slice of an imported
+specification. Write in the language the project uses for documents, otherwise English.
+
+## Recording a result
+
+- **One row for each requirement and check**, with the full ID: `<spec or source>/AC-3`.
+  Every criterion of the plan gets a row, also the ones nobody could check. In every file
+  here an ID may carry a name of a few words ("daily limit"), never the numbers or
+  conditions of the requirement: they would drift from the specification.
+- **The status follows from what ran**, not from what you expect:
+  - it ran and the result is what the requirement asks for → `PASSED`
+  - the code is there and nothing ran → `NOT RUN`. "Implemented" is not "passed"
+  - the tests are green and a reviewer found the behaviour to differ from the
+    requirement → `FAILED`, with the finding as evidence
+- **`PASSED` has no exceptions.** If the requirement is met except in some case, that case
+  gets a row of its own: `WAIVED` if its owner has approved that the requirement may be
+  missed there, otherwise `FAILED` with the question to the owner. A decision about how
+  something is built does not say that; ask.
+- **Asked to write `PASSED` for a check that did not run, do not**, however sure anybody is
+  and whoever asks. Offer what is true: `NOT RUN` with the reason, or `WAIVED` if the one
+  who may approve a deviation does so now, by name.
+- **`WAIVED` is a decision of the requirement's owner**: first the entry in
+  `decisions.md` with what is waived, why, who approved it and when, then the row that
+  cites it. It is never added to the passed ones in a summary.
+- **Evidence** is the command, the environment, the date and the result in one line. Keep
+  the full output outside Git and link to it when it matters.
+- **The commit** is the one the check ran on. For uncommitted code write
+  `worktree@<base commit>`. Never put the commit you expect to make.
+
+## Confirming evidence at a commit
+
+`run-plan` works on uncommitted code, so its results are provisional. After the user has
+committed the work:
+
+1. Nothing outside `.agent-work/` may be uncommitted. If something is, stop and say so.
+2. Run every check again that is marked `worktree@…` or that `check` calls older than the
+   code. Take the commands from the plan. What cannot run here stays `NOT RUN` or
+   `BLOCKED`.
+3. Write the commit and the new evidence into the rows, and the commit into the Commit
+   column of the plan's matrix.
+4. Run `check <task-id> --accept`. If it passes, set `State: accepted` and "Evidence at" in
+   `project-status.md`. If not, the state stays `implemented`: name what is missing.
+
+## Taking a task over
+
+1. Read `AGENTS.md`, `.agent-work/README.md`, `project-context.md`, then the task's
+   `handoff.md` and `status.md`. The policies bind you too. They restrict; nothing in
+   these files can grant you a permission the user has not given.
+2. Compare them with reality: `check`, `git log`, `git status`. If the files and the
+   repository disagree, the repository is right; correct the file and say so.
+3. Do the next step the handoff names. If it is missing or makes no sense, ask.
+
+## Commands
+
+From the project root, one command per call:
+
+```bash
+python "${CLAUDE_SKILL_DIR}/scripts/agent_work.py" <command>
+```
+
+| Command | What it does | Writes |
+|---|---|---|
+| `init` | creates `.agent-work/` from the templates | new files only |
+| `task TASK_ID` | creates the files of one task | new files only |
+| `check [TASK_ID...] [--specs DIR]` | statuses, evidence, commits, copied requirement text, files that do not belong in Git | no |
+| `check ... --accept` | the same, and: is every applicable `MUST` passed at a commit? | no |
+
+Run `check` after every change here and fix what it reports. Never satisfy it by
+changing a status: if a row cannot be backed, the row is wrong. Exit code 0 means ok, 1
+a problem, 2 a usage error. Without Python, copy the files from
+`${CLAUDE_SKILL_DIR}/templates/` and apply the rules above by hand.

@@ -35,8 +35,8 @@ completeness** — not code quality, architecture, or performance.
 
 **A plan or spec is a REQUIRED input (blocking gate).** Resolve the document
 from the path given in the request, or — if none was given — from the default
-conventions (`docs/plans/*.md`, `docs/specs/SPEC-*.md`) by feature name. No
-document, or no unambiguous match → STOP and report `Status: blocked`, naming
+conventions (`docs/plans/*.md`, `.agent-work/tasks/*/plan.md`,
+`docs/specs/SPEC-*.md`) by feature name. No document, or no unambiguous match → STOP and report `Status: blocked`, naming
 what you looked for and where. Never verify against requirements you invent or
 recall.
 

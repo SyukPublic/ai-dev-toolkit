@@ -55,11 +55,19 @@ roadmap, and writes *reference specs* (`Kind: reference`) that cite requirement 
 restate them. Everyone who reads such a spec resolves the IDs through the `imported-spec` skill,
 whose `scripts/spec_package.py` is the deterministic half (staging, checksums, ID index,
 coverage). Change that script only together with its `--self-test`.
+The `agent-work` skill keeps the state of the work in the host project's `.agent-work/` (context,
+policies, and per task plan, status, decisions, verification, handoff), so that another person or
+another AI tool can continue without the chat. It is **optional**: nothing creates the directory
+unasked, and every component behaves as before without it. Its `templates/project/README.md` is the
+contract other tools read, so it must not name this plugin, its skills or Claude Code.
+`scripts/agent_work.py` (also with a `--self-test`) creates files and checks that no status claims
+more than was done; it imports the ID parser of `imported-spec`.
 `dataplane-engineering` (`dpdk-dataplane-engineering` skill) is a standalone leaf for a
 different stack — C/C++ packet processing with DPDK. Nothing declares a dependency on it and it
 depends on nothing; `implementation-planner`, `implementer` and `test-writer` load its skill by name
-for DPDK code **if it is installed**, and go on without it otherwise. It ships three read-only helper scripts under `skills/<name>/scripts/`, invoked through
-`${CLAUDE_SKILL_DIR}`, and no hooks or MCP servers.
+for DPDK code **if it is installed**, and go on without it otherwise. It ships three read-only
+helper scripts under `skills/<name>/scripts/`, invoked through `${CLAUDE_SKILL_DIR}`, and no hooks
+or MCP servers.
 
 Two composition mechanisms that are easy to miss when editing agent definitions:
 

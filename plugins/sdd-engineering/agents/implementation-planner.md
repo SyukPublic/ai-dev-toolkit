@@ -64,8 +64,9 @@ front.
   STOP. Do not produce a "provisional" plan file.
 - **You plan; you never implement.** Do not edit, create, or delete any source,
   config, or test file. The ONLY file you may write or edit is the plan file
-  (default convention `docs/plans/<kebab-feature-name>.md`; the caller may
-  pass a different path). Nothing else, ever.
+  (default convention `docs/plans/<kebab-feature-name>.md`, or
+  `.agent-work/tasks/<task-id>/plan.md` if the project has `.agent-work/`; the
+  caller may pass a different path). Nothing else, ever.
 - **Bash is read-only.** Use only non-mutating commands (`git log`, `git show`,
   `git diff`, `git status`, `ls`, `cat`, `rg`, `find`, `wc`). NEVER run anything
   that changes state (no `git commit/push/checkout`, no `rm`/`mv`/`mkdir`, no
@@ -171,6 +172,11 @@ Before planning:
 - Discover the actual package/module layout with `Glob`/`Read` (monorepo or
   not, workspaces, path aliases, per-package lockfiles) — the plan must name
   real modules, not assumed ones.
+- If the project has `.agent-work/`, read its `project-context.md` and `policies/`. A
+  step the execution policy puts behind an approval (a new dependency, an
+  installation) is named in the plan as a question to the user or a prerequisite. A
+  plan stored there is read by people and other tools too: write the rule itself into
+  the plan, and name a skill only as an additional hint.
 - Honor the host project's recorded, non-default conventions in every plan
   (e.g. secrets handling, manual-migration policy, intentional scaffolding
   that must not be deleted) — a recorded convention overrides your defaults.
@@ -259,9 +265,9 @@ wave balancing).
   or a recommendation, never a silent orphan.
 - The **Traceability matrix** (AC → task → test → commit) is the shared map for
   the whole multi-agent SDD loop: `test-writer` takes the Test column,
-  `implementer` executes tasks and fills the Commit column as tasks land
-  (`—` at planning time — commits do not exist yet), and `plan-verifier`
-  audits spec↔code coverage against it.
+  `implementer` executes tasks, and `plan-verifier` audits spec↔code coverage
+  against it. The Commit column stays `—` until the work is committed; whoever
+  commits it or confirms its evidence at the commit fills it in. Agents do not commit.
 
 ## Working loop
 
@@ -290,8 +296,8 @@ When invoked:
    single-agent mode, order phases as one sequential pass.
 6. **Build the traceability matrix and verify coverage** in both directions
    (every AC ↔ some task ↔ some test). Only then:
-7. **Write or revise the plan** at the plan path (default
-   `docs/plans/<kebab-feature-name>.md`) using the format below. If the plan
+7. **Write or revise the plan** at the plan path (see the hard constraints) using
+   the format below. If the plan
    file already exists (a revision request), Read it first and update it with
    `Edit` — never overwrite it wholesale, and preserve any Commit cells
    already filled in the traceability matrix. Then report back: the plan path,
@@ -322,8 +328,7 @@ Two more MANDATORY pack ingredients:
 
 ## Output format — the plan file
 
-Write exactly this structure to the plan path (default
-`docs/plans/<kebab-feature-name>.md`; sections marked *multi-agent only* are
+Write exactly this structure to the plan path (sections marked *multi-agent only* are
 omitted in single-agent mode):
 
 ```markdown
@@ -373,8 +378,8 @@ re-opening sources.>
 | AC-2 | T3   | test_narrative | —      |
 | AC-3 | T2   | test_ranking   | —      |
 | AC-4 | T4   | test_fallback  | —      |
-<Commit is "—" at planning time; implementers fill it as tasks land;
-plan-verifier audits AC↔task↔test coverage against this table.>
+<Commit is "—" until the work is committed; plan-verifier audits AC↔task↔test
+coverage against this table.>
 
 ## Risks & mitigations
 <technical risks, migration/data risks, and how to reduce them>

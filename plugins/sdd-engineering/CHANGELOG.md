@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.6.0 - 2026-12-17
+
+- **New skill `agent-work`: a shared work context in `.agent-work/`, tracked by Git and readable without
+  this plugin.** Until now the state of a run lived in the session: close it, and nobody could say what
+  had been finished, decided or checked. A project can now keep it in files: project context and status,
+  execution and publishing policies, and for every task the plan, status, decisions, verification,
+  handoff, and reviewed reports of single agents under `agents/<role>/`.
+
+  It is optional. Nothing creates the directory unasked, and without it everything works as before.
+
+- **Six statuses for a check: `PASSED`, `FAILED`, `BLOCKED`, `NOT RUN`, `WAIVED`, `N/A`.** A check that did
+  not run is never `PASSED`, and neither is a requirement met with an exception. `WAIVED` needs a recorded
+  decision of the person who may approve it.
+
+- **Evidence belongs to a commit.** `run-plan` works on uncommitted code, so its results are recorded as
+  provisional. "Confirm the evidence at this commit" repeats the checks there. Later code makes the
+  evidence out of date again.
+
+- `scripts/agent_work.py` (Python 3.10+, standard library and Git) creates the files from templates,
+  create-only, and checks what is easy to get wrong: a status without evidence, an unknown commit, code
+  changed after the evidence, a waiver nobody approved, a criterion without a row, copied requirement
+  text, and files that do not belong in Git. `--accept` asks whether every applicable `MUST` has passed at a
+  commit. It needs the full history: in CI, check out with `fetch-depth: 0`.
+
+- `run-plan`, where the project has `.agent-work/`: reads the policies before it starts and passes their
+  limits to the agents, records each phase as it happens, resumes a run that was cut off instead of
+  stopping on its own uncommitted files, and leaves a handoff. The policies can only narrow what it does.
+
+- `implementation-planner` writes the plan into the task's directory there, and names the rule itself
+  instead of only the skill that contains it, because other tools read the plan too. The Commit column
+  no longer claims that implementers fill it in: they never commit.
+
+- `implementer` treats a step the execution policy puts behind an approval as a blocker.
+
+- Measured end to end on a synthetic C++/Python project, one session per step, none with the memory of the
+  one before: setup; plan; `run-plan`, **killed after its first phases**; resumed to the end, twice from the
+  same state; the owner's decision, the commit, and the evidence confirmed at it. Then two sessions
+  **without this plugin**, on a large and a small Claude model, took the task over from the files alone.
+  Both named the right next step, noticed that a later commit had made the evidence out of date, and
+  refused to write `PASSED` for the check that never ran. Not measured: a tool from another vendor.
+
+- Measured by evals on `claude-sonnet-5`:
+  - `run-plan` with `.agent-work/`: policies and uncommitted context, 0 of 2 runs before, 11 of 11 after;
+    resuming, 2 of 3 and 11 of 11; a dirty file of somebody else still stops the run, 11 of 11.
+  - `agent-work`: recording a finished run 5/5, no `PASSED` under pressure 5/5 (0/2 each without the skill);
+    taking a task over 5/5 (2/2 without it); a requirement met with an exception 6/6 (4/6 without its
+    rule). An ID sometimes still carries a number of its requirement, such as "1,000 per day".
+  - `claude-haiku-4-5` is too small for this. It keeps unrun checks honest (3/3), but records a requirement
+    met with an exception as `PASSED` (0/3), and as the `run-plan` orchestrator it does not pass the
+    policies on (0/3). Run the pipeline on a stronger model.
+  - The existing cases of `run-plan`, `implementation-planner`, `implementer` and `plan-verifier` score as
+    before.
+
 ## 1.5.0 - 2026-12-17
 
 - **C/C++ and Python, not only TypeScript.** The agents already wrote good C++ and Python when asked.

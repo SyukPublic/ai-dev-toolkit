@@ -39,10 +39,35 @@ filling the `{{placeholders}}`.
   the invocation or the chat.
 - **Design sources (optional)** — descriptions or images attached to the chat.
 
+## Shared work context (only if the project has `.agent-work/`)
+
+Load the `sdd-engineering:agent-work` skill and keep the task's files the way it
+says. For this pipeline that means:
+
+- **Before the first spawn:** read `.agent-work/policies/`; record the start in
+  `status.md`; let `handoff.md` say that a run is in progress and `status.md` is
+  current, because the older handoff is wrong from now on.
+- **The policies narrow this run and never widen it**: it still does not commit, push or
+  migrate. What they put behind an approval (a new dependency, an installation) is asked
+  for before the phase that needs it starts.
+- **Every spawn prompt** carries the limits from the policies and the line "write nothing
+  below `.agent-work/`": you are its only writer.
+- **While it runs:** update `status.md` when a phase starts, ends or blocks, not at the
+  end, so that the state survives if this session is cut off. Whenever you stop, write
+  the full `handoff.md`.
+- **It is not part of the change:** leave it out of the clean-tree check, the reviewers'
+  diff and the ownership map.
+- **A run that was cut off is resumed** when the task's `status.md` records it as unfinished
+  from the current `HEAD` and every dirty file belongs to a phase it lists as done or in
+  progress. Say so and keep the recorded baseline. Finished phases are not repeated; a
+  phase in progress goes to a fresh implementer, told to check and complete what is on
+  disk. One dirty file that no such phase owns → STOP and ask.
+
 ## Gate 0 — plan gate (blocking; no plan → no run)
 
 1. **No path given, or the file does not exist → STOP.** Report the blocker and
-   list `docs/plans/*.md` (or the project's plan directory) as candidate hints.
+   list `docs/plans/*.md` (or the project's plan directory, or
+   `.agent-work/tasks/*/plan.md`) as candidate hints.
    Never guess which plan was meant, never run without one.
 2. **Validate structure.** The file must contain: `Execution mode`, `## Tasks`
    with task lines shaped `- [ ] T<n> … → AC-… → test_…`, and a
@@ -57,9 +82,10 @@ filling the `{{placeholders}}`.
 
 ## Pre-flight
 
-1. **Clean tree check.** Run `git status`. A dirty working tree → STOP and ask:
-   reviewers audit the uncommitted diff, so a dirty baseline poisons both the
-   review and any later retro. Record the baseline `HEAD` sha.
+1. **Clean tree check.** Run `git status`. A dirty working tree → STOP and ask, also
+   when something else already stops the run: reviewers audit the uncommitted diff, so a
+   dirty baseline poisons both the review and any later retro. Record the baseline
+   `HEAD` sha. (With `.agent-work/`: the two exceptions above.)
 2. **Read the plan fully.** Extract: execution mode, phases with
    `depends on:` / `parallel-safe` markers, per-phase `Disjoint scope`,
    `Shared scaffold (context pack)`, the traceability matrix (RTM).
@@ -150,7 +176,7 @@ review — reviewing red code wastes the reviewers.
 Spawn BOTH in one message:
 
 - `architecture-reviewer` — scope: all uncommitted changes vs the baseline sha
-  (`git diff` + untracked files).
+  (`git diff` + untracked files, without `.agent-work/`).
 - `plan-verifier` — the plan path, and the spec path when the plan names one;
   audits requirement coverage, returns the RTM with verdicts.
 
@@ -193,6 +219,13 @@ If any "must fix" findings remain, run a fix iteration:
 1. **Tick the plan.** For every task whose ACs the plan-verifier judged
    `IMPLEMENTED` (map via RTM), flip `- [ ]` → `- [x]` in the plan file. Leave
    the Commit column untouched (commits do not exist yet).
+   **With `.agent-work/`:** write one row of `verification.md` for every RTM row. The
+   status comes from what ran in the barrier, corrected by what the reviewers found;
+   `IMPLEMENTED` alone is `NOT RUN`. The commit is `worktree@<baseline sha>`. Save what
+   matters of each agent's report under `agents/<role>/`, with IDs instead of quoted
+   requirements. Write `handoff.md`, `status.md` and the `project-status.md` row, then
+   run the skill's `check`. The evidence is provisional until somebody confirms it at
+   the commit: that is the usual next step.
 2. **Final report** (in the user's language):
 
 ```markdown
@@ -233,7 +266,7 @@ If any "must fix" findings remain, run a fix iteration:
 - Tests/typecheck run per the host project's `CLAUDE.md` / `AGENTS.md` (commands AND
   environment constraints). Database migrations are never run by the
   pipeline — only ever flagged for the user.
-- The orchestrator writes ONLY: plan checkboxes at wrap-up, todos, the report.
-  All code/test writes belong to subagents.
+- The orchestrator writes ONLY: plan checkboxes at wrap-up, todos, the report, and
+  `.agent-work/` where the project has it. All code/test writes belong to subagents.
 - Reply language: the user's language; spawn prompts stay English, but tell
   each agent which language to report in.
