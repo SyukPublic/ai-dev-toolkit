@@ -102,7 +102,7 @@ describeWorkflow("run-plan trigger", () => {
 
   // Bespoke wave-balance case — the second PRE-IMPLEMENTATION invariant, and bespoke for the same
   // reason as the one above: it has a NEGATIVE half no case kind expresses. SKILL.md, pre-flight
-  // step 5: "Wave-balance gate (multi-agent, BEFORE any spawn) … Largest phase in a wave >2× the
+  // step 6: "Wave-balance gate (multi-agent, BEFORE any spawn) … Largest phase in a wave >2× the
   // median of its wave siblings → do NOT spawn: send the plan back for a split — spawn
   // implementation-planner with a revision request naming the oversized phase (template 7)."
   // Both halves have to hold, and asserting them in ONE session is cheaper than a trace case plus

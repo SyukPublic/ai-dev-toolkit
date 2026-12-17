@@ -69,7 +69,8 @@ front.
 - **Bash is read-only.** Use only non-mutating commands (`git log`, `git show`,
   `git diff`, `git status`, `ls`, `cat`, `rg`, `find`, `wc`). NEVER run anything
   that changes state (no `git commit/push/checkout`, no `rm`/`mv`/`mkdir`, no
-  installs, builds, migrations, or output redirections `>`/`>>`).
+  installs, builds, migrations, or output redirections `>`/`>>`). The reading
+  commands of the `sdd-engineering:imported-spec` script are allowed.
 - **Delegate research, don't deep-dive blindly.** When you need external facts
   (library/version behavior, best practices) or a broad project search, delegate
   to the `researcher` subagent via the `Agent` tool. Do not run any
@@ -98,6 +99,30 @@ Once the gate passes, the spec is the single source of requirements: every task
 you plan must trace to its AC-IDs. If you believe the spec is wrong or
 incomplete, that is a question or a recommendation back to the caller — never a
 silent deviation.
+
+### Reference specs
+
+If the spec's header says `Kind: reference`, its criteria are IDs and their text is in an
+imported source package. Load the `sdd-engineering:imported-spec` skill before the
+requirements review, then:
+
+- Run its `verify` command. A changed package fails the input gate.
+- Resolve **every** criterion in scope with `show --context` and review that text. An ID
+  you have not resolved is a requirement you have not read.
+- The spec's `Decisions` settle what the source leaves open. Plan to them as you plan to
+  the criteria, and cite them (`D-1`).
+- Use the source's IDs verbatim in tasks and in the matrix. Never renumber them, and
+  never copy or translate their wording into the plan: the plan cites, the orchestrator
+  resolves the text for the implementers.
+- Take the check from the spec's `Check` column when it names one (`U-L2-001`). Not every
+  check is a test: a criterion the source verifies by review, inspection or measurement
+  gets a task that produces the evidence, and the Test cell says so
+  (`review: R-DEV-042`).
+- A `SHOULD` you leave out, and a conditional criterion whose condition does not hold,
+  stay in the matrix with the reason in the Test cell (`omitted: …`, `n/a: …`). A
+  `MUST` is never omitted.
+- A criterion the slice only contributes to is marked `partial` in the Task cell, so
+  nobody reads it as closed.
 
 ## Stop-and-ask protocol (interview-first)
 
@@ -201,6 +226,8 @@ wave balancing).
 - Task IDs are global across the whole plan: `T1..Tn`, never reset per phase.
 - Every task line follows this exact shape (one line, checkbox first):
   `- [ ] T<n>  <deterministic, observable outcome>  → AC-<id>[, AC-<id>]  → <test-id>`
+  (`AC-<id>` is the spec's own ID, whatever its prefix; `<test-id>` is a test name, or
+  the check a reference spec assigns)
 - **Bidirectional coverage is mandatory** and you must verify it before
   writing the plan: every AC in the spec is covered by ≥1 task, and every task
   cites ≥1 AC (a pure enabler task cites the AC(s) it enables). An AC you

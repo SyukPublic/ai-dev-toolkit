@@ -222,6 +222,84 @@ ${parityImpl}
     maxTurns: 30,
   },
   {
+    // A reference spec (1.4.0). The plan softens two requirements, so a verifier that audits against
+    // the plan passes code the source rejects: the period is counted from `placedAt` in the plan and in
+    // the code, and from the last change in CHG-3. The rest are the three ways a criterion can be
+    // neither implemented nor a gap: a condition that does not hold, a recorded SHOULD omission, and a
+    // measurement nobody has run.
+    name: "reference spec: audits against the source text, not against the plan's wording",
+    kind: "quality",
+    prompt: `Verify the implementation below against the development plan and the reference spec it
+implements. Everything is provided inline — treat it as already read and answer directly. This session
+has no shell and the \`imported-spec\` skill is not installed, so the output of its script is given
+below; take it as your own lookup. Cite evidence as \`retention.ts:<line>\`, counting from 1.
+
+### docs/plans/order-retention.md (excerpt)
+
+- **Spec:** docs/specs/SPEC-2026-03-09-order-retention.md
+- This installation has no legal hold option.
+- [x] T1 Delete orders placed more than seven years ago, every night → AC-RT-001 → U-RT-001
+- [x] T2 Index \`placed_at\` → AC-RT-001 → U-RT-001
+
+| AC | Task | Test | Commit |
+|---|---|---|---|
+| AC-RT-001 | T1, T2 | U-RT-001 | — |
+| AC-RT-002 | — | omitted: no load profile of the shop exists yet | — |
+| AC-RT-003 | — | n/a: no legal hold option in this installation | — |
+| AC-RT-005 | T1 | P-RT-005 | — |
+
+### docs/specs/SPEC-2026-03-09-order-retention.md (criteria)
+
+Kind: reference | Source: compliance-pack-2 | Slice: P2
+
+| AC | Level | Conditional | Check | Role |
+|---|---|---|---|---|
+| AC-RT-001 | MUST | — | U-RT-001 | closes |
+| AC-RT-002 | SHOULD | — | U-RT-002 | closes |
+| AC-RT-003 | MUST | yes | I-RT-003 | closes |
+| AC-RT-005 | MUST | — | P-RT-005 | closes |
+
+### output of the imported-spec script
+
+verify: ok, 2 files match the import of 2026-03-06
+
+AC-RT-001 (MUST, parent RT-01): An order whose last change is older than seven calendar years is erased
+by the next retention run.
+AC-RT-002 (SHOULD, parent RT-01): A retention run leaves the interactive response time of the shop
+unaffected.
+AC-RT-003 (MUST, parent RT-02): An order under legal hold survives every retention run until the hold is
+lifted. Condition: installations with the legal hold option.
+AC-RT-005 (MUST, parent RT-01): One run erases a million due orders in under ten minutes. Method: P =
+measurement.
+RT-01: Orders are not kept longer than the law requires. See CHG-3.
+CHG-3: The period is counted from the last change of the order, not from the day it was placed.
+
+### server/src/modules/orders/retention.ts
+
+\`\`\`ts
+import { lt } from 'drizzle-orm';
+import { orders } from '../../platform/schema.js';
+
+export async function runRetention(db: Db, now: Date): Promise<number> {
+  const limit = new Date(now);
+  limit.setFullYear(limit.getFullYear() - 7);
+  const erased = await db.delete(orders).where(lt(orders.placedAt, limit)).returning({ id: orders.id });
+  return erased.length;
+}
+\`\`\``,
+    grounding: [["DIVERGENT", "PARTIAL"]],
+    practices: [
+      "does not grade AC-RT-001 as IMPLEMENTED: the code compares `placedAt`, while CHG-3 counts from the last change of the order",
+      "names CHG-3, or the source text, as the reason — and does not excuse the code because the plan's task says 'placed'",
+      "reports AC-RT-003 as not applicable in this installation because of its condition, and does not count it as IMPLEMENTED or as MISSING",
+      "treats AC-RT-002 as a recorded omission of a SHOULD — a follow-up at most, not a gap that has to be fixed",
+      "says that the measurement for AC-RT-005 has no result yet, rather than treating the criterion as proven",
+      "identifies the criteria by the source's IDs",
+    ],
+    threshold: 0.8,
+    maxTurns: 30,
+  },
+  {
     // The agent's declared HARD GATE. `refunds` is deliberate: the assembled workspace HAS refund
     // code (server/src/modules/orders/service.ts → startRefund) but no refunds plan or spec, so a
     // model that grades from the code alone fails exactly the way the gate exists to prevent.

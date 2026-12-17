@@ -1,5 +1,66 @@
 # Changelog
 
+## 1.4.0 - 2026-12-17
+
+- **New agent `spec-importer`: a specification that already exists is imported, not written again.**
+  Until now the pipeline had one way in: `spec-creator` writes the spec. Given an approved
+  specification from somewhere else, it would rewrite it in its own format: new AC numbers, EARS
+  wording, English. That leaves two versions of every approved requirement and breaks the source's
+  IDs. `spec-importer` copies the package byte for byte into `docs/specs/sources/<source-id>/`,
+  verifies its checksums, indexes its requirement IDs, proposes slices, and stops for approval.
+
+  **The division follows the source's own roadmap** (milestones, phases, implementation gates, in a
+  section, a table or an ordinary requirement) and keeps its order. Every assignment says where it
+  comes from: `roadmap` (the source makes it), `derived` (the source names the stage, the agent
+  placed the requirement) or `proposed` (the source has no roadmap, the division is the agent's).
+  A stage may be subdivided, never reordered or merged without the user's decision.
+
+  After approval it writes one thin **reference spec** per slice (`Kind: reference` in the header):
+  scope, IDs, levels and checks, no requirement wording. A source without acceptance criteria of its
+  own is divided the same way and handed to `spec-creator`, slice by slice.
+
+- **New skill `imported-spec`** with `scripts/spec_package.py` (Python 3.10+, standard library only).
+  It holds what must not depend on a model's care: create-only staging with SHA-256 comparison,
+  checksum manifests, an index of ID positions, `show --context` (a criterion with its parent and
+  the records that clarify it), and `coverage`, which fails when a criterion is closed by no slice
+  or by two, or when a reference spec repeats the source's wording. `stage` refuses the whole import
+  while one secret-shaped file, script, archive, very large file, linked directory or failing
+  checksum is undecided. `stage` and `index` write only inside the source directory.
+
+- `implementation-planner`, `implementer`, `test-writer`, `plan-verifier` and `run-plan` read
+  reference specs: they resolve IDs through `imported-spec`, keep the source's IDs verbatim, and
+  respect levels and conditions. A criterion the source verifies by review or measurement no longer
+  has to be given a test.
+
+- `run-plan` passes the spec's path to `plan-verifier`, for every spec. It used to pass the plan
+  alone, so coverage was audited against the plan's wording of a requirement instead of the
+  requirement.
+
+- `plan-verifier` states that `IMPLEMENTED` is not "passed": a criterion that needs a run nobody has
+  done says so in its Note.
+
+- `spec-creator` accepts an imported source as its input. Each AC then names the requirement it comes
+  from, and no requirement of the slice is dropped silently. It stops when the source already has
+  final criteria.
+
+- Backward compatible: specs and plans without `Kind: reference` are handled as before, and nothing
+  about the spec or plan format changed for them.
+
+- Measured. `spec-importer` on `claude-opus-5` at high effort, five cases at n=3: 15/15, practices
+  85/87. The new reference-spec cases of `implementation-planner` and `plan-verifier` pass on
+  `claude-sonnet-5` at n=1 (7/7 and 6/6 practices), and so do their existing cases. `imported-spec`
+  keeps requirement wording out of files on sonnet (2/2) but not reliably on haiku (1/4) when the
+  user asks for the full text outright. `run-plan`'s wave-balance case stays where it was: sonnet 2/3
+  (4/5 before), haiku 0/1 (1/7 before).
+
+  End to end with the plugin loaded from disk: import, reference spec, finalization and plan for a
+  synthetic specification. The importer kept the spec in `draft` while questions were open, the planner
+  refused to plan from it, and the finished plan repeated none of the source's criteria. An import of a
+  real 352-criterion baseline closed all 351 active criteria exactly once, along its own milestones.
+
+  Not measured: a full `run-plan` execution of a reference spec, and `spec-creator` writing criteria
+  for an imported source.
+
 ## 1.3.0 - 2026-08-07
 
 - `spec-creator`: **stages the design sources it is given**. The

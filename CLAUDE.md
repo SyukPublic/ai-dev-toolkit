@@ -49,7 +49,12 @@ depends on the paved path.
 `sdd-engineering` depends on all three and is the workflow layer: agents `spec-creator` →
 `implementation-planner` → `implementer` / `test-writer` / `plan-verifier`, orchestrated by
 the `run-plan` skill, with `workflow-retro`, `engineering-insights`, and `mermaid-diagram`
-alongside.
+alongside. `spec-importer` is the second way in: it takes an EXISTING external specification,
+keeps it byte for byte under `docs/specs/sources/<source-id>/`, divides it along the source's own
+roadmap, and writes *reference specs* (`Kind: reference`) that cite requirement IDs and never
+restate them. Everyone who reads such a spec resolves the IDs through the `imported-spec` skill,
+whose `scripts/spec_package.py` is the deterministic half (staging, checksums, ID index,
+coverage). Change that script only together with its `--self-test`.
 `dataplane-engineering` (`dpdk-dataplane-engineering` skill) is a standalone leaf for a
 different stack — C/C++ packet processing with DPDK. Nothing depends on it and it depends on
 nothing; it ships three read-only helper scripts under `skills/<name>/scripts/`, invoked through

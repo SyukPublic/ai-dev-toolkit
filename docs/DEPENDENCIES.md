@@ -11,7 +11,7 @@ semver ranges from the `dependencies` field.
 
 ```mermaid
 flowchart TD
-  SDD["sdd-engineering<br/>5 agents / 4 skills"]
+  SDD["sdd-engineering<br/>6 agents / 5 skills"]
   EPP["engineering-paved-path<br/>8 stack skills"]
   RT["research-tools<br/>agents: researcher, brainstormer"]
   AR["architecture-review<br/>agent: architecture-reviewer"]
@@ -68,12 +68,14 @@ flowchart LR
   subgraph SDDP["sdd-engineering"]
     direction TB
     RUNPLAN["run-plan<br/><i>skill - orchestrator</i>"]
+    SI["spec-importer"]
     SC["spec-creator"]
     IP["implementation-planner"]
     IMPL["implementer"]
     TW["test-writer"]
     PV["plan-verifier"]
     RETRO["workflow-retro<br/><i>skill - manual, after a run</i>"]
+    IMS["imported-spec<br/><i>skill</i>"]
     INS["engineering-insights<br/><i>skill</i>"]
     MMD["mermaid-diagram<br/><i>skill</i>"]
   end
@@ -94,6 +96,9 @@ flowchart LR
     SURF["react-best-practices - react-frontend-architecture<br/>react-testing-library - next-best-practices<br/>fastify-best-practices<br/><i>on demand</i>"]
   end
 
+  SI -->|"reference spec"| IP
+  SI -.->|"source without criteria"| SC
+  SI -->|"Skill tool"| IMS
   SC -->|"preceding step"| IP
   IP -->|"plan = input"| RUNPLAN
 
@@ -106,6 +111,11 @@ flowchart LR
 
   SC -.->|"fan-out research"| RES
   IP -.->|"fan-out research"| RES
+
+  SC -.->|"imported source"| IMS
+  IP -.->|"reference spec"| IMS
+  RUNPLAN -.->|"reference spec"| IMS
+  PV -.->|"reference spec"| IMS
 
   BRS -.->|"fan-out research (up to ~5)"| RES
   BRS -.->|"decision reached"| SC
@@ -131,7 +141,7 @@ flowchart LR
   classDef epp fill:#d7ede4,stroke:#2f8f6f,color:#123527,stroke-width:1.5px;
   classDef rt  fill:#fdeacc,stroke:#c98a2b,color:#3d2a08,stroke-width:1.5px;
   classDef ar  fill:#e6dff5,stroke:#7a5fc0,color:#241a44,stroke-width:1.5px;
-  class RUNPLAN,SC,IP,IMPL,TW,PV,RETRO,INS,MMD sdd
+  class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,INS,MMD sdd
   class RES,BRS rt
   class ARV ar
   class CORE,SURF epp
@@ -142,6 +152,11 @@ Reading the graph:
 - **`run-plan` is the orchestration hub** — it drives the implementation waves,
   the test gap pass, and the parallel review stage, and can send the plan back
   to `implementation-planner` for a split when a phase is oversized.
+- **There are two ways into the pipeline.** `spec-creator` writes a spec from a
+  request. `spec-importer` takes a specification that already exists, keeps it
+  unchanged, and writes reference specs that cite its requirement IDs. Whoever
+  reads such a spec resolves the IDs through the `imported-spec` skill, on demand;
+  the dotted edges to it exist only for imported specifications.
 - **`researcher` serves the early stages** — `spec-creator`,
   `implementation-planner`, and `brainstormer` fan out fact-finding to it instead
   of doing long searches in their own context.
@@ -176,7 +191,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [engineering-paved-path](../plugins/engineering-paved-path/README.md) | 8 skills: react-best-practices, react-frontend-architecture, react-testing-library, next-best-practices, fastify-best-practices, onion-architecture, security, typescript-expert | — |
 | [research-tools](../plugins/research-tools/README.md) | `researcher` agent (read-only: code, config, git, web); `brainstormer` agent (pre-decision option exploration, docs-only write on request) | — |
 | [architecture-review](../plugins/architecture-review/README.md) | `architecture-reviewer` agent (read-only layering/boundary audit) | engineering-paved-path `^1.0.0` |
-| [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
+| [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
 | [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering, with three read-only helper scripts) | — |
 
 Related conventions:

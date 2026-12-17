@@ -1,0 +1,29 @@
+$ python .../spec_package.py verify docs/specs/sources/compliance-pack-2
+ok: 2 file(s) match the import of 2026-03-06
+
+$ python .../spec_package.py show docs/specs/sources/compliance-pack-2 AC-RT-001..AC-RT-004 AC-AU-001 --context
+
+=== AC-RT-001  (level MUST, parent RT-01)
+--- package/pack.md:41
+Criterion: An order whose last change is older than seven calendar years is erased by the next retention run.
+=== AC-RT-002  (level SHOULD, parent RT-01)
+--- package/pack.md:42
+Criterion: A retention run leaves the interactive response time of the shop unaffected.
+=== AC-RT-003  (level MUST, parent RT-02)
+--- package/pack.md:50
+Criterion: An order under legal hold survives every retention run until the hold is lifted.
+Condition: Installations with the legal hold option
+=== AC-RT-004  (level MUST, parent RT-02)
+--- package/pack.md:51
+Criterion: The compliance office has countersigned the written retention procedure.
+Method: R = document review
+=== AC-AU-001  (level MUST, parent AU-01)
+--- package/pack.md:60
+Criterion: Every erasure can be traced to the run, the rule and the operator who released it.
+
+##### context: RT-01, RT-02, AU-01, CHG-3
+=== RT-01
+**RT-01 - Retention period.** Orders are not kept longer than the law requires. See CHG-3.
+=== CHG-3
+### CHG-3 - Counting the period
+The period is counted from the last change of the order, not from the day it was placed.

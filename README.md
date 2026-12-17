@@ -27,14 +27,14 @@ Then install a plugin:
 | [engineering-paved-path](plugins/engineering-paved-path/README.md) | 8 curated stack skills: React, Next.js, Fastify, onion architecture, testing, TypeScript, security | — |
 | [research-tools](plugins/research-tools/README.md) | `researcher` — read-only codebase/web investigation with structured reports; `brainstormer` — pre-decision option exploration with a ranked decision matrix | — |
 | [architecture-review](plugins/architecture-review/README.md) | `architecture-reviewer` — read-only layering/dependency-direction auditor | engineering-paved-path |
-| [sdd-engineering](plugins/sdd-engineering/README.md) | Spec-driven development workflow: spec → plan → implement → verify → retro | all three above |
+| [sdd-engineering](plugins/sdd-engineering/README.md) | Spec-driven development workflow: spec → plan → implement → verify → retro; starts from a request or from an imported external specification | all three above |
 | [dataplane-engineering](plugins/dataplane-engineering/README.md) | `dpdk-dataplane-engineering` — DPDK dataplane C/C++ engineering: hot-path code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning; three read-only helper scripts | — |
 
 Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `dataplane-engineering` stands alone: it targets a different stack (C/C++ packet processing) and is installed by name. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 
 ## Permission prompts
 
-Claude Code keeps installed plugins in its plugin cache (`~/.claude/plugins/cache/`), outside your project. Skills read their `references/` files from there on demand, and `dataplane-engineering` also runs its bundled helper scripts. In the default permission mode, Claude Code therefore asks before:
+Claude Code keeps installed plugins in its plugin cache (`~/.claude/plugins/cache/`), outside your project. Skills read their `references/` files from there on demand, and `dataplane-engineering` and `sdd-engineering` also run bundled helper scripts. In the default permission mode, Claude Code therefore asks before:
 
 - **Reading a skill's reference file.** Each read asks, unless you allow the skill's `references` directory for the rest of the session. To skip these prompts for this marketplace, allow reads of its cache in your user or project settings:
 
@@ -46,7 +46,7 @@ Claude Code keeps installed plugins in its plugin cache (`~/.claude/plugins/cach
   }
   ```
 
-- **Running a bundled script.** Each run asks. Every plugin README states what the plugin executes, and the scripts shipped here are read-only. The dialog's "don't ask again for: `python *`" option would allow every Python command, not just these scripts.
+- **Running a bundled script.** Each run asks. Every plugin README states what the plugin executes. The scripts shipped here are read-only, with one exception: when you import an external specification, `sdd-engineering` copies it into your project's specs directory. The dialog's "don't ask again for: `python *`" option would allow every Python command, not just these scripts.
 
 Auto mode makes these decisions without asking. A headless `claude -p` session cannot show a prompt, so it denies these reads and script runs unless you pre-approve them with `--allowedTools`.
 
