@@ -42,7 +42,9 @@ In this repo the assets are **plugin payloads** (`plugins/<plugin>/skills/<name>
   project: `CLAUDE.md` with a "Read when" routing table, `docs/` with documented layer
   contracts, a stub `server/` module) and then copies **every** plugin's skills and agents
   into the workspace's `.claude/`. Sessions run with `cwd` = that workspace and
-  `settingSources: ["project"]`.
+  `settingSources: ["project"]`. An agent case that needs documents the shared template should
+  not carry (decision records, an imported specification) names a host project of its own with
+  `hostProject: fixturePath(import.meta.url)("<directory>")`; it replaces the template for that case.
 
 Note on namespacing: installed as plugins, these skills are invoked namespaced
 (`engineering-paved-path:security`). In the eval workspace they run as **plain project

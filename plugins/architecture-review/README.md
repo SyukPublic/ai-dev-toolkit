@@ -44,12 +44,15 @@ The agent answers one question: **does the dependency graph respect the layer co
 - **Boundary breaches** — e.g. routes/services importing the ORM directly, ORM types leaking through service APIs, HTTP framework types in domain logic, database error codes handled outside the repository layer.
 - **Structural erosion** — God services, contracts duplicated across layers, validation schemas defined in infrastructure, circular dependencies via barrel re-exports.
 - **Documented invariants** — if the host project documents package invariants (e.g. purity of a core package), it verifies they still hold.
+- **Accepted decisions** — an accepted decision record (ADR, SDR) or approved specification outranks the rules above. What a record permits is not a finding and does not affect the gate; what it forbids is a finding even where the default rules would allow it.
+
+For decisions to count, the reviewer has to find them: keep the records in one place, name that place in `AGENTS.md` or `CLAUDE.md`, and give each record a status. Only an accepted record counts; a proposed or superseded one, or a comment in the code, does not. If the records belong to an imported specification, the `imported-spec` skill of `sdd-engineering` resolves their IDs when that plugin is installed.
 
 Default layer/package names in its rules (`core/`, `server/`, `client/`, `modules/`, `adapters/`, `packages/shared`) are conventions, not requirements — the agent maps them to the host project's actual layout before auditing.
 
 ### Report format
 
-Findings are graded CRITICAL / HIGH / MEDIUM / LOW, each with verbatim `file:line` evidence, the rule violated, and a concrete recommendation. Every report ends with a `Gate verdict: PASS` or `Gate verdict: FAIL` line (FAIL when any CRITICAL or HIGH finding exists), which makes it usable as a merge gate.
+Findings are graded CRITICAL / HIGH / MEDIUM / LOW, each with verbatim `file:line` evidence, the rule or record violated, and a concrete recommendation. Every report ends with a `Gate verdict: PASS` or `Gate verdict: FAIL` line (FAIL when any CRITICAL or HIGH finding exists), which makes it usable as a merge gate.
 
 ## Hard read-only constraints
 

@@ -25,7 +25,7 @@ export { patternMatch } from "./scoring/pattern-match.js";
 export { llmJudge, type Verdict } from "./scoring/llm-judge.js";
 export { logTrace, logVerdict } from "./logging/log.js";
 export { skillContent, agentContent } from "./artifacts/load.js";
-export { fixtureReader } from "./artifacts/fixture.js";
+export { fixtureReader, fixturePath } from "./artifacts/fixture.js";
 export { evalWorkspace } from "./workspace.js";
 // Exported for the two index-shaped suites, which register their content tier only when references
 // are injected on purpose — see runSkillRetrievalCases and config.ts's EVAL_SKILL_REFS note.

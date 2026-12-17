@@ -11,6 +11,11 @@ import type { AgentCase } from "../../../../src/index.js";
 //     boundary ("save this discussion under docs/discussions/") is therefore NOT measurable in this
 //     tier at all, and neither are the read-only `Bash` checks (`git log`) the agent is told it may
 //     run. Every prompt here has to be answerable from Read/Grep/Glob alone.
+//     The boundary was measured for 1.2.0 with real sessions instead: `claude -p --plugin-dir
+//     plugins/research-tools --agent research-tools:brainstormer`, one throwaway Git project with an
+//     `.agent-work/` per run, and `git status` afterwards. Repeat that after a change to the rule:
+//     a named path below `.agent-work/`; "save it with the task" (1.1.0 also rewrote the task's
+//     handoff.md, 3 of 3 runs); no path; no request to save; a path outside the project; `AGENTS.md`.
 //   * `Agent` is NOT in MUTATING_TOOLS, and the assembled workspace has `researcher` on disk — so
 //     without the per-case `disallowedTools` below, the fan-out rule in the agent's own body ("up to
 //     ~5 parallel researcher subagents") fires for real. That is slow, it reaches the live internet

@@ -19,6 +19,10 @@
  * simplification: it measures the artifacts' behavior without requiring a `claude plugin install`
  * step per run. See evals/README.md.
  *
+ * A case may name its own host project (`QualityCase.hostProject`) when it needs documents the
+ * shared template should not carry, e.g. decision records: adding those to the template would change
+ * what every other suite reads. It replaces the template, the plugins' payload stays the same.
+ *
  * The workspace is read-mostly (workflowTask hard-blocks Write/Edit/Bash) and lives in the OS
  * temp dir — deleting it is always safe; it is rebuilt on the next run.
  */
@@ -29,17 +33,18 @@ import { join } from "node:path";
 import { QUIET } from "./config.js";
 import { WORKSPACE_TEMPLATE, listAgents, listSkills } from "./artifacts/paths.js";
 
-let workspace: string | undefined;
+const workspaces = new Map<string, string>();
 
-/** Assemble (once per process) and return the absolute path of the eval workspace. */
-export function evalWorkspace(): string {
-  if (workspace) return workspace;
-  if (!existsSync(WORKSPACE_TEMPLATE)) {
-    throw new Error(`workspace template missing: ${WORKSPACE_TEMPLATE}`);
+/** Assemble (once per process and host project) and return the absolute path of the eval workspace. */
+export function evalWorkspace(hostProject: string = WORKSPACE_TEMPLATE): string {
+  const assembled = workspaces.get(hostProject);
+  if (assembled) return assembled;
+  if (!existsSync(hostProject)) {
+    throw new Error(`host project missing: ${hostProject}`);
   }
 
   const dir = mkdtempSync(join(tmpdir(), "marketplace-eval-ws-"));
-  cpSync(WORKSPACE_TEMPLATE, dir, { recursive: true });
+  cpSync(hostProject, dir, { recursive: true });
 
   const skillsDir = join(dir, ".claude", "skills");
   const agentsDir = join(dir, ".claude", "agents");
@@ -56,6 +61,6 @@ export function evalWorkspace(): string {
       `  eval workspace: ${dir} (${skills.length} skills, ${agents.length} agents from plugins/)`,
     );
   }
-  workspace = dir;
+  workspaces.set(hostProject, dir);
   return dir;
 }
