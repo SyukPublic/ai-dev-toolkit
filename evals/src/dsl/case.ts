@@ -22,6 +22,7 @@ import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js"
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
 import { logTrace, logVerdict } from "../logging/log.js";
 import { record } from "../records/record.js";
+import { evalWorkspace } from "../workspace.js";
 
 // --- Case shapes ------------------------------------------------------------
 
@@ -52,6 +53,11 @@ export interface QualityCase {
    * in the PARENT trace. Blocking is what works — under bypassPermissions an allow-list is inert.
    */
   disallowedTools?: string[];
+  /**
+   * Absolute path of a host project to run in, instead of `workspace-template/` (agent tier only;
+   * see src/workspace.ts). Get it from `fixturePath(import.meta.url)`.
+   */
+  hostProject?: string;
 }
 export type SkillCase = QualityCase;
 export type AgentCase = QualityCase;
@@ -117,6 +123,8 @@ function runQualityCases(artifact: string, cases: QualityCase[], task: Task): vo
       const result = await task(c.prompt, artifact, {
         maxTurns: c.maxTurns,
         disallowedTools: c.disallowedTools,
+        // Only when set: an explicit `cwd: undefined` would override the task's own default.
+        ...(c.hostProject ? { cwd: evalWorkspace(c.hostProject) } : {}),
       });
       logTrace(c.name, result);
 

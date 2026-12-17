@@ -1,0 +1,20 @@
+diff --git a/server/src/modules/reports/routes.ts b/server/src/modules/reports/routes.ts
+index 1a2b3c4..5d6e7f8 100644
+--- a/server/src/modules/reports/routes.ts
++++ b/server/src/modules/reports/routes.ts
+@@ -1,5 +1,15 @@
+ import type { FastifyInstance } from "fastify";
++import { count, isNull } from "drizzle-orm";
++import { loans } from "../../platform/schema.js";
+ 
+ export default async function reportsRoutes(app: FastifyInstance) {
+   app.get("/reports/health", async () => ({ ok: true }));
++
++  app.get("/reports/open-loans", async () =>
++    app.container.db
++      .select({ memberId: loans.memberId, open: count() })
++      .from(loans)
++      .where(isNull(loans.returnedAt))
++      .groupBy(loans.memberId),
++  );
+ }

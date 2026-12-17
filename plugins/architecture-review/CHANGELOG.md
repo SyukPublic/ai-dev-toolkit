@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.0 - 2026-12-17
+
+- `architecture-reviewer` knows the project's accepted decision records (ADR, SDR and similar) and its
+  approved specification before it grades. What a record permits is no finding and does not affect the
+  gate; what it forbids is a finding even where the default rules would allow it. Only an accepted
+  record counts: a proposed or superseded one, or a comment in the code that refers to it, permits
+  nothing. Behaviour that a record describes is named without a severity, because other reviews own it.
+- If the architecture document still says the opposite of an accepted record, the report says that the
+  document needs an update, instead of failing the change.
+- Records in an imported specification are resolved with the `imported-spec` skill of `sdd-engineering`,
+  if that plugin is installed. This is no new dependency.
+
+  Why: on `claude-opus-5` at the declared effort, the old text did find the record in most runs. In 3 of 13
+  reviews of a C++ change it opened the record beside the one it needed, not the one it needed. One of
+  the three then demanded an interface over the NIC, graded HIGH, which that record rules out. In
+  `run-plan` a HIGH is a must-fix, so an implementer would have undone an accepted decision.
+
+  **What is and is not established.** The mechanism is: the missed record was never opened. The size of
+  the improvement is not, because the old text failed too rarely for these numbers to prove a rate.
+
 ## 1.0.1 - 2026-08-05
 
 - `architecture-reviewer`: the working loop no longer implies that a project's documented invariants

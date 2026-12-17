@@ -9,6 +9,12 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 export function fixtureReader(metaUrl: string): (name: string) => string {
+  const path = fixturePath(metaUrl);
+  return (name: string) => readFileSync(path(name), "utf8");
+}
+
+/** The same scope, as an absolute path: for a fixture that is a directory (`QualityCase.hostProject`). */
+export function fixturePath(metaUrl: string): (name: string) => string {
   const dir = join(dirname(fileURLToPath(metaUrl)), "fixtures");
-  return (name: string) => readFileSync(join(dir, name), "utf8");
+  return (name: string) => join(dir, name);
 }

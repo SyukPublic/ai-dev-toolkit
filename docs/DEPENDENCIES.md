@@ -122,6 +122,7 @@ flowchart LR
   IP -.->|"reference spec"| IMS
   RUNPLAN -.->|"reference spec"| IMS
   PV -.->|"reference spec"| IMS
+  ARV -.->|"reference spec, if installed"| IMS
   RUNPLAN -.->|"keeps the state"| AW
   AW -.->|"ID parser"| IMS
 
@@ -213,7 +214,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | ------ | -------- | ---------- |
 | [engineering-paved-path](../plugins/engineering-paved-path/README.md) | 8 skills: react-best-practices, react-frontend-architecture, react-testing-library, next-best-practices, fastify-best-practices, onion-architecture, security, typescript-expert | — |
 | [research-tools](../plugins/research-tools/README.md) | `researcher` agent (read-only: code, config, git, web); `brainstormer` agent (pre-decision option exploration, docs-only write on request) | — |
-| [architecture-review](../plugins/architecture-review/README.md) | `architecture-reviewer` agent (read-only layering/boundary audit) | engineering-paved-path `^1.0.0` |
+| [architecture-review](../plugins/architecture-review/README.md) | `architecture-reviewer` agent (read-only layering/boundary audit, honours accepted decision records) | engineering-paved-path `^1.0.0` |
 | [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, agent-work, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
 | [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering, with three read-only helper scripts) | — |
 

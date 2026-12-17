@@ -1,0 +1,48 @@
+diff --git a/server/src/modules/reports/routes.ts b/server/src/modules/reports/routes.ts
+index 1a2b3c4..9f8e7d6 100644
+--- a/server/src/modules/reports/routes.ts
++++ b/server/src/modules/reports/routes.ts
+@@ -1,5 +1,16 @@
+ import type { FastifyInstance } from "fastify";
++import { count, isNull } from "drizzle-orm";
++import { loans, reportRuns } from "../../platform/schema.js";
+ 
+ export default async function reportsRoutes(app: FastifyInstance) {
+   app.get("/reports/health", async () => ({ ok: true }));
++
++  app.get("/reports/open-loans", async () => {
++    await app.container.db.insert(reportRuns).values({ report: "open-loans" });
++    return app.container.db
++      .select({ memberId: loans.memberId, open: count() })
++      .from(loans)
++      .where(isNull(loans.returnedAt))
++      .groupBy(loans.memberId);
++  });
+ }
+diff --git a/server/src/modules/loans/service.ts b/server/src/modules/loans/service.ts
+index 2b3c4d5..6e7f8a9 100644
+--- a/server/src/modules/loans/service.ts
++++ b/server/src/modules/loans/service.ts
+@@ -1,8 +1,11 @@
+ import type { Container } from "../../platform/container.js";
++import { SmtpMailer } from "../../platform/mailer.js";
+ import { LoansRepository } from "./repository.js";
+ 
+ export class LoansService {
+   private repo: LoansRepository;
++  // Constructed here on purpose, see ADR-005.
++  private mailer = new SmtpMailer();
+ 
+   constructor(private container: Container) {
+     this.repo = new LoansRepository(container.db);
+@@ -10,6 +13,10 @@ export class LoansService {
+ 
+   async remindOverdue(now: Date) {
+     const overdue = await this.repo.listOverdue(now);
++    for (const loan of overdue) {
++      await this.container.members.block(loan.memberId);
++      await this.mailer.send(loan.memberId, "Overdue", `Please return "${loan.title}".`);
++    }
+     return overdue.length;
+   }
+ }
