@@ -48,6 +48,24 @@ Ask only when the answer changes the work; otherwise state the assumption and pr
 - **Target.** Mpps at a packet size, p99 latency, drop-free at rate X, CPU budget. "Fast" is
   not a target; without one, every tuning step is unfalsifiable.
 
+## Project decisions outrank these defaults
+
+The patterns and numbers in this skill are defaults, for a project that has not decided. An
+accepted requirement, acceptance criterion, decision record (ADR, SDR) or written convention of
+the host project outranks them.
+
+- **Look for the decision before you flag a deviation**: `AGENTS.md` / `CLAUDE.md`, the decision
+  records, the specification, an ID in a comment. An ID is only a pointer: read the record.
+- **Check its status, and say what it is.** Only an accepted record counts. If it is proposed,
+  rejected or superseded, say so and apply the default.
+- **Review the code against the record**: its thresholds, its limits, what resets the state. A
+  deviation from the record is the finding, and the code you propose keeps to the record. The
+  default may follow as a note with the measurement that would justify reopening the decision.
+- **A decision cannot change what the API guarantees.** mbuf ownership, queue thread-safety, the
+  memory model and removed functions stay bugs whoever approved them. If an accepted record asks
+  for one, neither implement it nor quietly do something else: name the conflict with the
+  record, give the alternatives, and leave the choice to its owner.
+
 ## Bundled scripts
 
 Deterministic helpers: run them instead of re-deriving by hand, and treat their output as
@@ -106,8 +124,8 @@ per-packet path:
 | `%` or `/` by a variable in the loop | 20-90 cycles per integer division | Power-of-two sizes and `& (n - 1)` |
 | printf / RTE_LOG per packet or "every N packets" | Syscall and formatting inside the budget | Counters plus a reporting thread |
 | `while (!stop)` on a plain `int` | Compiler may hoist the load; also a data race | C11 atomic flag, relaxed load |
-| `usleep` / `sched_yield` "to save CPU" in the poll loop | Latency spikes, cold caches, missed bursts | PMD power management (`rte_power_ethdev_pmgmt_queue_enable`) or interrupt mode |
-| A poll-mode core showing less than ~100% CPU in `top` | A busy-polling lcore spins whatever the load; anything lower means the thread floats, something in the loop blocks, or the hypervisor preempts it | Treat it as a finding: pin the thread, remove the blocking call, measure poll gaps with `rte_rdtsc()` |
+| `usleep` / `sched_yield` "to save CPU" in the poll loop, with no project decision behind it | Latency spikes, cold caches, missed bursts | PMD power management (`rte_power_ethdev_pmgmt_queue_enable`) or interrupt mode; a decided adaptive pause is bounded and reset (datapath-code.md, "Idle cores and power") |
+| A poll-mode core showing less than ~100% CPU in `top` | A busy-polling lcore spins whatever the load; unless an idle policy is configured, anything lower means the thread floats, something in the loop blocks, or the hypervisor preempts it | Treat it as a finding: pin the thread, remove the blocking call, measure poll gaps with `rte_rdtsc()` |
 | Mempool sized by a magic number (`8192`) | Descriptors alone pin `ports x rxq x rxd + ports x txq x txd` mbufs; a pool that only covers them is empty before the first packet | `n >= descriptors + lcores x burst x stages + lcores x cache_size`, plus headroom |
 | Two lcores polling one RX queue, or queue id derived from `rte_lcore_id()` | Queues are not thread-safe; lcore ids are not dense | Explicit (port, queue) per worker, assigned at init |
 | More RX queues than polling lcores (two or more per core) | Each extra queue halves the burst the others fill and adds a fixed poll cost per iteration; descriptor and mbuf demand double | One RX queue per polling lcore; add lcores, not queues, unless NIC-side counters prove the RX path is the limit |

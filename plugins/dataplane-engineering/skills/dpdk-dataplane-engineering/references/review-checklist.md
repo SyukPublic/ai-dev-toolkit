@@ -6,6 +6,10 @@ candidates with line numbers; every hit still needs the surrounding code read, a
 of hits proves nothing. Report findings with file:line, the consequence, and a concrete fix.
 Cross-check each finding against the semantics in datapath-code.md before asserting it.
 
+Before the passes, list the project decisions that touch this code and their status ("Project
+decisions outrank these defaults" in SKILL.md). Where an accepted one exists, the checklist item
+below becomes "does the code do what the record says?".
+
 ## Pass 1: correctness
 
 **mbuf lifecycle (check every path):**
@@ -78,7 +82,9 @@ Work through the anti-pattern table in SKILL.md; additionally:
 - [ ] Shared read-mostly tables: RCU or an atomically swapped pointer, not rwlocks; readers
       report quiescent state once per iteration.
 - [ ] Busy-poll `continue` on an empty RX is fine; `usleep` / `sched_yield` in the datapath is
-      not. If power matters, PMD power management or interrupt mode.
+      not, unless an accepted project decision asks for an adaptive pause: then check its
+      threshold, its cap, and that traffic resets both the counter and the pause. If power
+      matters and nothing is decided, PMD power management or interrupt mode.
 - [ ] Offload requests that would knock the PMD off its vector path are deliberate.
 - [ ] Ring modes match the deployment (SP/SC where true; RTS/HTS when lcores can be
       preempted).
@@ -103,5 +109,6 @@ Work through the anti-pattern table in SKILL.md; additionally:
 Group findings as **Bugs** (correctness: will misbehave), **Performance** (cycles left on the
 table, with the estimated impact: "serialises all cores", "about 10x per-packet cost") and
 **Hygiene** (portability, deprecations). Lead with the two or three findings that explain the
-user's observed symptom when one was reported, state which verification gates from SKILL.md the
+user's observed symptom when one was reported, say for each deviation from a project decision
+which record it breaks, state which verification gates from SKILL.md the
 code fails, and finish with the corrected hot loop when the fix is non-trivial.
