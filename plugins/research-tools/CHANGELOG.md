@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 - 2026-12-17
+
+- `brainstormer` saves the summary of a discussion to the path you name anywhere inside the project, not only in the docs tree. The old text allowed a different path and forbade everything outside the docs tree in the next sentence; the agent already wrote to a named path (3 of 3 runs), so this settles the contradiction rather than adding an ability. Without a path, the default is still `docs/discussions/<topic>.md`.
+- Asked to keep the discussion with a task of `.agent-work/`, it writes `.agent-work/tasks/<task-id>/agents/brainstormer/<topic>.md` and follows the rules in `.agent-work/README.md`.
+- It changes no file you did not name. Before, "save it with the task" also rewrote the task's `handoff.md` (3 of 3 runs); now it returns the text for that file and leaves it to whoever leads the task (3 of 3 runs).
+- Unchanged: it writes only when asked, never outside the project, and never code, configs, `CLAUDE.md`, `AGENTS.md`, the insights file or an accepted decision record. If that is the path you gave, you get the document in chat with a note that it is not saved.
+
 ## 1.1.0 - 2026-08-07
 
 - New `brainstormer` agent: pre-decision discussion and option exploration. Each round establishes verified ground truth first (fanning broad fact-finding out to up to ~5 parallel `researcher` subagents), then argues every genuinely distinct option through an advocate and a red-team pass, and maintains a ranked decision matrix. It never picks a winner — the choice stays with the caller — and it can hand back an ADR-ready draft once the caller has decided.

@@ -79,7 +79,7 @@ That ordering is also the cheapest path into the SDD workflow: brainstorm the de
 - **Name the decision, not the topic.** "Which queue for delayed jobs — SQS, Redis, or Postgres-backed?" beats "let's talk about queues"; a prompt with no concrete decision comes back as clarifying questions.
 - **State the constraints you already know** — team size, deadline, what is already in the stack, what is off the table. They become matrix criteria instead of hypotheses.
 - **Iterate.** It is built for multiple rounds; each round folds new facts into the matrix. Answer its "Questions for you" and re-spawn rather than starting over.
-- **Ask for the summary explicitly** if you want one on disk — by default it answers in chat and writes nothing.
+- **Ask for the summary explicitly** if you want one on disk — by default it answers in chat and writes nothing. Name a path if it should not go to `docs/discussions/`: "…and save it with the task `<task-id>` in `.agent-work/`".
 
 ## Tool constraints, per agent
 
@@ -95,7 +95,7 @@ The plugin no longer makes a single plugin-wide read-only claim, because its two
 
 **`brainstormer` — read-only by default, with one narrow write path** (`Read, Grep, Glob, Bash, WebSearch, WebFetch, Write, Agent, Skill`):
 
-- **`Write` is bounded to documentation and gated on an explicit request.** Default behaviour is to answer in chat and write nothing. A durable summary goes only into the host project's docs tree — default convention `docs/discussions/<topic>.md`, and the caller may pass a different path. Never code, configs, `CLAUDE.md`/`AGENTS.md`, the insights file, or anything outside the docs tree; an existing target is read and extended, never overwritten.
+- **`Write` is bounded to one document and gated on an explicit request.** Default behaviour is to answer in chat and write nothing. A durable summary goes to the path you name inside the project, otherwise to `docs/discussions/<topic>.md`; for a task of `.agent-work/` to `.agent-work/tasks/<task-id>/agents/brainstormer/<topic>.md`. It changes no file you did not name, and never code, configs, `CLAUDE.md`/`AGENTS.md`, the insights file, or anything outside the project; an existing target is read and extended, never overwritten. This is an instruction to the agent: its tool list alone would let it write elsewhere, so your permission mode still matters.
 - **No `Edit`.** It cannot rewrite existing files in place.
 - **`Bash` is read-only**, on the same terms as `researcher`.
 - **It never writes an accepted ADR.** That space is for decisions already made; it hands the draft back instead.
