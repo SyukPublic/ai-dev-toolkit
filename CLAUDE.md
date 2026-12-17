@@ -239,8 +239,10 @@ Two adaptations worth knowing before debugging a surprising result:
   **unnamespaced** there, unlike a real install. `skillEngaged` accepts both the bare and
   `plugin:skill` forms, so cases stay valid either way.
 
-Safety invariants: sessions run with `bypassPermissions`, so `disallowedTools` is the only guard —
-an allow-list is inert under bypass. Both tiers block the same set (`src/config.ts`, pinned by
+Safety invariants: sessions run with `bypassPermissions`, so `disallowedTools` is the only guard of the
+tool tiers — an allow-list is inert under bypass, and an EMPTY one means every tool. The skill tier and
+the judge have no tools because `runClaude` passes `tools: []` (pinned by
+`src/runtime/no-tools.test.ts`). Both tool tiers block the same set (`src/config.ts`, pinned by
 `src/config.test.ts`): every tool that can **run a command** (`Bash`, `PowerShell`, `Monitor`),
 **write a file**, or **reach outside the process** (`Artifact`, `SendMessage`, `Workflow`,
 `RemoteTrigger`, `Cron*`). `WebSearch`/`WebFetch` are deliberately NOT blocked — `researcher`

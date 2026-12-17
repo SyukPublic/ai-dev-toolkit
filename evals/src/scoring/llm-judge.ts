@@ -23,6 +23,22 @@ export interface Verdict {
   score: number;
 }
 
+/**
+ * The judge gave no verdict: its reply could not be read. That says nothing about the output under
+ * judgement, so the row is neither a pass nor a fail (`judge_error` in record.ts, `isUnscored` in
+ * stats.ts).
+ *
+ * The one cause reproduced so far: a complete verdict whose JSON lacks its last `}`. Judging the five
+ * recorded outputs that had lost their verdict ten times each, 6 of 50 replies were unreadable, all on one
+ * output; 0 of 50 since the judge session really has no tools (see `noToolsOption`). Why the other four
+ * rows lost theirs is unknown, which is why the message keeps the beginning and the end of the reply.
+ */
+export class JudgeError extends Error {
+  override name = "JudgeError";
+}
+
+const JUDGE_ATTEMPTS = 2;
+
 interface JudgeRow {
   practice?: unknown;
   passed?: unknown;
@@ -32,9 +48,16 @@ interface JudgeRow {
 function parseVerdict(text: string): JudgeRow[] {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
-  if (start === -1 || end === -1 || end < start) throw new Error(`judge returned no JSON: ${text.slice(0, 200)}`);
-  const obj = JSON.parse(text.slice(start, end + 1));
-  if (!Array.isArray(obj.results)) throw new Error("judge JSON missing results[]");
+  const shown = text.length > 400 ? `${text.slice(0, 200)} [...] ${text.slice(-200)}` : text;
+  const fail = (why: string) => new JudgeError(`${why}: ${shown}`);
+  if (start === -1 || end === -1 || end < start) throw fail("judge returned no JSON");
+  let obj: { results?: unknown };
+  try {
+    obj = JSON.parse(text.slice(start, end + 1));
+  } catch (e) {
+    throw fail(`judge returned unreadable JSON (${(e as Error).message})`);
+  }
+  if (!Array.isArray(obj.results)) throw fail("judge JSON missing results[]");
   return obj.results;
 }
 
@@ -91,9 +114,19 @@ export async function llmJudge(output: string, practices: string[], model = EVAL
   // "Reached maximum number of turns (1)" — a transient that has hit twice in a single full run
   // (see evals/INSIGHTS.md 2026-07-09/11). Extra turns only ever run in exactly those cases, and
   // an in-session continuation is cheaper than an external retry (the prompt embeds the whole
-  // OUTPUT under judgement). allowedTools stays [] so added turns cannot do anything but write.
-  const res = await runContent(prompt, { allowedTools: [], maxTurns: 3, model });
-  const results = bindPractices(parseVerdict(res.text), practices);
+  // OUTPUT under judgement). allowedTools stays [], which gives the session no tools at all.
+  const ask = async () => parseVerdict((await runContent(prompt, { allowedTools: [], maxTurns: 3, model })).text);
+  // Only an UNREADABLE reply is asked again, never an unwelcome one: a retry that could see the verdict
+  // would pick the better of two.
+  let rows: JudgeRow[] | undefined;
+  for (let attempt = 1; rows === undefined; attempt++) {
+    try {
+      rows = await ask();
+    } catch (e) {
+      if (!(e instanceof JudgeError) || attempt >= JUDGE_ATTEMPTS) throw e;
+    }
+  }
+  const results = bindPractices(rows, practices);
   const total = results.length || 1;
   const passed = results.filter((r) => r.passed).length;
   return { results, passed, total, score: passed / total };

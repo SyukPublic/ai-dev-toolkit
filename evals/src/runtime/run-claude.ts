@@ -100,6 +100,18 @@ export function assembleText(textParts: string[], resultText: string): string {
   return transcript || resultText;
 }
 
+/**
+ * The option that really takes the tools away from a session that was granted none.
+ *
+ * `allowedTools: []` does not: it is a permission list, and bypassPermissions ignores it. Measured, such
+ * a session starts with 31 tools, `Bash`, `Write`, `WebFetch` and `ReportFindings` among them, in the real
+ * repository as its cwd; the only thing between them and the files was the sentence "You have NO tools
+ * available". No recorded skill-tier row ever used one (0 of 1055); the judge, which is such a session too,
+ * records no trace, so nobody can say.
+ */
+export const noToolsOption = (allowedTools: string[]): Pick<Options, "tools"> =>
+  allowedTools.length === 0 ? { tools: [] } : {};
+
 /** Run one headless Claude turn-loop and extract what it ACTUALLY did (not its prose). */
 export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<Result> {
   const allowedTools = opts.allowedTools ?? [];
@@ -126,6 +138,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     permissionMode: "bypassPermissions", // safe: evals only read/plan and tools are allow-listed
     systemPrompt,
     allowedTools,
+    ...noToolsOption(allowedTools),
     disallowedTools: opts.disallowedTools,
     cwd: opts.cwd ?? REPO_ROOT,
     // Default: do NOT load on-disk config — isolates the injected artifact. workflowTask overrides.

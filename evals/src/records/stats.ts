@@ -78,11 +78,24 @@ export interface EvalRecord {
    */
   is_error?: boolean;
   error_subtype?: string;
+  /** The judge gave no verdict. Such a row is neither a pass nor a fail; see `isUnscored`. */
+  judge_error?: string;
   num_turns: number;
   metrics: { durationMs: number; inputTokens: number; outputTokens: number; toolCallCount: number };
   trace: { tools: string[]; subagents: string[]; skills: string[]; reads: string[] };
   output_file: string;
 }
+
+/**
+ * A row whose judge failed. It carries real metrics and a real output, but nothing was measured about the
+ * content, so every pass rate leaves it out and reports it on its own. Counting it as a pass was the bug;
+ * counting it as a fail would blame the artifact for the judge.
+ *
+ * Rows from before the field cannot be told apart reliably and stay as they were written (5 of 2600 in the
+ * ledger where this was found): `outcome: true`, a `threshold`, no `score` and no `practices` is also what a
+ * passing case with only a grounding gate looks like.
+ */
+export const isUnscored = (r: Pick<EvalRecord, "judge_error">): boolean => r.judge_error !== undefined;
 
 /** Count the lines currently in records.jsonl — a marker to slice "new since a run started". */
 export function recordCount(): number {
@@ -111,7 +124,10 @@ const series = (passed: number, total: number): Series => ({ passed, total, rate
 export interface NodeAggregate {
   nodeid: string;
   label: string;
+  /** Over the scored rows only. */
   pass: Series;
+  /** Rows without a verdict because the judge failed; they are in `metrics` but in no rate. */
+  unscored: number;
   /** Per practice text → pass series across the runs. Empty for workflow (no judge). */
   practices: Record<string, Series>;
   metrics: {
@@ -134,7 +150,8 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
 
   const out: Record<string, NodeAggregate> = {};
   for (const [nodeid, rows] of byNode) {
-    const passed = rows.filter((r) => r.outcome).length;
+    const scored = rows.filter((r) => !isUnscored(r));
+    const passed = scored.filter((r) => r.outcome).length;
 
     // Per-practice: count only rows where that practice was actually judged.
     const pPassed = new Map<string, number>();
@@ -151,7 +168,8 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
     out[nodeid] = {
       nodeid,
       label: rows[rows.length - 1].label,
-      pass: series(passed, rows.length),
+      pass: series(passed, scored.length),
+      unscored: rows.length - scored.length,
       practices,
       metrics: {
         durationMs: calcStats(rows.map((r) => r.metrics?.durationMs ?? 0)),

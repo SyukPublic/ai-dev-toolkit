@@ -41,7 +41,27 @@ export interface RecordData {
    * `!result.isError` fallback below mis-records exactly those workflow cases.
    */
   outcome?: boolean;
+  /** Set when the case should have been judged and the judge gave no verdict (see JudgeError). */
+  judgeError?: string;
   extra?: Record<string, unknown>;
+}
+
+/**
+ * Did the case pass? An explicit caller verdict wins; else a missing verdict is never a pass; else a
+ * grounding gate failure short-circuits to false; else the judge threshold; else "did the run itself
+ * succeed" (last-resort fallback, for a case that has only a grounding gate).
+ *
+ * The second step is the one that was missing. A judge that failed left `verdict` undefined, so the row
+ * fell through to `!result.isError` and was stored as a PASS with no practices, while vitest reported the
+ * same case as failed. `eval:repeat` then printed 3/3 over practices judged twice.
+ */
+export function deriveOutcome(data: RecordData): boolean {
+  const { result, verdict, grounded, threshold, judgeError } = data;
+  if (data.outcome !== undefined) return data.outcome;
+  if (judgeError !== undefined) return false;
+  if (grounded !== undefined && grounded < 1) return false;
+  if (verdict && threshold !== undefined) return verdict.score >= threshold;
+  return !result.isError;
 }
 
 /**
@@ -50,19 +70,11 @@ export interface RecordData {
  * from being silently empty.
  */
 export function record(label: string, data: RecordData): void {
-  const { result, verdict, grounded, threshold, extra } = data;
+  const { result, verdict, grounded, threshold, judgeError, extra } = data;
   const state = expect.getState();
   const nodeid = `${state.testPath ?? "?"} > ${state.currentTestName ?? label}`;
 
-  // outcome: an explicit caller verdict wins; else grounding gate failure short-circuits to
-  // false; else the judge threshold; else "did the run itself succeed" (last-resort fallback).
-  const outcome =
-    data.outcome ??
-    (grounded !== undefined && grounded < 1
-      ? false
-      : verdict && threshold !== undefined
-        ? verdict.score >= threshold
-        : !result.isError);
+  const outcome = deriveOutcome(data);
 
   const outDir = join(OUTPUTS, RUN_ID);
   mkdirSync(outDir, { recursive: true });
@@ -109,6 +121,9 @@ export function record(label: string, data: RecordData): void {
     // description of the ending, not a verdict.
     is_error: result.isError,
     error_subtype: result.errorSubtype,
+    // Present only when the judge gave no verdict. `outcome` is false then, but the row is not a red:
+    // every rate leaves it out (`isUnscored` in stats.ts).
+    judge_error: judgeError,
     score: verdict?.score,
     threshold,
     practices: verdict?.results ?? [],

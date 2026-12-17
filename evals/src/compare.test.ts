@@ -6,7 +6,8 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { classifyFlip, crossKey } from "./compare.js";
+import { classifyFlip, crossKey, loadRuns } from "./compare.js";
+import type { EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
 
@@ -82,5 +83,15 @@ describe("crossKey", () => {
 
   it("survives a nodeid with no describe level at all", () => {
     expect(crossKey("x/b.eval.ts > only case")).toBe("b.eval.ts|only case");
+  });
+});
+
+describe("loadRuns", () => {
+  it("does not turn a row without a verdict into a failing case", () => {
+    const row = (nodeid: string, over: Partial<EvalRecord>) =>
+      ({ run_id: "r", git_sha: "s", dirty: false, config: "candidate", nodeid, label: nodeid, ...over }) as EvalRecord;
+    const run = loadRuns([row("a", { outcome: true }), row("b", { outcome: false, judge_error: "no JSON" })]).get("r")!;
+    expect([...run.outcomes]).toEqual([["a", true]]);
+    expect(run.labels.has("b")).toBe(true);
   });
 });

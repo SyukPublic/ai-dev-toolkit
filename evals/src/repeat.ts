@@ -20,6 +20,7 @@ import { RESULTS_DIR } from "./artifacts/paths.js";
 import {
   activationFloorBreaches,
   aggregate,
+  isUnscored,
   loadRecords,
   recordCount,
   type NodeAggregate,
@@ -65,7 +66,13 @@ const statLine = (label: string, s: Stats) =>
 
 function printTest(agg: NodeAggregate, times: number): void {
   const shortId = agg.nodeid.split(" > ").slice(-1)[0];
-  console.log(`\n  ${rateColor(agg.pass.rate)}${agg.pass.passed}/${agg.pass.total} ${pct(agg.pass.rate)}${RESET}  ${shortId}`);
+  console.log(`\n  ${rateColor(agg.pass.rate)}${agg.pass.passed}/${agg.pass.total} ${agg.pass.total ? pct(agg.pass.rate) : "no verdict"}${RESET}  ${shortId}`);
+  if (agg.unscored) {
+    console.log(
+      `      ${RED}${agg.unscored} run(s) not scored${RESET} ${DIM}— the judge gave no verdict; they are in no` +
+        ` rate. See judge_error in results/records.jsonl${RESET}`,
+    );
+  }
   const practices = Object.entries(agg.practices);
   if (practices.length) {
     for (const [text, s] of practices) {
@@ -132,9 +139,13 @@ async function main(): Promise<void> {
       if (captured) console.log(captured.split("\n").slice(-6).join("\n"));
       continue;
     }
-    const passed = fresh.filter((r) => r.outcome).length;
+    const scored = fresh.filter((r) => !isUnscored(r));
+    const passed = scored.filter((r) => r.outcome).length;
     const mark = passed === fresh.length ? `${GREEN}✓${RESET}` : `${RED}✗${RESET}`;
-    console.log(`  run ${i}/${times}  ${mark} ${passed}/${fresh.length} cases`);
+    const lost = fresh.length - scored.length;
+    console.log(
+      `  run ${i}/${times}  ${mark} ${passed}/${scored.length} cases${lost ? `  ${RED}${lost} not scored${RESET}` : ""}`,
+    );
     // A run that recorded FEWER rows than the pattern matches is the shape that quietly shrinks a
     // denominator: the summary below then averages over 4 runs while printing "5 runs", and the
     // rate reads slightly better than it was measured. record() fires in a finally, so a missing

@@ -32,7 +32,8 @@ function load(label: string): RepeatFile {
   return JSON.parse(readFileSync(file, "utf8"));
 }
 
-const rate = (s?: Series) => (s ? Math.round(s.rate * 100) : null);
+// No scored row is missing data, not 0%.
+const rate = (s?: Series) => (s?.total ? Math.round(s.rate * 100) : null);
 const fmtRate = (p: number | null) => (p === null ? "  —" : `${p}`.padStart(3));
 
 /** baseline → candidate with a colored delta; null side renders as `—`. */

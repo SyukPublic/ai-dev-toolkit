@@ -79,7 +79,9 @@ raise `maxTurns` to ~10, because `Skill` + `Read` come before the answer.
 
 Two scorers: a deterministic **grounding gate** (substring slots, `patternMatch`) runs first;
 the **LLM judge** (binary PASS/FAIL per practice, verbatim-evidence rule, stronger judge
-model) runs only when the gate passes.
+model) runs only when the gate passes. A judge whose reply cannot be read is asked once more. If that
+fails too, the case fails in vitest and its record carries `judge_error`: the row is **not scored**, so it
+is in no pass rate, and `eval:repeat`, `eval:benchmark` and `eval:compare` report it apart.
 
 ## Running
 
@@ -229,6 +231,8 @@ needed).
   allows only read/plan tools and **hard-blocks** `Write`/`Edit`/`Bash` via `disallowedTools`;
   `agentTask` strips mutating tools from an agent's frontmatter grant.
 - Tool tiers run inside the throwaway temp workspace, not this repo.
+- Sessions that are granted no tools (the skill tier and the judge) get `tools: []`, which removes
+  them. `allowedTools: []` alone does not: under `bypassPermissions` it means every tool.
 - On the subscription backend, any `ANTHROPIC_API_KEY` in the environment is removed from the
   child process so eval runs never silently bill API tokens.
 
