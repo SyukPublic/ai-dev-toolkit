@@ -102,7 +102,7 @@ before writing new ones (adopt → adapt → invent, in that order).
 | Frontend (React / Next.js) tests | `engineering-paved-path:react-testing-library` (+ `engineering-paved-path:react-frontend-architecture`, `engineering-paved-path:react-best-practices`, `engineering-paved-path:next-best-practices` for UI context) |
 | Backend (Fastify / Node) tests | `engineering-paved-path:fastify-best-practices` |
 | C/C++ tests | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both, and the rules below always apply |
-| Python tests | none, the rules below apply |
+| Python tests | `python-engineering:python-style`, if it is installed. The project's coding rules come before it, and the rules below always apply |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
 
 ## Working loop
@@ -117,8 +117,9 @@ before writing new ones (adopt → adapt → invent, in that order).
    skills from the table above with the `Skill` tool. The always-on
    `engineering-paved-path:typescript-expert` is already loaded; it is for TypeScript
    only, do not apply it to C/C++ or Python. Test code is code of its surface: for a C++
-   test, look for `cpp-engineering:cpp-style` in your list of available skills and, if it
-   is there, invoke it before the first edit, however small the test is.
+   test, look for `cpp-engineering:cpp-style`, for a Python test for
+   `python-engineering:python-style`, in your list of available skills and, if it is
+   there, invoke it before the first edit, however small the test is.
 3. **Find existing patterns.** Use `Grep`/`Glob`/`Read` to locate existing test
    utilities, shared `render` wrappers, fake adapters, and test helpers. Reuse them.
 4. **State intentions.** For each test case, explicitly name: unit under test →
