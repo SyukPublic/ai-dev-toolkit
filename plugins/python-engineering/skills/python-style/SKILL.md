@@ -1,0 +1,234 @@
+---
+name: python-style
+description: "General style for Python, targeting Python 3.12 and newer: naming, imports, type annotations, function and class interfaces, dataclasses and TypedDict, exceptions, files and other resources, asyncio and threads, docstrings, ruff and mypy configuration. Use whenever Python code is written, extended, refactored, modernized or reviewed (.py, .pyi), and for questions such as Optional or X | None, dataclass or TypedDict, how to handle an exception, or whether a feature exists in a given Python version, even if nobody says 'style'. The project's own rules come first. NOT for installing packages or resolving dependency conflicts (pip, uv, Poetry, conda), the API of a library or framework (Django, FastAPI, pandas, NumPy), choosing or setting up a test framework, software architecture, or other languages."
+---
+
+# Python Style
+
+Write Python whose types, errors and resources can be read from the code, in the style the project
+already has. Layout is the formatter's job; this skill covers what a formatter cannot decide.
+
+## Who decides
+
+Take each question to the first level that answers it:
+
+1. **The project's decisions**: coding rules in `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` or a
+   style document, accepted decision records, and `requires-python` in `pyproject.toml`.
+2. **The project's tools**: `[tool.ruff]` (its `line-length`, `select`, `target-version` and the
+   pydocstyle `convention` are rules), the mypy or pyright configuration, pre-commit hooks.
+3. **The code around the change**: this file first, then this package.
+4. **The defaults below.**
+
+Code that follows levels 1-3 is right, even where it differs from a default: do not report it, and
+do not mix a default into it. No level makes these acceptable: an error that is silently lost, a
+mutable default shared between calls, a resource that is never closed, a data race, or a command,
+query or `eval` built from outside data. Report those whoever approved them.
+
+## Before writing
+
+- **Find the oldest Python the code must run on**: `requires-python`, the ruff `target-version`,
+  the mypy `python_version`, the CI matrix, the `python:` image. Code and advice must work on that
+  version. If it is older than 3.12, skip the section "With Python 3.12". Do not raise it on your own.
+- **Read a neighbouring file** for naming, imports, docstring format, error handling and how paths
+  and text are handled.
+- If you cannot see these, state the assumption in one line and go on.
+- **Change only what the task needs.** Do not reformat, rename, annotate or modernize lines you
+  would not touch otherwise; offer it as a separate change. Renaming a public name is an API change.
+
+| Task | Read |
+| --- | --- |
+| Parameters, return values, annotations, dataclasses, classes, modules, docstrings | [references/interfaces-and-types.md](${CLAUDE_SKILL_DIR}/references/interfaces-and-types.md) |
+| Exceptions, logging, files, subprocesses, time, money, parsing outside input | [references/errors-and-resources.md](${CLAUDE_SKILL_DIR}/references/errors-and-resources.md) |
+| asyncio, threads, processes | [references/concurrency.md](${CLAUDE_SKILL_DIR}/references/concurrency.md) |
+| What each Python version adds, and what to use on an older one | [references/python-versions.md](${CLAUDE_SKILL_DIR}/references/python-versions.md) |
+| Review Python code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md) |
+| Set up or change ruff, mypy, pre-commit | [references/tooling.md](${CLAUDE_SKILL_DIR}/references/tooling.md) |
+
+For a small edit the defaults below are enough.
+
+## Defaults
+
+Only for what levels 1-3 leave open. They fit Python 3.10 and newer; what needs 3.11 or 3.12 has its
+own section below.
+
+### Naming and layout
+
+| What | Form | Example |
+| --- | --- | --- |
+| Module, package | short `snake_case` | `rate_table.py` |
+| Class, type alias, type variable | `CapWords` | `RateTable`, `KeyT` |
+| Exception | `CapWords` ending in `Error` | `MalformedLineError` |
+| Function, method, variable, parameter | `snake_case` | `load_rates()`, `per_unit` |
+| Constant at module level | `UPPER_SNAKE` | `MAX_BATCH` |
+| Internal to a module or class | leading underscore | `_parse_line()`, `self._rates` |
+
+- Layout is what `ruff format` produces: 88 columns, double quotes. Do not hand-format.
+- Put the unit in the name or in the type: `timeout_s: float`, `delay: timedelta`, not `timeout`.
+
+### Imports
+
+- Absolute imports, in three groups: standard library, third party, the project. Importing a name
+  (`from decimal import Decimal`) is fine. No `import *`.
+- A module does no work at import time beyond definitions: no I/O, no network, no logging setup.
+- An import needed only for an annotation and causing a cycle goes under `if TYPE_CHECKING:`.
+
+### Functions and interfaces
+
+- **No mutable default arguments.** Use `None` and create the object inside the function.
+- **Options after `*`**: `def connect(host: str, *, timeout_s: float = 10.0, retries: int = 3)`.
+  A `bool` parameter is always keyword-only.
+- Accept the most general type you use (`Iterable[str]`, `Mapping[str, int]` from
+  `collections.abc`), return a concrete one (`list[str]`, `dict[str, int]`).
+- Return results, do not fill a parameter. Several values: a `NamedTuple` or a dataclass, not a tuple
+  of more than two. `None` means "absent", never "failed".
+
+### Types
+
+- Annotate every signature in new code. In an old file without annotations, a function you fix stays
+  without them, and the rest of the file is not annotated in passing.
+- `X | None`, `list[str]`, `dict[str, int]`; abstract types from `collections.abc`. Not
+  `typing.Optional`, `List`, `Dict` in new code.
+- `Any` only where data enters from outside, and narrow it at once; `object` for "anything at all".
+  `cast()` and `# type: ignore[code]` carry a comment why.
+- Data shapes: a `@dataclass(frozen=True, slots=True)` for a value; a `TypedDict` for JSON-shaped
+  data that stays a dict; an `Enum` instead of a set of string constants; a `Protocol` for an
+  interface callers implement. Pydantic only where the project already has it.
+
+### Errors
+
+- **Exceptions are the mechanism.** A misuse raises `ValueError` or `TypeError`. A module whose
+  callers must tell failures apart gets its own exception classes, with a common base.
+- An expected absence returns `None` (like `dict.get`) when it is common, or raises `KeyError` /
+  `LookupError` when it is a surprise. Result objects only by a project decision.
+- Catch the narrowest exception, around the smallest block. Translate with
+  `raise NewError(...) from err`; re-raise with a bare `raise`.
+- **No bare `except:`; `except Exception` only at an isolation boundary** (a worker loop, a request
+  handler, a thread's entry), where it logs the traceback (`logger.exception`) and goes on. An
+  `except` that passes silently is a finding.
+- `assert` only for internal invariants: `python -O` removes it. Never to validate input.
+- Libraries log through `logging.getLogger(__name__)` with `%s` arguments, never `print`, and never
+  configure logging.
+
+### Resources and outside data
+
+- Every file, lock, socket, connection and temporary directory is opened in a `with`.
+- Text files: `open(path, encoding="utf-8")`. Before 3.15 the default is the locale's encoding
+  (cp1252 on many Windows machines).
+- `subprocess.run([...], check=True, timeout=...)` with an argument list. Never `shell=True` with
+  data in the command. SQL with parameters, never with formatting.
+- Never `eval`, `exec`, `pickle.loads` or `yaml.load` on data from outside.
+- **Check outside text before `int()`**: `text.isascii() and text.isdigit()`, or a pattern with
+  `[0-9]`. `int()` alone also accepts `" 42"`, `"+42"`, `"4_2"` and non-ASCII digits, and `\d`
+  matches every Unicode digit.
+- Money in `decimal.Decimal`, never `float`, and never both in one expression.
+- Time: aware datetimes (`datetime.now(timezone.utc)`); `time.monotonic()` for durations.
+
+### Idioms
+
+- `is None` / `is not None`; `==` for every value, never `is` for strings or numbers.
+- f-strings for text, except in logging calls.
+- `removeprefix` / `removesuffix` for a fixed part; `strip` takes a set of characters.
+- A comprehension has one `for` and at most one condition; more is a loop.
+- Never change a list or dict while iterating it; iterate over a copy (`list(d)`).
+- A lambda or inner function created in a loop sees the loop variable's last value; bind it
+  (`functools.partial`, or a default argument).
+- `enumerate`, `zip(..., strict=True)`, `dict.items()` instead of index arithmetic.
+- `pathlib.Path` in new code; a file that uses `os.path` keeps it.
+
+### Classes
+
+- A `@dataclass` instead of hand-written `__init__`, `__eq__` and `__repr__`.
+- No mutable class attribute used as instance state (`items = []` in the class body).
+- `@property` only for cheap, side-effect-free values. `@classmethod` for alternative constructors;
+  a module-level function instead of a `@staticmethod`.
+- Composition before inheritance. An overriding method keeps the signature of its base.
+
+### Concurrency
+
+- In a coroutine nothing blocks: no `time.sleep`, no blocking I/O or CPU work. Use
+  `await asyncio.sleep()` and `asyncio.to_thread()`.
+- Keep a reference to every task you create, and await it. Never swallow `asyncio.CancelledError`.
+- State shared between threads is changed under a `threading.Lock` used with `with`. Do not count on
+  the GIL: free-threaded builds exist.
+
+### Docstrings and comments
+
+- Google style: a summary line, then `Args:`, `Returns:` (or `Yields:`) and `Raises:` sections.
+  Types live in the signature, not in the docstring.
+- Every public module, class and function has one. Comments say why, not what.
+
+## With Python 3.12
+
+Skip this section if the project must also run on Python 3.11 or older.
+
+- `class Box[T]:` and `def first[T](items: Sequence[T]) -> T:` instead of `TypeVar`; a
+  `type Name = ...` statement for an alias.
+- `@typing.override` on every method that overrides one.
+- `typing.Self` for methods returning their own class.
+- `asyncio.TaskGroup` instead of loose `create_task` and `gather`; `asyncio.timeout()` instead of
+  `wait_for`.
+- `itertools.batched`, `tomllib`, `enum.StrEnum`, `datetime.UTC`.
+- `ExceptionGroup` and `except*` only where tasks really fail together.
+
+### What is not 3.12
+
+These are newer. A project whose oldest Python is 3.12 cannot use them, even if they run on the
+developer's machine.
+
+| Do not use | Since | On 3.12 use |
+| --- | --- | --- |
+| `warnings.deprecated` | 3.13 | `typing_extensions.deprecated` |
+| `typing.TypeIs`, `typing.ReadOnly`, type parameter defaults (`[T = int]`) | 3.13 | the `typing_extensions` versions |
+| `copy.replace()` | 3.13 | `dataclasses.replace()` |
+| an annotation naming a class defined further down, unquoted | 3.14 | quote it, or `from __future__ import annotations` |
+| `except A, B:` without parentheses | 3.14 | `except (A, B):` |
+| t-strings (`t"..."`), `string.templatelib` | 3.14 | an f-string, or a function that escapes its arguments |
+| `uuid.uuid7()`, `compression.zstd`, `Path.copy()`, `Path.move()` | 3.14 | `uuid.uuid4()`; a third-party package; `shutil.copy2()`, `shutil.move()` |
+| `lazy import` | 3.15 | an ordinary import, or one inside the function |
+| `frozendict` | 3.15 | `types.MappingProxyType`, or a `dict` nobody changes |
+| `sentinel()` | 3.15 | a module-level `_MISSING = object()` |
+| `[*part for part in parts]` | 3.15 | `[x for part in parts for x in part]` or `itertools.chain` |
+| relying on UTF-8 as the default encoding | 3.15 | `encoding="utf-8"` |
+
+## Review
+
+Report in this order, each with `file:line`, the consequence, the fix, and the rule it rests on (the
+project's rule, a PEP, a ruff rule code, or "default of this skill"):
+
+1. **Defects**: wrong results, crashes, lost errors, shared mutable state, leaks, races, blocking in a
+   coroutine, injection.
+2. **Interface**: easy to misuse, hides failure, types that lie.
+3. **Style**: breaks a project rule, or a default where the project has none. One finding per
+   pattern, not per line.
+
+Leave out what the formatter fixes (one line: "run ruff format") and what levels 1-3 decide. Few
+findings, or none, is a valid result. Do not fill the list with taste.
+
+## Before you answer
+
+Go through the code **and the advice** you are about to give, fixes in a review included:
+
+- **Does every name exist in the oldest Python the project supports?** For 3.10 write a `TypeVar`,
+  not `class Box[T]`, and `asyncio.wait_for()`, not `asyncio.timeout()`. Compare with the table above.
+  Do not offer the newer name as an alternative.
+- **Does every signature follow the project's rules?** Where functions return a result object, the
+  fix does too; where docstrings use reST fields or imports name modules, so does your code. Do not
+  offer the skill's default as an alternative.
+- **Is every changed line needed by the task?** A fix shows the changed function, not the file. It
+  keeps the form of the file: no annotations where the file has none, `os.path`, `%` formatting and
+  type comments where the file uses them. Modernizing is a separate suggestion, in words.
+
+Before you say it is done:
+
+- `ruff check` and `ruff format --check` on the changed files, and the project's type checker, if the
+  project has a configuration for them; the tests passed.
+- If one of these did not run, say so. Do not present it as passed.
+
+## Sources
+
+- PEP 8 and PEP 257 (public domain): https://peps.python.org/pep-0008/
+- Google Python Style Guide: https://google.github.io/styleguide/pyguide.html. The docstring format
+  follows it. It is stricter elsewhere: it imports modules only and bans `staticmethod`; a project
+  that follows it has decided so, and level 1 applies.
+- What's New in Python: https://docs.python.org/3/whatsnew/
+- Ruff rules: https://docs.astral.sh/ruff/rules/

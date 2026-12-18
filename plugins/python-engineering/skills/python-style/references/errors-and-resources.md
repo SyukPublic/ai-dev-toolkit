@@ -1,0 +1,353 @@
+# Errors and resources
+
+How a failure reaches the code that can act on it, and how every resource is released on every path.
+Every example runs on Python 3.12 and 3.15 and passes `mypy --strict` and the ruff configuration in
+[tooling.md](tooling.md), except the blocks that start with `# BAD`.
+
+## Contents
+
+- [Choosing the mechanism](#choosing-the-mechanism)
+- [Exception classes](#exception-classes)
+- [Raising](#raising)
+- [Catching](#catching)
+- [Logging](#logging)
+- [assert and warnings](#assert-and-warnings)
+- [Resources](#resources)
+- [Files](#files)
+- [Subprocesses](#subprocesses)
+- [Outside input](#outside-input)
+- [Numbers and time](#numbers-and-time)
+
+## Choosing the mechanism
+
+The project's mechanism comes first. Where it has none:
+
+| Situation | Mechanism |
+| --- | --- |
+| The caller broke the contract (wrong type, value out of range) | raise `TypeError` / `ValueError` |
+| Input from outside is malformed, and the caller shows why | raise `ValueError` or a subclass with a message that says what is wrong |
+| Something is absent, and that is common (a cache miss, an optional setting) | return `None` |
+| Something is absent that should be there | raise `KeyError`, `LookupError` or a subclass |
+| The environment failed (disk, network, permissions) | let `OSError` and its subclasses pass, or translate them at the module's border |
+| An invariant of your own code is broken | `assert`, or raise `RuntimeError` if it must survive `python -O` |
+| Many independent tasks fail together | `ExceptionGroup` (3.11) |
+
+A result object (`Ok` / `Err`) is a project decision. Where the project has one, use it everywhere in
+that layer and do not mix it with raising.
+
+## Exception classes
+
+- A package whose callers need to tell its failures apart gets one base class and a few specific ones.
+  Do not create a class per `raise`.
+- A class for bad input also derives from `ValueError`, so `except ValueError` keeps working.
+- Data the handler needs (the line number, the key) goes into attributes, not only into the message.
+
+```python
+class RatesError(Exception):
+    """Base class of the errors of the rates package."""
+
+
+class MalformedRateError(RatesError, ValueError):
+    """A rate line cannot be parsed."""
+
+    def __init__(self, line_no: int, line: str) -> None:
+        super().__init__(f"line {line_no}: expected CODE=VALUE, got {line!r}")
+        self.line_no = line_no
+        self.line = line
+
+
+try:
+    raise MalformedRateError(3, "EU-STD")
+except ValueError as err:
+    assert isinstance(err, MalformedRateError)
+    assert err.line_no == 3
+```
+
+## Raising
+
+- The message names the value that was wrong, with `!r`, and what was expected.
+- Translating an error keeps the cause: `raise NewError(...) from err`. `from None` only when the cause
+  is noise to the caller (a `KeyError` behind a "no such setting" message).
+- Re-raise with a bare `raise`, never `raise err`, which adds a line to the traceback and is easy to
+  turn into `raise Exception(err)` later.
+- `err.add_note("while loading rates.toml")` (3.11) adds context without changing the type.
+- Raise early, before any state has changed. A function that fails halfway leaves the object as it was
+  or documents what it left behind.
+
+## Catching
+
+- Catch the narrowest class you can handle, around the smallest block. Code that cannot fail with that
+  error goes into `else:`.
+
+```python
+import json
+from pathlib import Path
+
+
+def load_settings(path: Path) -> dict[str, object]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    else:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError(f"{path}: expected a JSON object")
+        return data
+
+
+assert load_settings(Path("no-such-settings.json")) == {}
+```
+
+- **`except Exception` belongs only at an isolation boundary**: the loop of a worker, a request
+  handler, the entry of a thread or a task, a plugin call. There it logs the traceback and the loop goes
+  on with the next item. It never ends in `pass`.
+
+```python
+import logging
+from collections.abc import Callable, Iterable
+
+logger = logging.getLogger(__name__)
+
+
+def process_all(jobs: Iterable[str], handle: Callable[[str], None]) -> int:
+    failed = 0
+    for job in jobs:
+        try:
+            handle(job)
+        except Exception:
+            logger.exception("job %s failed; continuing with the next", job)
+            failed += 1
+    return failed
+
+
+assert process_all(["a", "b"], lambda job: None) == 0
+```
+
+- Never a bare `except:` and never `except BaseException` without re-raising: they catch
+  `KeyboardInterrupt`, `SystemExit` and, in a coroutine, `CancelledError`.
+- An error that is ignored on purpose says so: `with contextlib.suppress(FileNotFoundError):` and a
+  comment why.
+- No `return`, `break` or `continue` inside `finally`: it throws away an exception in flight. Python 3.14
+  warns about it.
+
+```python
+# BAD: the exception from write() is lost, and the caller sees success
+from collections.abc import Callable
+
+
+def save(write: Callable[[], None]) -> bool:
+    try:
+        write()
+    finally:
+        return True
+```
+
+## Logging
+
+- `logger = logging.getLogger(__name__)` at the top of each module. A library never calls
+  `logging.basicConfig()` and never adds handlers; the application configures logging once, in `main()`.
+- Pass arguments, do not format: `logger.info("loaded %d rates from %s", count, path)`. The string is
+  built only if the level is enabled, and log aggregators group by the template.
+- `logger.exception(...)` inside an `except` block logs the traceback; `logger.error` does not.
+- No secrets, tokens or personal data in messages.
+- `print` is for the output of a command-line program, not for diagnostics.
+
+## assert and warnings
+
+- `assert` checks what your own code guarantees. `python -O` removes it, so it never guards input,
+  permissions or anything a caller controls. In tests, plain `assert` is how pytest works.
+- A deprecated function warns its callers, pointing at their line:
+
+```python
+import warnings
+
+
+def old_name() -> int:
+    warnings.warn(
+        "old_name() is deprecated; use new_name()", DeprecationWarning, stacklevel=2
+    )
+    return new_name()
+
+
+def new_name() -> int:
+    return 1
+
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    old_name()
+assert caught[0].category is DeprecationWarning
+```
+
+## Resources
+
+Every file, socket, lock, database connection, temporary directory and executor is opened in a
+`with`. For a number of them known only at runtime, `contextlib.ExitStack`; for your own setup and
+teardown, `contextlib.contextmanager`:
+
+```python
+import contextlib
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+
+@contextlib.contextmanager
+def working_directory(path: Path) -> Iterator[None]:
+    previous = Path.cwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+
+
+with working_directory(Path.home()):
+    pass
+```
+
+The `try` / `finally` around the `yield` is what makes the teardown run when the body raises.
+
+## Files
+
+- **Text files always get `encoding="utf-8"`** (or the encoding the format requires). Until 3.15 the
+  default is the locale's encoding, which on many Windows machines is cp1252: the same code reads
+  another file there.
+- CSV files are opened with `newline=""`.
+- `pathlib.Path` in new code: `path.read_text(encoding="utf-8")`, `path / "name"`, `path.suffix`. A file
+  that uses `os.path` keeps it.
+- A file that others read while you write it is written to a temporary file in the same directory and
+  moved into place:
+
+```python
+import os
+import tempfile
+from pathlib import Path
+
+
+def write_atomically(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            tmp_file.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+with tempfile.TemporaryDirectory() as directory:
+    target = Path(directory, "state.json")
+    write_atomically(target, "{}")
+    assert target.read_text(encoding="utf-8") == "{}"
+```
+
+`except BaseException` is right here because it re-raises: it only cleans up.
+
+- A path built from outside input is resolved and checked against its base:
+  `candidate.resolve().is_relative_to(base.resolve())`.
+
+## Subprocesses
+
+- An argument list, never a command string with `shell=True` when any part comes from data: a file
+  name with `;` or `$(...)` in it runs as a command.
+- `check=True`, so a failure raises; `timeout=`, so a hung program does not hang yours; `text=True` with
+  an explicit `encoding=` when you read its output.
+
+```python
+# BAD: a name such as "x; rm -rf ~" runs a second command
+import subprocess
+
+
+def compress(name: str) -> None:
+    subprocess.run(f"gzip -9 {name}", shell=True, check=True)
+```
+
+```python
+import subprocess
+import sys
+
+
+def python_version() -> str:
+    result = subprocess.run(
+        [sys.executable, "--version"],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    return result.stdout.strip()
+
+
+assert python_version().startswith("Python 3.")
+```
+
+- `shlex.join(args)` to log a command in a form that can be pasted into a shell.
+
+## Outside input
+
+Text from a file, a request, the environment or a command line is untrusted until checked.
+
+- **`int()` and `float()` accept more than digits**: surrounding whitespace, a sign, underscores between
+  digits and digits of every script. `float()` also accepts `"nan"` and `"inf"`. For a strict format,
+  check first:
+
+```python
+def parse_port(text: str) -> int:
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"port must be decimal digits, got {text!r}")
+    port = int(text)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"port {port} is out of range 1-65535")
+    return port
+
+
+assert int(" +8_080") == 8080  # what int() alone lets through
+assert int("٨٠") == 80
+for bad in (" 80", "+80", "8_080", "٨٠", "0"):
+    try:
+        parse_port(bad)
+    except ValueError:
+        continue
+    raise AssertionError(bad)
+assert parse_port("8080") == 8080
+```
+
+- In a `str` pattern `\d` matches every Unicode digit, and `\w` every Unicode letter and digit. Use
+  `[0-9]`, or the `re.ASCII` flag, where the format means ASCII. `re.fullmatch` checks the whole string; `re.match`
+  only its start.
+- Never `eval`, `exec`, `pickle.loads`, `marshal.loads` or `yaml.load` on outside data. `json.loads`,
+  `yaml.safe_load` and `ast.literal_eval` only parse.
+- SQL takes parameters, never f-strings: `cursor.execute("SELECT * FROM t WHERE id = ?", (item_id,))`.
+- Parsed JSON is `Any` until checked; turn it into a `TypedDict` or a dataclass at the border (see
+  `parse_order` in [interfaces-and-types.md](interfaces-and-types.md)).
+
+## Numbers and time
+
+- **Money and other decimal quantities are `decimal.Decimal`**, built from strings or integers, never
+  from floats. `Decimal * float` raises `TypeError`; convert the other operand with
+  `Decimal(str(x))` or keep it an `int`.
+
+```python
+from decimal import ROUND_HALF_EVEN, Decimal
+
+price = Decimal("0.10") * 3
+assert price == Decimal("0.30")
+cent = Decimal("0.01")
+assert Decimal("2.675").quantize(cent, rounding=ROUND_HALF_EVEN) == Decimal("2.68")
+try:
+    total = Decimal("1.5") * 2.0  # type: ignore[operator]
+except TypeError:
+    pass
+else:
+    raise AssertionError("Decimal * float should raise TypeError")
+```
+
+- Floats are compared with `math.isclose`, never with `==`.
+- Integer division of negative numbers rounds down (`-7 // 2 == -4`); `int(-3.5)` rounds toward zero.
+- **Datetimes are aware**: `datetime.now(timezone.utc)`, `datetime.fromtimestamp(ts, timezone.utc)`.
+  Comparing a naive with an aware datetime raises `TypeError`; `datetime.utcnow()` returns a naive one
+  and is deprecated since 3.12. Local time zones come from `zoneinfo.ZoneInfo("Europe/Kyiv")`.
+- Durations and timeouts use `time.monotonic()`, which does not jump when the clock is set.
