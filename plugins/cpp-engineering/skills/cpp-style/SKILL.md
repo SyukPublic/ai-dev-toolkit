@@ -1,6 +1,6 @@
 ---
 name: cpp-style
-description: "General style for modern C++, targeting C++20: naming, headers, function and class interfaces, ownership and lifetime, error handling, const/constexpr, concepts, span, ranges and std::format, basic concurrency, comments, .clang-format/.clang-tidy. Use whenever C++ code is written, extended, refactored, modernized or reviewed (.cpp, .cc, .h, .hpp), and for questions such as unique_ptr or shared_ptr, exceptions or error codes, how to pass a parameter, how to name things in C++, or whether a feature is C++20 or C++23, even if nobody says 'style'. The project's own rules come first. NOT for plain C, build-system and linker problems (CMake, Conan, vcpkg), choosing or setting up a test framework, software architecture, or DPDK and packet-processing hot paths, which have their own rules."
+description: "General style for modern C++, targeting C++20: naming, headers, function and class interfaces, ownership and lifetime, error handling, const/constexpr, concepts, span, ranges and std::format, basic concurrency, comments, .clang-format/.clang-tidy. Use whenever C++ code is written, extended, refactored, modernized or reviewed (.cpp, .cc, .h, .hpp), and for questions such as unique_ptr or shared_ptr, exceptions or error codes, how to pass a parameter, how to name things in C++, or whether a feature is C++20 or C++23, even if nobody says 'style'. The project's own rules come first. NOT for plain C, build-system and linker problems (CMake, Conan, vcpkg), choosing or setting up a test framework, software architecture, or the packet-processing hot path of DPDK and similar code, which has its own rules."
 ---
 
 # C++ Style
@@ -27,13 +27,13 @@ reference acceptable. Report those whoever approved them.
 
 Where a narrower skill or rule set owns a path (a packet-processing hot path, real-time or
 interrupt code), its rules win there over this skill: such code often bans allocation, exceptions
-and locks.
+and locks. Only there: the configuration, tests and tools of the same project follow this skill.
 
 ## Before writing
 
 - **Find the standard the code is compiled with**: `CMAKE_CXX_STANDARD`, `cxx_std_20`, `-std=`,
-  `/std:`. If it is older than C++20, skip the section "With C++20". Do not raise the standard on your
-  own.
+  `/std:`. If it is older than C++20, skip the section "With C++20" and what the references mark as
+  C++20. Do not raise the standard on your own.
 - **Read a neighbouring file** for naming, error handling, include order and file extensions.
 - If you cannot see these, state the assumption in one line and go on.
 - **Change only what the task needs.** Do not reformat, rename or modernize lines you would not
@@ -99,11 +99,17 @@ below. IDs in parentheses are rules of the C++ Core Guidelines.
 - Every resource has an owner whose destructor releases it. No `new`, `delete`, `malloc` or bare
   handle in ordinary code (R.1, R.11). Prefer a plain object or a container; then `unique_ptr`;
   `shared_ptr` only where the last owner is really unknown (R.5, R.21).
-- A raw pointer, a reference, an iterator and every view (`string_view`, `span`) are **borrows**.
-  Before you store, return or capture one, name the object that outlives it. Returning a view of a
-  local or of a temporary is a bug.
+- A raw pointer, a reference, an iterator, a `string_view`, a `span`, a range view of a named
+  container and whatever a lambda captures by reference are **borrows**. Before you store, return or
+  capture one, name the object that outlives its last use; a reallocation of a container ends it too.
+  Returning a view of a local, of a by-value parameter or of a temporary is a bug.
+- A view returned by value does not keep its owner alive: before C++23,
+  `for (auto& x : Load().items())` dangles unless `items()` returns a container. Name the owner first.
+- A range-`for` over elements made on the fly (an iterator or a view that yields `std::string` by
+  value) declares the element `auto&&`, not a view type: `for (std::string_view s : names)` then views
+  a string that is already destroyed.
 - Lambdas that outlive the call (a thread, a stored callback) capture by value or by move, never
-  `[&]`, and they name `this` explicitly (F.53, F.54).
+  `[&]`, and they name `this` explicitly (F.53, F.54). Naming `this` does not keep the object alive.
 
 ### Errors
 
@@ -113,10 +119,15 @@ below. IDs in parentheses are rules of the C++ Core Guidelines.
     result type if the caller needs the reason;
   - a function that cannot do its job, a constructor included, throws a type derived from
     `std::exception` (E.2, C.42, E.14).
-- Never mix two mechanisms in one interface. Throw by value, catch by `const&`, and catch only where
-  you can handle, translate or stop the error (E.15, E.17). An empty `catch (...)` is a finding.
-- `noexcept` on move operations and `swap`, and where a throw should end the program (C.66, C.85,
-  E.12). Destructors never throw (E.16).
+- Never report one failure two ways in one interface (a result and a throw). A different failure may
+  take the other way: a parser that returns its errors still lets `std::bad_alloc` through. Throw by
+  value, catch by `const&`, and catch only where you can handle, translate or stop the error (E.15,
+  E.17). An empty `catch (...)` is a finding.
+- Move operations and `swap` should not throw. Let the compiler infer `noexcept` (declare nothing, or
+  `= default` at the first declaration), check every step of a hand-written one before you write it,
+  and make it conditional in a template (C.66, C.85). A `noexcept` move over a member whose move can
+  throw turns that throw into `std::terminate`. Also `noexcept` where a throw should end the program
+  (E.12). Destructors never throw (E.16).
 
 ### Classes, values, templates
 
@@ -138,6 +149,10 @@ below. IDs in parentheses are rules of the C++ Core Guidelines.
 - Keep the data and its mutex in one class; lock with `std::scoped_lock`, never `lock()`/`unlock()`
   (CP.50, CP.20). No callback and no I/O under a lock (CP.22).
 - Every thread has an owner that joins it; never `detach()` (CP.26).
+- No exception leaves a thread function: it ends the program, and so does calling an empty
+  `std::function` there. A thread that calls anything that can throw (a callback, I/O, an allocation)
+  catches at its top and hands the error to the owner, for example as a `std::exception_ptr`. Using
+  `std::jthread` and a `stop_token` correctly does not settle this.
 - `volatile` is not synchronization (CP.8). Use `std::atomic`, with the default memory order unless a
   comment explains a weaker one.
 
@@ -155,7 +170,8 @@ Skip this section if the project is compiled as C++17 or older.
 - Constrain every template parameter, with a standard concept if one fits (T.10, T.11).
 - `std::ranges` algorithms on the container instead of iterator pairs. A view pipeline has about three
   steps, and it borrows its source.
-- `std::format` for text instead of `printf` or a chain of `<<`.
+- `std::format` for text instead of `printf` or a chain of `<<`, where the library has it
+  (libstdc++ 13, libc++ 14).
 - `operator<=>` and `operator==` with `= default` instead of hand-written comparisons. A hand-written
   `<=>` does not give you `==`.
 - `std::jthread` with a `stop_token` instead of `std::thread` with a flag. Declare it as the last
@@ -188,7 +204,8 @@ warning at most, so "it compiles" proves nothing; `-pedantic-errors` catches mos
 Report in this order, each with `file:line`, the consequence, the fix, and the rule it rests on (the
 project's rule, a Core Guidelines ID, or "default of this skill"):
 
-1. **Defects**: undefined behaviour, dangling, leaks, races, lost errors.
+1. **Defects**: undefined behaviour, dangling, leaks, races, lost errors, and an exception that ends
+   the program (out of a thread function or through `noexcept`).
 2. **Interface**: easy to misuse, hides ownership or errors.
 3. **Style**: breaks a project rule, or a default where the project has none. One finding per
    pattern, not per line.

@@ -26,9 +26,10 @@ Claude loads the skill when C++ code is written, extended, refactored, modernize
 questions such as "unique_ptr or shared_ptr?", "exceptions or error codes?" or "is this C++20?".
 
 It stays out of plain C, build-system and linker problems, choosing a test framework, software
-architecture, and DPDK or other packet-processing hot paths. For the last there is
+architecture, and the packet-processing hot path of DPDK and similar code. For the last there is
 [`dataplane-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/dataplane-engineering);
-where both apply, the rules of the hot path win there.
+where both apply, the rules of the hot path win there. The configuration, tests and tools of such a
+project are ordinary C++ and follow this skill.
 
 Explicit invocation:
 
@@ -100,6 +101,9 @@ Every C++ example in the references compiles with GCC 14 and Clang 18 at
 `-std=c++20 -Wall -Wextra -Wpedantic -pedantic-errors` without a warning, except the examples marked
 `BAD`. Every feature the skill calls C++23 was compiled in strict C++20 mode too: both compilers reject
 them all except `[[assume]]`, and GCC also lets the `uz` suffix through. The `.clang-format` and `.clang-tidy` samples were run with version 18 of the tools.
+The examples about lifetime and threads also ran: `Join` over a view that makes its strings and the
+dangling loop over a temporary owner under AddressSanitizer, and `Heartbeat` with a `send` that throws,
+an empty `send` and a stop while it waits, under AddressSanitizer and ThreadSanitizer.
 
 ## Sources
 

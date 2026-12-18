@@ -33,7 +33,8 @@ InsertNewlineAtEOF: true
 
 ## .clang-tidy
 
-Checks with few false positives, and the naming table of `SKILL.md` as configuration:
+Checks with few false positives, and the naming table of `SKILL.md` as configuration, as far as
+clang-tidy can express it (the notes below say where it cannot):
 
 ```yaml
 Checks: >
@@ -94,8 +95,12 @@ CheckOptions:
   pass. It also lets a wrongly named `snake_case` method pass: that part stays with the review.
 - `MacroDefinitionIgnoredRegexp` is for include guards: clang-tidy does not accept the trailing
   underscore of `FRAME_PARSER_H_` as `UPPER_CASE`.
-- clang-tidy needs a `compile_commands.json` (`CMAKE_EXPORT_COMPILE_COMMANDS=ON`, or Ninja's
-  `compdb`). Without it, its errors about missing headers mean nothing.
+- The project's prefix of macros (`GATEWAY_ASSERT`) is not checked. `MacroDefinitionPrefix` can do it
+  where every macro has the same prefix; otherwise it stays with the review.
+- clang-tidy needs the compiler flags of each file. A `compile_commands.json`
+  (`CMAKE_EXPORT_COMPILE_COMMANDS=ON`, or Ninja's `compdb`) is the usual way; for one file, give them
+  after `--`: `clang-tidy src/frame_parser.cpp -- -std=c++20 -Iinclude`. Without the flags, its errors
+  about missing headers mean nothing.
 - `// NOLINT(check-name): reason` at one line. Never a bare `NOLINT`.
 
 ## Warnings
@@ -108,6 +113,14 @@ CheckOptions:
 `-Wconversion` and `-Wsign-conversion` are noisy in old code: switch them on for new targets first. Make
 warnings errors in CI, not in the build files that users of a library see. Set the standard without
 extensions: `CMAKE_CXX_EXTENSIONS OFF`.
+
+Warnings find some dangling borrows, and each compiler finds different ones. GCC 13 and newer warn
+under `-Wall` about a reference to a temporary owner (`-Wdangling-reference`, as in
+`for (auto& x : Load().items())`). Clang warns by default about a `string_view` made from a string
+that dies at once (`-Wdangling-gsl`), a `string_view` element of a range-`for` over a `transform` view
+included; GCC is silent about that one. The `bugprone-dangling-handle` check of clang-tidy finds a
+`string_view` variable made from a temporary string. None of them sees every case: run the tests under
+AddressSanitizer too.
 
 ## Sanitizers
 

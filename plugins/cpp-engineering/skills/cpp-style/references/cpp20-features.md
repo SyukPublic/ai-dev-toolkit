@@ -34,11 +34,13 @@ template <std::ranges::input_range Range>
 std::string Join(Range&& parts, std::string_view separator) {
   std::string result;
   bool first = true;
-  for (std::string_view part : parts) {
+  // auto&&: an element made on the fly (by a transform view) lives until
+  // the end of the iteration; `std::string_view part` would view a dead one.
+  for (auto&& part : parts) {
     if (!std::exchange(first, false)) {
       result += separator;
     }
-    result += part;
+    result += std::string_view(part);
   }
   return result;
 }
@@ -72,14 +74,24 @@ Views are lazy and they borrow. Rules for them:
 
 - About three steps, then give the parts names. A loop with two conditions is often clearer than a
   pipeline.
-- Do not return a view of a local container. A view of an lvalue refers to it; a view of a temporary
-  container takes it over (`std::ranges::owning_view`), which is safe but surprising.
-- A pipeline that is stored and used later sees later changes of its source, or a dangling source. Use
-  it where you build it.
+- Do not return a view of a local container. A view of a named container refers to it. A view of a
+  temporary container takes it over (`std::ranges::owning_view`), which is safe but surprising; that
+  came as a fix to C++20 (P2415R2), and an older library rejects such code.
+- A pipeline also borrows whatever its lambdas capture by reference.
+- Use a pipeline where you build it. One that is stored may or may not see later changes of its
+  source: `filter`, `drop_while` and others remember where they begin after the first `begin()`. Or
+  its source is gone.
 - `views::filter` caches its first element. So it cannot be iterated when `const`, two threads must
   not share it, and changing an element so that it no longer matches is undefined behaviour.
-- `filter` after `transform` calls the transformation twice for each element that passes. Filter
-  first, or write a loop.
+- `transform` calls its function each time an element is read. After it, `filter` reads each element
+  for the test and the consumer reads it again: at least two calls for each element that passes.
+  Filter first, or write a loop.
+- A range-`for` over a view that makes its elements (a `transform` that returns `std::string`)
+  declares the element `auto&&`, as `Join` above does. A `std::string_view` there views an element that
+  is destroyed before the body runs. Clang warns about it (`-Wdangling-gsl`, on by default), GCC does
+  not; AddressSanitizer finds it at run time.
+- An algorithm called on a temporary container returns `std::ranges::dangling` instead of an
+  iterator, and code that uses it does not compile. Name the container first.
 - C++20 has no `ranges::to`. Collect like this:
 
 ```cpp
@@ -172,28 +184,59 @@ A project that has `fmt` or a logging library with its own formatting keeps usin
 ## Threads
 
 ```cpp
+// Calls `send` about once a second until it is destroyed. If `send` throws,
+// the heartbeat ends and failure() returns the exception; an owner that never
+// asks does not see it.
 class Heartbeat {
  public:
-  explicit Heartbeat(std::function<void()> send)
-      : worker_([send = std::move(send)](const std::stop_token& stop) {
-          std::mutex mutex;
-          std::condition_variable_any wake;
-          while (!stop.stop_requested()) {
-            send();
-            std::unique_lock lock(mutex);
-            wake.wait_for(lock, stop, std::chrono::seconds{1},
-                          [] { return false; });
-          }
-        }) {}
+  explicit Heartbeat(std::function<void()> send) : send_(std::move(send)) {
+    assert(send_);
+    worker_ = std::jthread([this](const std::stop_token& stop) { Run(stop); });
+  }
+
+  // Null while the heartbeat runs, and after a stop without an error.
+  [[nodiscard]] std::exception_ptr failure() const noexcept {
+    return failed_.load() ? failure_ : nullptr;
+  }
 
  private:
-  std::jthread worker_;  // Last member: it is stopped and joined first.
+  // A thread function lets no exception out: that would end the program.
+  void Run(const std::stop_token& stop) noexcept {
+    try {
+      std::mutex mutex;
+      std::condition_variable_any wake;
+      while (!stop.stop_requested()) {
+        send_();
+        std::unique_lock lock(mutex);
+        wake.wait_for(lock, stop, std::chrono::seconds{1},
+                      [] { return false; });
+      }
+    } catch (...) {
+      failure_ = std::current_exception();
+      failed_.store(true);  // Publishes failure_, which is not written again.
+    }
+  }
+
+  std::function<void()> send_;
+  std::exception_ptr failure_;  // Written once by the thread, before failed_.
+  std::atomic<bool> failed_ = false;
+  // Last member: stopped and joined first. It holds `this`, so the class
+  // must not move; std::atomic already makes it immovable.
+  std::jthread worker_;
 };
 ```
 
 - `std::jthread` requests a stop and joins in its destructor. A `std::thread` that is still joinable
   there ends the program.
 - Members are destroyed in reverse order. Declare the thread **after** everything it uses.
+- No exception leaves a thread function: an escaped one ends the program, and so does calling an empty
+  `std::function` (`std::bad_function_call`). Catch everything at the top of the thread, hand the
+  error to the owner, and say who reads it. An empty `send` is a broken precondition, so the
+  constructor asserts; without assertions, `failure()` reports it.
+- A thread that holds `this` makes its class immovable: a move would leave the thread with the old
+  address.
+- A stop request does not interrupt a call that blocks: the destructor waits until `send` returns. If
+  stopping must take bounded time, the call needs a timeout or a cancellation of its own.
 - `condition_variable_any::wait` with a `stop_token` wakes up when a stop is requested. A
   `sleep_for` does not.
 - Wait with a predicate, always (CP.42).
@@ -207,14 +250,15 @@ class Heartbeat {
 
 ## Coroutines
 
-C++20 has the language part and no library: no `task`, no `generator`. Do not write your own promise
-type for one function. Use the coroutine library the project has; otherwise a callback, a future, or
-an ordinary loop.
+C++20 has the language part and `<coroutine>` with its building blocks (`coroutine_handle`,
+`suspend_always`, `suspend_never`), but no coroutine type to use: no `task`, no `generator`. Do not
+write your own promise type for one function. Use the coroutine library the project has; otherwise a
+callback, a future, or an ordinary loop.
 
 If the project uses them:
 
 - Parameters by value, not by reference: the caller's temporaries are gone after the first suspension
-  (CP.53).
+  (CP.53). A `span` or `string_view` by value is still a borrow: pass the owning type.
 - No capturing lambda as a coroutine: the captures die with the lambda object (CP.51).
 - No lock held across `co_await` (CP.52).
 
@@ -261,7 +305,9 @@ to see most of them. A build with another compiler shows the rest.
 ## Library support
 
 The language standard in the build file does not say what the library has. First version with the
-feature, from the status pages of the two libraries (read in December 2026):
+feature, from the status pages of
+[libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/manual/status.html#status.iso.2020) and
+[libc++](https://libcxx.llvm.org/Status/Cxx20.html) and the GCC release notes (read in December 2026):
 
 | Feature | libstdc++ (GCC) | libc++ (LLVM) |
 | --- | --- | --- |
@@ -273,7 +319,10 @@ feature, from the status pages of the two libraries (read in December 2026):
 | `std::source_location` | 11 | 16 |
 | `std::bit_cast` | 11 | 14 |
 | `std::atomic<std::shared_ptr<T>>` | 12 | no |
-| `std::chrono` time zones | 14 | partly |
+| `std::chrono` time zones, `utc_clock` | 13 (`chrono::parse` from 14) | partly |
+
+A row says when the feature appeared, not that every operation of it works. For a partial or recent
+one, compile and run the operation you need against the target library.
 
 Compiler part, Clang: parenthesized initialization of aggregates from 16, deduction of template
 arguments for aggregates from 17.
