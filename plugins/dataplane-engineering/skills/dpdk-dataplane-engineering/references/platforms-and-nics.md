@@ -31,7 +31,8 @@ each section are the sources and carry the exact BIOS menu paths and version flo
   starts without it with most features disabled.
 - Vector path selection: AVX2 when the CPU supports it, AVX-512 only with
   `--force-max-simd-bitwidth=512`; any offload the driver marks unsupported for the vector path
-  silently selects the scalar path. 26.03 removed the SSE paths from i40e, iavf and ice.
+  silently selects the scalar path. On 26.11 (since 26.03) i40e, iavf and ice have no SSE path: a
+  CPU without AVX2 runs them scalar, while 25.11 still has SSE.
 - Devargs worth knowing: `rx_low_latency=1` (writes RX descriptors immediately, ~2 us less
   latency, more PCIe traffic), `proto_xtr` (per-queue protocol extraction into a dynamic
   field), `mbuf_check` (TX diagnostics for mbuf, size, segment and offload errors).
@@ -133,7 +134,8 @@ each section are the sources and carry the exact BIOS menu paths and version flo
   full multi-queue needs kernel 4.17+.
 - Bind the synthetic device with `driverctl -b vmbus set-override <uuid> uio_hv_generic`
   (kernel 4.18+) or the sysfs sequence in the netvsc guide; `dpdk-devbind.py` handles PCI
-  only.
+  only. Before any rebinding, run the checks of memory-numa.md ("Before changing a device's
+  driver"): on a VM the serial console is the only way back.
 - MANA SKUs: the "MANA and DPDK on Linux" page; one bus address per interface no longer holds,
   specific DPDK and rdma-core versions, Linux only.
 - VF revocation during host maintenance is handled inside the netvsc PMD (traffic moves to

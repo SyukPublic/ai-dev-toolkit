@@ -1,6 +1,6 @@
 ---
 name: dpdk-dataplane-engineering
-description: "DPDK (Data Plane Development Kit) dataplane engineering in C/C++: write hot-path packet-processing code, review it for mbuf-ownership and performance bugs, size mempools/queues/descriptors, tune systems that miss their packets-per-second target evidence-first (counters before config changes), and answer DPDK questions (API semantics, EAL options, version porting, mempool/NUMA/hugepage setup). Use whenever the user works with DPDK APIs or tools (rte_*, mbuf, mempool, lcore, EAL, PMD, testpmd, l3fwd), mentions kernel bypass or poll-mode drivers, Mpps rates, hugepages or NUMA placement for a NIC, RX/TX queues, RSS, imissed/rx_nombuf drops, VFIO, mlx5, ice/E810 or netvsc, or asks to write, review, optimize or debug packet-forwarding, NFV, vSwitch, UPF or dataplane code, even without saying DPDK. NOT for eBPF/XDP programs, kernel network-stack tuning (sysctl, irqbalance on plain servers), pcap/Wireshark analysis, P4/switch ASICs, lock-free or io_uring code with no NIC, or OVS/VM networking without DPDK code."
+description: "DPDK dataplane engineering in C/C++ for the 25.11 and 26.11 LTS releases: write and review hot-path packet-processing code (mbuf ownership, per-lcore state, rings, RCU), size mempools, rings and descriptors, tune drops and low Mpps from counters, and port code between versions. Use when code, build files or tools use DPDK (rte_*, mbuf, mempool, lcore, EAL, PMD, testpmd, l3fwd, imissed/rx_nombuf), or for kernel-bypass packet-forwarding, NFV, vSwitch or UPF dataplanes, even when DPDK is not named. VFIO, RSS, NUMA, hugepages and RX/TX queues count only in a DPDK context. NOT for eBPF/XDP, kernel network tuning, packet capture analysis, P4, io_uring, or OVS/VM networking without DPDK code."
 ---
 
 # DPDK Dataplane Engineering
@@ -29,6 +29,7 @@ Plus the evidence that will prove the result: a counter, a profile, a benchmark.
 | "Too slow", "drops", "only X Mpps", "does not scale": tune or debug | [references/tuning-methodology.md](${CLAUDE_SKILL_DIR}/references/tuning-methodology.md) |
 | Review existing DPDK code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md), then datapath-code.md |
 | Vendor, NIC or cloud specifics (Intel ice/i40e, AMD EPYC, Arm, mlx5, Azure, virtio) | [references/platforms-and-nics.md](${CLAUDE_SKILL_DIR}/references/platforms-and-nics.md) |
+| Which DPDK version, whether an API exists, porting between 25.11 and 26.11 | [references/versions/compatibility-matrix.md](${CLAUDE_SKILL_DIR}/references/versions/compatibility-matrix.md), then the branch file or the migration guide next to it |
 
 A mixed task ("review and fix") takes the review checklist first, then datapath-code.md before
 writing replacement code. A "which datapath should we use" question (DPDK vs AF_XDP vs the
@@ -40,11 +41,12 @@ ownership of hugepages and NIC binding).
 
 Ask only when the answer changes the work; otherwise state the assumption and proceed.
 
-- **DPDK version.** API churn is real (see "Version notes"). Default: the current LTS.
+- **DPDK version.** Settled by the order in "Target DPDK version" below, never guessed.
 - **NIC / PMD, link speed, packet size.** These set the budget (see "Numbers").
 - **Machine shape.** Sockets, which socket the NIC sits on, isolated cores, hugepages per node.
-- **Deployment.** Bare metal, VM with SR-IOV, cloud (Azure, AWS), container. Virtualised paths
-  have their own ceilings and their own failure modes (VF revocation, steal time).
+- **Deployment.** Bare metal, VM with SR-IOV, cloud (Azure, AWS), container, or virtual devices
+  only (`net_ring`, `net_null`, `net_pcap`). Virtualised paths have their own ceilings and failure
+  modes (VF revocation, steal time); vdevs need no binding at all.
 - **Target.** Mpps at a packet size, p99 latency, drop-free at rate X, CPU budget. "Fast" is
   not a target; without one, every tuning step is unfalsifiable.
 
@@ -66,21 +68,66 @@ the host project outranks them.
   for one, neither implement it nor quietly do something else: name the conflict with the
   record, give the alternatives, and leave the choice to its owner.
 
+## Target DPDK version
+
+The skill supports two LTS branches: **25.11**, the baseline (maintained until December 2028),
+and **26.11**. Settle which one a task targets before writing or judging anything that depends on
+the version, from these sources:
+
+| Priority | Source |
+| ---: | --- |
+| 1 | A target version the user names explicitly |
+| 2 | Accepted decision records (ADR, SDR) and the project's specification |
+| 3 | The version pinned by the build system (meson `dependency('libdpdk', version: ...)`, CMake, wraps, submodules, packaging, container and CI files) |
+| 4 | The headers and libraries of the target environment (`pkg-config --modversion libdpdk`, `RTE_VER_*` in `rte_build_config.h`) |
+| 5 | The baseline, 25.11 LTS |
+
+- `dpdk_versions.py detect` (below) collects the evidence and applies the order. Source 2 comes
+  from a text search: read every record it lists, as the previous section says, and exclude one
+  that is not accepted. Skip source 4 when this machine is not where the code is built.
+- The first source that names a version sets the target; every other source present among 1-4
+  has to agree with it. The same LTS branch agrees (25.11.4 with 25.11), and so does a range that
+  contains the target (`>=25.11` with 26.11).
+- **Any disagreement is a conflict: report it and stop.** Name each source with its evidence
+  (file and line, command output), make no code or configuration change and give no
+  version-dependent advice until the user settles the target, and list the ways out (change the
+  target, or update the record, the pin or the environment). This holds whether or not the user
+  named a version: an accepted record that says 25.11 and a build host with 26.11 installed stop
+  the work as surely as an explicit target that contradicts the pin.
+- **A target outside 25.11.x and 26.11.x is unsupported: report it and stop the same way.** Use
+  the nearest LTS's rules only after the user confirms that assumption, and say which statements
+  rest on it.
+- State the target and its source in every answer that depends on it. The differences are in
+  references/versions/: read compatibility-matrix.md before version-dependent code, porting, or a
+  "does this API exist" answer. The ones that bite most often: 26.11 removed `rte_atomicNN_*`, the
+  `rte_smp_*mb` barriers and queue stats mapping; a mempool lcore cache fills to 1.5x `cache_size`
+  on 25.11 (where `cache_size` is capped at 512) and to `cache_size` on 26.11 (no 512 cap); and
+  `} __rte_packed;` is a syntax error on 25.11 and a silently unpacked struct on 26.11.
+
 ## Bundled scripts
 
 Deterministic helpers: run them instead of re-deriving by hand, and treat their output as
-candidates to inspect, not verdicts.
+candidates to inspect, not verdicts. Paths are relative to this skill's directory, which Claude
+Code provides as `${CLAUDE_SKILL_DIR}`; another agent substitutes the directory this file is in.
+Run Python as `python3` (`python` where only that exists).
 
-- `python ${CLAUDE_SKILL_DIR}/scripts/dpdk_static_scan.py <path>`: heuristic scan of C/C++
-  sources for hot-path anti-patterns, ownership hazards and deprecated APIs. Run it first in
-  every review; then read the code around each hit.
-- `python ${CLAUDE_SKILL_DIR}/scripts/dpdk_budget.py budget|mempool|descriptors ...`: cycles per
-  packet at a given link speed and packet size, mempool demand from the port/queue/lcore shape
-  (`--n` checks an existing pool against it), RX descriptor depth from the bandwidth-delay model.
-  Quote its output in the answer.
-- `sh ${CLAUDE_SKILL_DIR}/scripts/dpdk_env_probe.sh`: read-only Linux host probe (hugepages per
-  node, NIC NUMA node and driver binding, kernel-cmdline isolation, IOMMU, governor, DPDK
-  version). Nothing is modified.
+- `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_versions.py" detect --project <root> [--target X.Y]
+  [--exclude <file>] [--no-env | --env-prefix <dir>]`: the target DPDK version from the order
+  above, with every piece of evidence. Exit 3 means conflict or unsupported: stop. `show [--dpdk
+  X.Y]` prints how the branches differ.
+- `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_static_scan.py" --dpdk <target> <path>`: heuristic
+  scan of C/C++ sources for hot-path anti-patterns, ownership hazards, and APIs the target branch
+  removed, deprecated or never had. Run it first in every review; then read the code around each
+  hit. Zero hits is not an acceptance criterion: it matches patterns in single files and does not
+  follow ownership through calls, C++ objects or early returns.
+- `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_budget.py" budget|mempool|descriptors ...`: cycles
+  per packet at a link speed and frame size; mempool demand with the target branch's cache rules
+  (`--dpdk`, `--ring-pkts`, `--segs`; `--n` checks an existing pool and prints `status:` INVALID,
+  SHORT, ADVICE or OK); RX descriptor depth per queue from the bandwidth-delay model
+  (`--queue-rate` for the busiest queue). Quote its output in the answer.
+- `sh "${CLAUDE_SKILL_DIR}/scripts/dpdk_env_probe.sh"`: read-only Linux host probe (hugepages per
+  node, NIC NUMA node and driver binding, the DPDK-relevant kernel parameters, IOMMU, governor,
+  DPDK version). Nothing is modified; the whole kernel command line only with `--full-cmdline`.
 
 ## The hot-path contract
 
@@ -90,25 +137,33 @@ LLC miss costs 30-40 ns, one DRAM access 60-100 ns, a syscall hundreds of ns, a 
 cache line worse. A single careless line in the loop halves throughput. Hence, on the
 per-packet path:
 
-1. **No syscalls, no heap allocation, no printf/logging.** Counters are per-lcore; a control
-   thread reads and prints them.
+1. **No syscalls, no heap allocation, no printf/logging.** Counters are per-lcore with one
+   writer, and a control thread reads them. Because it reads while the workers run, they are
+   relaxed atomics (`RTE_ATOMIC(uint64_t)`; the owner does a relaxed load and a relaxed store,
+   which costs what a plain increment does), not plain fields: one writer does not make a live
+   reader race-free.
 2. **Batch everything.** RX/TX bursts of 32-64, mempool get/put in bulk, ring enqueue/dequeue
    in bulk. Per-call overhead is amortised across the burst, and vector PMD paths only engage
    on bursts. Shrinking a burst is a latency decision; make it on purpose and measure it.
 3. **Per-lcore everything.** Each worker owns its queues, counters, caches and state. Writable
    state shared between lcores is a design smell.
 4. **No locks on the datapath.** Cross-core handoff goes through `rte_ring`; read-mostly tables
-   use RCU (`rte_rcu_qsbr`) or an atomically swapped pointer, never a rwlock. A counter that
-   must be shared needs only a relaxed atomic.
+   use RCU (`rte_rcu_qsbr`), never a rwlock. An atomically swapped pointer only publishes the new
+   table: the old one is neither freed nor rewritten until a QSBR grace period started after the
+   swap has ended, never after a count of the writer's own iterations or a fixed delay.
 5. **Stay NUMA-local.** Mempools, rings and queues on the socket of the NIC and of the lcore
    that uses them. Cross-socket access adds 50-100% latency and saturates the interconnect
    before the NIC saturates.
 6. **Keep the code predictable.** `likely`/`unlikely` on exception paths, no integer division
-   or modulo by a variable (power-of-two masks), no floating point, prefetch the next packets'
-   data while processing the current ones, cold paths out of line.
+   or modulo by a variable (a power-of-two mask when n is a power of two, a wrapping index
+   otherwise), no floating point, prefetch the next packets' data while processing the current
+   ones, cold paths out of line.
 7. **Respect mbuf ownership.** `rte_eth_tx_burst()` takes ownership only of the packets it
-   reports sent; the remainder is still yours: free it or retry it. After a successful TX or
-   ring enqueue the mbuf is gone; touching it is a use-after-free with delayed symptoms.
+   reports sent; the remainder is still yours: free it or retry it. `rte_eth_tx_prepare()`
+   stops at the first packet the device cannot send: only that prepared prefix goes to TX, and
+   the rest is still yours. A successful ring enqueue hands the mbuf to the next stage, a failed
+   one leaves it with you. After a successful TX or enqueue the mbuf is gone; touching it is a
+   use-after-free with delayed symptoms.
 
 ## Anti-patterns to flag on sight
 
@@ -118,28 +173,32 @@ per-packet path:
 | Per-packet `rte_pktmbuf_alloc` + `memcpy` "for safety" | Allocation plus a full copy per packet; RX already gave you exclusive ownership | Forward the RX mbuf itself; clone or copy only when the packet really goes two places |
 | Lock or `fetch_add` on shared stats in the loop | Cache-line ping-pong serialises every core | Per-lcore counters, aggregated off the hot path |
 | Adjacent per-core counters in one array | False sharing costs as much as a lock | One `__rte_cache_aligned` struct per lcore, plus `RTE_CACHE_GUARD` |
+| Plain `uint64_t` counters a stats thread reads while workers run | A data race (undefined behaviour), torn reads on 32-bit targets; alignment does not fix it | `RTE_ATOMIC(uint64_t)`, relaxed load + relaxed store by the single writer, relaxed load by the reader |
+| Flow or connection state keyed by `m->hash.rss` | Flows collide on the hash, and `rss_hf` may leave out ports or tunnel fields: their state merges | Key on the full tuple and compare it on lookup; the RSS hash at most picks the bucket, and only when `RTE_MBUF_F_RX_RSS_HASH` is set |
 | Mempool `cache_size = 0` | Every alloc/free hits the shared ring with a CAS | Cache 256-512 (sizing rules in memory-numa.md) |
 | Hardcoded `socket_id = 0`, or `SOCKET_ID_ANY` on a 2-socket box | Remote-socket mbufs and descriptors for every core on the other socket | `rte_eth_dev_socket_id(port)` / `rte_lcore_to_socket_id()`, one pool per socket |
 | `rte_eth_tx_burst` return value ignored | Every unsent mbuf leaks, and `rx_nombuf` climbs under load only | Free or retry `pkts[sent..n-1]` |
-| `%` or `/` by a variable in the loop | 20-90 cycles per integer division | Power-of-two sizes and `& (n - 1)` |
+| `%` or `/` by a variable in the loop | 20-90 cycles per integer division | `& (n - 1)` when n is a power of two; a wrapping index otherwise (`& (n - 1)` with n = 3 skips a worker) |
 | printf / RTE_LOG per packet or "every N packets" | Syscall and formatting inside the budget | Counters plus a reporting thread |
 | `while (!stop)` on a plain `int` | Compiler may hoist the load; also a data race | C11 atomic flag, relaxed load |
 | `usleep` / `sched_yield` "to save CPU" in the poll loop, with no project decision behind it | Latency spikes, cold caches, missed bursts | PMD power management (`rte_power_ethdev_pmgmt_queue_enable`) or interrupt mode; a decided adaptive pause is bounded and reset (datapath-code.md, "Idle cores and power") |
 | A poll-mode core showing less than ~100% CPU in `top` | A busy-polling lcore spins whatever the load; unless an idle policy is configured, anything lower means the thread floats, something in the loop blocks, or the hypervisor preempts it | Treat it as a finding: pin the thread, remove the blocking call, measure poll gaps with `rte_rdtsc()` |
-| Mempool sized by a magic number (`8192`) | Descriptors alone pin `ports x rxq x rxd + ports x txq x txd` mbufs; a pool that only covers them is empty before the first packet | `n >= descriptors + lcores x burst x stages + lcores x cache_size`, plus headroom |
+| Mempool sized by a magic number (`8192`) | Descriptors alone pin `ports x rxq x rxd + ports x txq x txd` mbufs; a pool that only covers them is empty before the first packet | `n >= descriptors + lcores x burst x stages + ring contents + lcores x cache fill`, plus headroom |
 | Two lcores polling one RX queue, or queue id derived from `rte_lcore_id()` | Queues are not thread-safe; lcore ids are not dense | Explicit (port, queue) per worker, assigned at init |
 | More RX queues than polling lcores (two or more per core) | Each extra queue halves the burst the others fill and adds a fixed poll cost per iteration; descriptor and mbuf demand double | One RX queue per polling lcore; add lcores, not queues, unless NIC-side counters prove the RX path is the limit |
 | Hardcoded offload mask | Silently drops the driver to the scalar path, or fails on another PMD | Intersect with `rte_eth_dev_info_get()` capabilities |
-| Legacy API: `rte_atomicNN_*`, KNI, master/slave lcore names, `rte_eth_stats.q_ipackets`, `-c` coremask | Deprecated or removed; breaks on upgrade | C11 atomics, virtio-user/tap, main/worker, xstats, `-l`/`--lcores` |
+| Legacy or wrong API: `rte_atomicNN_*`, `rte_smp_*mb`, `__rte_packed`, `RTE_RING_F_*`, `RTE_MBUF_INDIRECT`, KNI, master/slave lcore names, `rte_eth_stats.q_ipackets`, `-c` coremask | Deprecated in 25.11 or removed in 26.11, or never existed (compatibility-matrix.md) | C11 atomics and fences, `__rte_packed_begin`/`_end`, `RING_F_*`, `RTE_MBUF_CLONED`, virtio-user/tap, main/worker, xstats, `-l`/`--lcores`; the scanner lists them for `--dpdk <target>` |
 
 ## Verification gates
 
 Name each gate before claiming a task is done. A gate you cannot name is a finding.
 
-1. **Ownership gate.** Every mbuf from `rx_burst` ends in exactly one of: `tx_burst` (counted
-   as sent), a successful ring enqueue, or `rte_pktmbuf_free`, on every path including errors.
-   The unsent remainder of every burst is handled. Nothing is touched after handoff. Clones
-   are never written through.
+1. **Ownership gate.** Every mbuf from `rx_burst` ends in exactly one terminal outcome:
+   `tx_burst` (counted as sent) or `rte_pktmbuf_free` (counted as a drop), on every path
+   including errors and shutdown. A successful ring enqueue moves it to the next stage, which
+   owes the same; at shutdown every ring has been drained. The unsent remainder of every burst,
+   and the part `tx_prepare` rejected or never checked, is handled. Nothing is touched after
+   handoff. Clones and shared segments are never written through.
 2. **Topology gate.** A (port, queue) -> lcore -> socket -> mempool table exists. One RX queue
    per polling lcore is the default; more queues per lcore only when NIC-side counters show
    the RX path, not the core, is the limit. No queue is polled by two lcores. RSS spreads the
@@ -148,19 +207,29 @@ Name each gate before claiming a task is done. A gate you cannot name is a findi
 3. **Budget gate.** Cycles per packet at the target rate are stated. The loop passes the
    anti-pattern table. Burst, cache, pool and descriptor sizes come with the formula that
    produced them, not magic numbers: a pool covers every descriptor on every queue that uses
-   it plus in-flight bursts and per-lcore caches (`8 queues x 512 descriptors` is already
-   `4096` before a single packet is in flight), and descriptor depth is the packet rate times
-   the longest service gap divided by the queues.
+   it plus in-flight bursts, ring contents and per-lcore caches at the fill level of the target
+   branch (`8 queues x 512 descriptors` is already `4096` before a single packet is in flight),
+   and descriptor depth is each queue's peak rate times the longest service gap of its lcore,
+   not the total rate split evenly.
 4. **Evidence gate.** Every "slow" diagnosis names the counter or profile that proves it
-   (`imissed` vs `rx_nombuf` vs `ierrors` vs NIC-side discards; perf/PMU). Every
-   recommendation names the measurement that will confirm it. A tuning plan puts measurement
-   before any configuration change: read the counters, then run a testpmd (or l3fwd) baseline
-   on the same cores and queues; if the baseline also misses the target the limit is the
-   platform, otherwise it is the application. "Try hugepages" without evidence is cargo cult.
+   (`imissed` vs `rx_nombuf` vs `ierrors` vs NIC-side discards; perf/PMU), from counters the PMD
+   actually implements (a zero from one it does not fill means "unknown"). Every recommendation
+   names the measurement that will confirm it. A tuning plan puts measurement before any
+   configuration change: read the counters, then run a testpmd (or l3fwd) baseline in the mode
+   that matches the application (`io`, `rxonly`) on the same cores, queues and traffic. Under
+   comparable conditions it narrows the search: a baseline that also misses the target points at
+   the platform or NIC path, one that meets it points at the application. "Try hugepages" without
+   evidence is cargo cult.
 5. **Lifecycle gate.** `rte_eal_init` return checked and argc/argv shifted; descriptor counts
-   adjusted to device limits; offloads intersected with capabilities; link waited for;
-   signal -> atomic flag -> workers exit -> `rte_eth_dev_stop`/`close` -> `rte_eal_cleanup`;
-   device removal and reset events handled wherever a VF can be revoked (cloud, SR-IOV).
+   adjusted to device limits; offloads intersected with capabilities; link waited for. Shutdown:
+   the signal path sets a lock-free atomic flag (or a control thread takes the signal with
+   `sigwait()`); run-to-completion workers finish the burst in hand and exit; a pipeline stops in
+   data order: RX first, publishing "done" after its last enqueue, and each consumer exits only
+   after seeing "done" and then an empty ring. Then join; check every ring is empty, draining
+   and counting anything left (a leftover is a bug, not cleanup); `rte_eth_dev_stop`/`close`;
+   free rings, then pools; `rte_eal_cleanup`. Prove the stop with an account: received = sent +
+   counted drops, per stage, and `rte_mempool_in_use_count()` back at its idle value. Device
+   removal and reset events are handled wherever a VF can be revoked (cloud, SR-IOV).
 
 Do not claim correctness from a passing run, and do not claim a speedup without a before/after
 measurement on the same traffic.
@@ -177,43 +246,20 @@ measurement on the same traffic.
   far beyond with more cores and queues. 1-2 Mpps per core is almost always an anti-pattern or
   a misconfiguration, not "DPDK overhead". Virtio inside a VM: single-digit Mpps per core is
   normal.
-- Descriptor depth is a bandwidth-delay product: descriptors ~= packet rate x worst-case
-  service gap / cores. A 1 ms scheduler preemption at 10 Mpps is 10 000 packets, more than a
-  4096-entry ring absorbs; that is what core isolation is for.
-
-## Version notes (verified October 2026; re-check when the user pins a version)
-
-- Releases: 25.11 is the current LTS (25.11.4), 26.07 the latest, 26.11 due November 2026.
-- Build: meson + ninja only since 20.11; apps link with `pkg-config --cflags --libs libdpdk`.
-  Makefile-era examples are obsolete.
-- EAL: `-l`/`--lcores` and `-S` replace the deprecated `-c`/`-s` coremasks (deprecated 25.11).
-  `--numa-mem`/`--numa-limit` are the documented names (`--socket-mem`/`--socket-limit` still
-  parse as aliases). Gone from the option table: `-w` (use `-a`/`--allow`, `-b`/`--block`) and
-  `--master-lcore` (use `--main-lcore`). `--remap-lcore-ids` (25.11) gives contiguous lcore ids.
-- Lcore naming is main/worker since 20.11: `rte_get_main_lcore`, `RTE_LCORE_FOREACH_WORKER`.
-- Removed: KNI (23.11; use virtio-user or tap), the queue-stats fields `q_ipackets`,
-  `q_opackets`, `q_errors` of `struct rte_eth_stats` (25.11; read xstats `rx_qN_packets`
-  instead), the `enable_kmods` build option (25.11; igb_uio lives in the separate dpdk-kmods
-  repository).
-- Deprecated: `rte_atomicNN_*` legacy atomics (use C11 `<stdatomic.h>` or DPDK's
-  `rte_atomic_*_explicit` wrappers from `rte_stdatomic.h`), VXLAN-GPE flow items, the legacy
-  flow director API (removal targeted for 26.11).
-- Newer tools worth using: lcore variables `RTE_LCORE_VAR_*` for per-lcore state (24.11,
-  experimental), `RTE_CACHE_GUARD` against prefetcher-induced false sharing, the mbuf history
-  debug field (25.11), `rte_pmu_read()` for in-process PMU counters.
-- Mempool cache semantics changed in 26.07: the effective cache size now equals the requested
-  size (it used to be 1.5x), and lcores that only put or only get should double their cache.
-  Up to 25.11 the API documented `cache_size <= n / 1.5` and advised `n % cache_size == 0`;
-  26.07 requires only `cache_size <= n`. `RTE_MEMPOOL_CACHE_MAX_SIZE` is 512 in both.
+- Descriptor depth is a bandwidth-delay product per queue: descriptors ~= that queue's peak
+  packet rate x its lcore's worst-case service gap. A 1 ms scheduler preemption at 10 Mpps is
+  10 000 packets, more than a 4096-entry ring absorbs; that is what core isolation is for. A
+  90/10 RSS split over two queues at 10 Mpps puts 9 Mpps on one: 1024 descriptors then cover
+  114 us, not the 205 us an even split suggests.
 
 ## Output standard
 
 Lead with the finding that explains the user's symptom (for new code: with the topology and
-ownership model). Then state assumptions (version, NIC, machine), the code or plan, the
-evidence behind each claim (counter, profile, formula), the commands to run, and the residual
-risks (platform, driver, untested paths). Reviews group findings as **Bugs** (will misbehave),
-**Performance** (cycles left on the table, with the order of magnitude) and **Hygiene**
-(portability, deprecations), each with file:line, consequence and fix.
+ownership model). Then state assumptions (the target DPDK version and the source it came from,
+NIC, machine), the code or plan, the evidence behind each claim (counter, profile, formula), the
+commands to run, and the residual risks (platform, driver, untested paths). Reviews group findings
+as **Bugs** (will misbehave), **Performance** (cycles left on the table, with the order of
+magnitude) and **Hygiene** (portability, deprecations), each with file:line, consequence and fix.
 
 The bundled scripts are your instruments, not the user's: quote the numbers and formulas they
 produce, and give the user commands that run on the target host (testpmd, `rte_eth_stats`,
@@ -223,8 +269,10 @@ produce, and give the user commands that run on the target host (testpmd, `rte_e
 
 - DPDK Programmer's Guide, "Writing Efficient Code":
   https://doc.dpdk.org/guides/prog_guide/writing_efficient_code.html
-- DPDK Programmer's Guide: Profile Your Application; Mempool, Mbuf, Ring, RCU, EAL and Ethernet
-  Device chapters: https://doc.dpdk.org/guides/prog_guide/
+- DPDK Programmer's Guide: Profile Your Application; Mempool, Mbuf, Ring, RCU, Hash, EAL and
+  Ethernet Device chapters: https://doc.dpdk.org/guides/prog_guide/
+- DPDK release notes and deprecation notices of 25.11, 26.03, 26.07 and 26.11, and the roadmap's
+  stable-release table: https://doc.dpdk.org/guides/rel_notes/, https://core.dpdk.org/roadmap/
 - DPDK Linux Getting Started Guide: System Requirements, Linux Drivers, "How to get best
   performance with NICs on Intel platforms", "How to get best performance on AMD platform".
 - Intel, "DPDK Performance Optimization Guidelines" white paper: the profile -> classify

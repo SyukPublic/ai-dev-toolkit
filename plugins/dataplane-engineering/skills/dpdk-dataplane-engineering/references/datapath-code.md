@@ -2,14 +2,15 @@
 
 Read this before writing or modifying any per-packet code path. Everything here follows from
 the hot-path contract in SKILL.md; the sections add the API-level rules that make each contract
-item concrete. API semantics were checked against the DPDK 26.x headers and programmer's guide;
-version-sensitive points say so.
+item concrete. API semantics were checked against the 25.11 and 26.11 headers and the programmer's
+guide; what differs between the two branches is in versions/compatibility-matrix.md, and every C and
+C++ block below compiles against both (the skill's `tests/` check it).
 
 ## The canonical forwarding loop
 
 Every fast DPDK worker has the same skeleton. Deviations need a stated reason.
 
-```c
+```c fwd_loop
 #include <stdatomic.h>
 #include <rte_branch_prediction.h>
 #include <rte_common.h>
@@ -18,15 +19,25 @@ Every fast DPDK worker has the same skeleton. Deviations need a stated reason.
 #include <rte_log.h>
 #include <rte_mbuf.h>
 #include <rte_prefetch.h>
+#include <rte_stdatomic.h>
 
 #define BURST_SIZE      32   /* keep it a multiple of 8: some vector PMDs need that */
 #define PREFETCH_OFFSET 3    /* l3fwd's value; tune 2-4, never more than ~8 */
 
-static atomic_bool force_quit;            /* set by the signal handler only */
+static atomic_bool force_quit;            /* set by the signal path only (see "Shutdown") */
 
-struct worker_stats {                     /* written by the owning lcore only */
-	uint64_t rx, tx, tx_drop;
+struct worker_stats {                     /* one writer, the owning lcore; read live by the stats thread */
+	RTE_ATOMIC(uint64_t) rx, tx, tx_drop;
 };
+
+/* One writer: a relaxed load and a relaxed store, no read-modify-write. On x86 and arm64 this is
+ * the same load/add/store as a plain counter, and the live reader is no longer a data race. */
+static inline void
+stat_add(RTE_ATOMIC(uint64_t) *c, uint64_t n)
+{
+	rte_atomic_store_explicit(c, rte_atomic_load_explicit(c, rte_memory_order_relaxed) + n,
+				  rte_memory_order_relaxed);
+}
 
 struct __rte_cache_aligned worker_ctx {  /* one per lcore; nothing else writes it */
 	uint16_t port, rx_queue, tx_port, tx_queue;
@@ -56,7 +67,7 @@ worker_main(void *arg)
 		uint16_t nb_rx = rte_eth_rx_burst(ctx->port, ctx->rx_queue, pkts, BURST_SIZE);
 		if (unlikely(nb_rx == 0))
 			continue;                 /* busy polling: empty polls are normal */
-		ctx->stats.rx += nb_rx;
+		stat_add(&ctx->stats.rx, nb_rx);
 
 		/* prefetch the first packets' data, then stay PREFETCH_OFFSET ahead */
 		for (uint16_t i = 0; i < PREFETCH_OFFSET && i < nb_rx; i++)
@@ -68,9 +79,9 @@ worker_main(void *arg)
 		}
 
 		uint16_t nb_tx = rte_eth_tx_burst(ctx->tx_port, ctx->tx_queue, pkts, nb_rx);
-		ctx->stats.tx += nb_tx;
+		stat_add(&ctx->stats.tx, nb_tx);
 		if (unlikely(nb_tx < nb_rx)) {    /* the driver owns pkts[0..nb_tx-1] only */
-			ctx->stats.tx_drop += nb_rx - nb_tx;
+			stat_add(&ctx->stats.tx_drop, nb_rx - nb_tx);
 			rte_pktmbuf_free_bulk(&pkts[nb_tx], nb_rx - nb_tx);
 		}
 	}
@@ -79,14 +90,103 @@ worker_main(void *arg)
 ```
 
 Properties to preserve: one mbuf array reused every iteration; zero allocation and zero copies
-per packet; a per-lcore context nothing else writes; the unsent remainder freed and counted;
-shutdown through an atomic flag. If `handle_pkt()` can consume or drop a packet, compact the
-array with a write index before TX: never leave a freed pointer in the TX burst.
+per packet; a per-lcore context nothing else writes; counters with one writer that the stats
+thread may read while the loop runs; the unsent remainder freed and counted; shutdown through an
+atomic flag. If `handle_pkt()` can consume or drop a packet, compact the array with a write index
+before TX: never leave a freed pointer in the TX burst.
 
 Older DPDK (before 24.03) spelled the alignment as a trailing `} __rte_cache_aligned;`, which
 GCC and Clang still accept. `RTE_CACHE_GUARD` (and `RTE_CACHE_GUARD_LINES`, default 1) exist
 because a next-N-lines hardware prefetcher drags a neighbouring lcore's line into your cache
 even when the structs are 64-byte aligned.
+
+### The same contract in C++20
+
+DPDK's headers are C, and a C++ dataplane keeps the C loop's shape (raw arrays of `rte_mbuf *`,
+bursts, no allocation). C++ adds two things worth having: atomics the compiler checks, and an owner
+that frees an mbuf on every early return. The rule that makes RAII safe here: ownership leaves the
+owner only for the packets the driver or the ring **accepted**, and the owner never touches a packet
+after giving it away.
+
+```cpp cxx_ownership
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+#include <rte_mbuf.h>
+#include <rte_ring.h>
+
+// The signal path stores this flag; only a lock-free atomic is safe in a signal handler.
+static_assert(std::atomic<bool>::is_always_lock_free);
+inline std::atomic<bool> force_quit{false};
+
+// One writer (the owning lcore), read live by the stats thread: relaxed load + relaxed store.
+inline void stat_add(std::atomic<std::uint64_t>& c, std::uint64_t n) noexcept
+{
+    c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
+
+// Owns one mbuf: frees it unless ownership was handed on.
+struct MbufFree {
+    void operator()(rte_mbuf* m) const noexcept { rte_pktmbuf_free(m); }
+};
+using MbufPtr = std::unique_ptr<rte_mbuf, MbufFree>;  // same size as rte_mbuf*
+
+// Success: the consumer owns the packet; release() without touching its data.
+// Failure: the caller still owns it; the destructor frees it if nobody retries.
+inline bool hand_off(rte_ring* ring, MbufPtr& m) noexcept
+{
+    if (rte_ring_sp_enqueue(ring, m.get()) != 0)
+        return false;
+    (void)m.release();
+    return true;
+}
+
+// Owns pkts[first, n) of one burst and frees what is left when it goes out of scope: one
+// free_bulk instead of a destructor per packet.
+template <std::size_t N>
+class MbufBurst {
+public:
+    MbufBurst() = default;
+    MbufBurst(const MbufBurst&) = delete;
+    MbufBurst& operator=(const MbufBurst&) = delete;
+    ~MbufBurst() { reset(); }
+
+    rte_mbuf** slots() noexcept { return pkts_.data(); }  // fill with rx_burst or a dequeue
+    void filled(std::uint16_t n) noexcept { first_ = 0; n_ = n; }
+    rte_mbuf** pending() noexcept { return pkts_.data() + first_; }
+    std::uint16_t count() const noexcept { return static_cast<std::uint16_t>(n_ - first_); }
+    // TX or an enqueue accepted k packets from the front: they are no longer ours.
+    void release_prefix(std::uint16_t k) noexcept { first_ = static_cast<std::uint16_t>(first_ + k); }
+    void reset() noexcept
+    {
+        if (n_ > first_)
+            rte_pktmbuf_free_bulk(pkts_.data() + first_, static_cast<unsigned int>(n_ - first_));
+        first_ = n_ = 0;
+    }
+
+private:
+    std::array<rte_mbuf*, N> pkts_{};
+    std::uint16_t first_ = 0;
+    std::uint16_t n_ = 0;
+};
+
+// A partial burst handoff moves only the accepted prefix; the rest stays owned (retry or free it).
+template <std::size_t N>
+std::uint16_t hand_off_burst(rte_ring* ring, MbufBurst<N>& burst) noexcept
+{
+    auto k = static_cast<std::uint16_t>(rte_ring_sp_enqueue_burst(
+        ring, reinterpret_cast<void* const*>(burst.pending()), burst.count(), nullptr));
+    burst.release_prefix(k);
+    return k;
+}
+```
+
+Neither adds memory or an allocation: `MbufPtr` is the size of a raw pointer, `MbufBurst` the size of
+its array plus two indices. A C++ style guide (the host project's, or `cpp-engineering:cpp-style` if
+installed) governs the rest of the code; on the packet path this file's rules win.
 
 ## mbuf ownership rules (the #1 source of bugs)
 
@@ -113,17 +213,127 @@ even when the structs are 64-byte aligned.
 - `rte_pktmbuf_prepend()` and `rte_pktmbuf_append()` return NULL when there is not enough head
   or tail room "without modifying the mbuf"; `rte_pktmbuf_adj()` returns NULL when `len`
   exceeds the first segment; `rte_pktmbuf_trim()` returns -1 when `len` exceeds the last
-  segment. Check every one of them.
+  segment. `rte_vlan_insert()` returns -ENOSPC without enough headroom and -EINVAL on a shared or
+  indirect mbuf (or a first segment too short). Check every one of them, and count the failures.
 - `pkt_len` is the whole packet, `data_len` the current segment. They diverge on
   multi-segment mbufs (jumbo frames, LRO, scatter RX). Code that treats `data_len` as the
   packet length is wrong the day jumbo frames arrive. `nb_segs` and the other metadata are
-  valid only in the first segment; iterate `m->next` or reject `nb_segs > 1` explicitly.
-  `rte_pktmbuf_linearize()` exists but copies.
+  valid only in the first segment; iterate `m->next` or reject `nb_segs > 1` explicitly
+  (rejecting chains is a policy the project has to allow; where it requires chains, handle them).
+  `rte_pktmbuf_linearize()` exists but copies, needs tailroom in the first segment, and can fail.
+- **A header can straddle two segments.** Before reading one, check the length:
+  `rte_pktmbuf_read(m, off, len, buf)` returns NULL when the packet is too short, a pointer into the
+  mbuf when the bytes are contiguous, and **a pointer to `buf`, a copy, when they are not**. Writing
+  through the returned pointer then changes nothing in the packet. To modify such a header, make
+  sure every segment you write is writable (direct, refcount 1: a clone or an external buffer is
+  not) and write the bytes back segment by segment; DPDK has no write counterpart of
+  `rte_pktmbuf_read()`:
+
+```c pkt_write
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <rte_byteorder.h>
+#include <rte_common.h>
+#include <rte_ether.h>
+#include <rte_mbuf.h>
+
+/* Write len bytes at offset off of the packet, across segments. Returns 0, or -1 (nothing written)
+ * when the packet is too short or a segment it would touch is shared. */
+static inline int
+pkt_write(struct rte_mbuf *m, uint32_t off, const void *src, uint32_t len)
+{
+	const uint8_t *s = src;
+	struct rte_mbuf *seg;
+	uint32_t o, left;
+
+	if (len == 0)
+		return 0;
+	if ((uint64_t)off + len > rte_pktmbuf_pkt_len(m))
+		return -1;
+	while (off >= m->data_len) {                    /* the segment that holds off */
+		off -= m->data_len;
+		m = m->next;
+	}
+	for (seg = m, o = off, left = len; left > 0; seg = seg->next, o = 0) {
+		if (!RTE_MBUF_DIRECT(seg) || rte_mbuf_refcnt_read(seg) != 1)
+			return -1;                            /* copy the packet first */
+		left -= RTE_MIN(left, (uint32_t)(seg->data_len - o));
+	}
+	for (seg = m, o = off, left = len; left > 0; seg = seg->next, o = 0) {
+		uint32_t chunk = RTE_MIN(left, (uint32_t)(seg->data_len - o));
+
+		memcpy(rte_pktmbuf_mtod_offset(seg, uint8_t *, o), s, chunk);
+		s += chunk;
+		left -= chunk;
+	}
+	return 0;
+}
+
+/* Example: replace the VLAN ID of an 802.1Q-tagged frame, keeping PCP and DEI, wherever the tag sits. */
+static inline int
+set_outer_vid(struct rte_mbuf *m, uint16_t vid)
+{
+	struct rte_ether_hdr eth_copy;
+	struct rte_vlan_hdr vlan_copy;
+	const struct rte_ether_hdr *eth = rte_pktmbuf_read(m, 0, sizeof(eth_copy), &eth_copy);
+	const struct rte_vlan_hdr *vh;
+	rte_be16_t tci;
+
+	if (eth == NULL || eth->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_VLAN))
+		return -1;                                  /* too short, or not tagged */
+	vh = rte_pktmbuf_read(m, sizeof(*eth), sizeof(vlan_copy), &vlan_copy);
+	if (vh == NULL)
+		return -1;
+	/* vh may point at vlan_copy: modify a value, then write it back into the packet */
+	tci = rte_cpu_to_be_16((uint16_t)((rte_be_to_cpu_16(vh->vlan_tci) & 0xf000) | (vid & 0x0fff)));
+	return pkt_write(m, sizeof(*eth) + offsetof(struct rte_vlan_hdr, vlan_tci), &tci, sizeof(tci));
+}
+```
 - `rte_pktmbuf_free(NULL)` is a no-op and `rte_pktmbuf_free_bulk()` tolerates NULL entries;
   `rte_pktmbuf_alloc_bulk()` is all-or-nothing (`-ENOENT`, nothing retrieved).
 - When using checksum or TSO offloads call `rte_eth_tx_prepare()` before `tx_burst` for PMDs
-  that need it; it may modify packet data, so the mbufs "must be safely writable" (direct,
-  refcount 1).
+  that need it (where the PMD has nothing to prepare it returns n untouched); it may modify packet
+  data, so the mbufs "must be safely writable" (direct, refcount 1). It returns k <= n and **stops
+  at the first packet the device cannot send**: `pkts[k]` failed (`rte_errno` EINVAL for bad
+  offload flags, ENOTSUP for an unsupported offload), `pkts[k+1..n-1]` were never checked, and all
+  of `[k, n)` is still yours. Pass only `[0, k)` to `rte_eth_tx_burst()`. If TX then takes s, the
+  driver owns `[0, s)` and you own `[s, k)` and `[k, n)`: give both a policy. Dropping the whole
+  rejected tail with a counter is the simple one (below); dropping `pkts[k]` alone and preparing
+  the rest again is the alternative, bounded at n rounds.
+
+```c tx_prepare
+#include <stdint.h>
+
+#include <rte_branch_prediction.h>
+#include <rte_ethdev.h>
+#include <rte_mbuf.h>
+
+struct tx_counters {           /* one writer; read live by another thread? RTE_ATOMIC + stat_add() */
+	uint64_t sent, prep_drop, tx_drop;
+};
+
+/* Prepare and send pkts[0, n). On return every mbuf is the driver's, or freed and counted. */
+static inline void
+prepare_and_send(uint16_t port, uint16_t queue, struct rte_mbuf **pkts, uint16_t n,
+		 struct tx_counters *c)
+{
+	uint16_t k = rte_eth_tx_prepare(port, queue, pkts, n);
+	uint16_t s;
+
+	if (unlikely(k < n)) {                          /* [k, n): rejected or unchecked, ours */
+		c->prep_drop += n - k;
+		rte_pktmbuf_free_bulk(&pkts[k], n - k);
+	}
+	s = rte_eth_tx_burst(port, queue, pkts, k);     /* only the prepared prefix */
+	c->sent += s;                                   /* [0, s): the driver's now */
+	if (unlikely(s < k)) {                          /* [s, k): prepared, not taken, ours */
+		c->tx_drop += k - s;
+		rte_pktmbuf_free_bulk(&pkts[s], k - s);
+	}
+}
+```
 - `RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE` is a contract, not a free speedup: per queue, all mbufs
   must come from one mempool, have refcount 1 and be direct. Enable it only when that is true
   (mlx5 additionally refuses it together with MPRQ).
@@ -141,7 +351,7 @@ computed is often the bigger win. Beyond ~8 packets ahead you evict your own dat
 
 The EAL guide lists three ways to keep per-lcore state:
 
-- **Lcore variables** (24.11, experimental; names as of 26.x): `RTE_LCORE_VAR_HANDLE(struct
+- **Lcore variables** (24.11; experimental in 25.11 and 26.11): `RTE_LCORE_VAR_HANDLE(struct
   worker_stats, stats);` then `RTE_LCORE_VAR_ALLOC(stats)` at init, `RTE_LCORE_VAR(stats)` for
   this thread's instance, `RTE_LCORE_VAR_LCORE(id, stats)` for another lcore's,
   `RTE_LCORE_VAR_FOREACH(id, value, stats)` to aggregate. Allocation is init-only and never
@@ -160,10 +370,19 @@ Rules that go with them:
   bypass the per-lcore cache, `rte_timer_manage()` is not allowed. Register control threads
   with `rte_thread_register()` or give them a user-owned cache
   (`rte_mempool_cache_create()`).
-- Counters: single writer per lcore, plain `uint64_t` increments, as the sample apps do. The
-  C11-clean form costs nothing on x86 and arm64: declare `RTE_ATOMIC(uint64_t)` and use
-  relaxed load/store (a relaxed store compiles to a plain store). What must never be in the
-  loop is a `fetch_add` on a counter other lcores write too.
+- Counters: one writer per counter, the owning lcore. **One writer does not make a live reader
+  safe.** If anything reads them while the workers run (a stats thread, telemetry), a plain
+  `uint64_t` is a data race: undefined behaviour in C11 and C++, and torn reads on 32-bit targets.
+  Alignment does not change that. Declare `RTE_ATOMIC(uint64_t)`; the owner does a relaxed load
+  plus a relaxed store (`stat_add()` in the canonical loop), the reader a relaxed load. On x86 and
+  arm64 that is the same instructions as a plain increment. Plain fields are right for private
+  accumulation that nobody reads until the workers have joined (the sample apps' plain counters
+  rely on the platform, not on the language). What must never be in the loop is a `fetch_add` on a
+  counter other lcores write too.
+- A reader that needs several counters to agree (rx = tx + drops) cannot get that from
+  independent relaxed loads. Give it a snapshot: a sequence lock per lcore (`rte_seqlock_t`), or a
+  copy the owner publishes every N iterations; otherwise state that the fields are read at
+  slightly different moments.
 - Object creation (`rte_mempool_create`, `rte_ring_create`, hash and LPM tables, memzones) is
   not thread-safe: create everything on the main lcore at init, then use from workers.
 - Two cores writing the same 64-byte line, even different fields, serialise on it. A
@@ -177,15 +396,20 @@ Rules that go with them:
   serialised head+tail, enables the peek API). Pick the narrowest mode that is true; SP/SC is
   several times cheaper than MP/MC. Use RTS or HTS when lcores can be preempted (VMs,
   containers without dedicated cores, overcommitted hosts).
-- Size is a power of two (`RTE_RING_F_EXACT_SZ` when an exact usable count matters).
+- `count` is a power of two and the usable capacity is `count - 1` (one slot tells full from
+  empty): `rte_ring_create("r", 1024, ...)` holds 1023 objects. With the `RING_F_EXACT_SZ` flag
+  (spelled without `RTE_`) the capacity is exactly `count`, any value; the ring rounds its memory
+  up. Check with `rte_ring_get_capacity()`, not by assumption.
 - `bulk` is all-or-nothing; `burst` transfers what fits and returns the count. A datapath
   usually wants burst, and the un-enqueued remainder is still the producer's to free or retry.
 - Count ring-full events on enqueue: a full ring means the consumer is the bottleneck, and a
   silent drop makes that invisible.
 - A successful enqueue is a handoff, not a completion: the producer must not touch the mbuf
-  afterwards.
-- Rings move pointers. For ordered multi-stage pipelines look at `rte_soring` (staged ring,
-  peek API in 26.07) or eventdev; both are heavier, so measure.
+  afterwards, and the consumer stage now owns it and has to bring it to TX or a counted free,
+  including at shutdown ("Stopping a pipeline" below). A failed enqueue leaves it with the
+  producer: free it or retry it, never both and never neither.
+- Rings move pointers. For ordered multi-stage pipelines look at `rte_soring` (staged ring; its
+  peek API arrived in 26.07) or eventdev; both are heavier, so measure.
 
 ## Read-mostly tables: RCU
 
@@ -197,9 +421,47 @@ Rules that go with them:
   that batches this; `rte_hash`, `rte_lpm` and (since 25.11) FIB6 integrate it directly.
 - Call `rte_rcu_qsbr_thread_offline()` before any blocking call on a reader lcore, or the
   grace period never ends.
-- The cheaper special case: a double-buffered table behind an atomically swapped pointer,
-  with the writer waiting out a grace period measured in loop iterations. Only when the writer
-  can wait.
+- **A swapped pointer publishes; it does not reclaim.** A double-buffered table behind an
+  atomically swapped pointer tells readers where the new table is and says nothing about when the
+  old one is free. A reader preempted right after loading A holds it as long as the scheduler keeps
+  it off the CPU, while the writer runs any number of its own iterations: neither the writer's
+  loop count nor a fixed delay proves anything. The old table is neither freed nor rewritten (not
+  even to become the next B) until a grace period that started after the swap has ended:
+
+```c rcu_table
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <rte_rcu_qsbr.h>
+#include <rte_stdatomic.h>
+
+struct table;                                    /* the application's read-mostly table */
+static RTE_ATOMIC(struct table *) live_table;
+
+/* Writer (control thread): publish next, then wait until no reader can still hold the old one. */
+static struct table *
+publish_table(struct rte_rcu_qsbr *qsv, struct table *next)
+{
+	struct table *old = rte_atomic_exchange_explicit(&live_table, next, rte_memory_order_acq_rel);
+	uint64_t token = rte_rcu_qsbr_start(qsv);
+
+	rte_rcu_qsbr_check(qsv, token, true);    /* every registered reader passed a quiescent point */
+	return old;                              /* only now may it be freed or rewritten */
+}
+
+/* Reader (worker lcore): load once per iteration, report quiescent at the iteration boundary. */
+static inline const struct table *
+reader_table(void)
+{
+	return rte_atomic_load_explicit(&live_table, rte_memory_order_acquire);
+}
+
+static inline void
+reader_iteration_end(struct rte_rcu_qsbr *qsv, unsigned int thread_id)
+{
+	rte_rcu_qsbr_quiescent(qsv, thread_id);  /* no table pointer may be held past this point */
+}
+```
 
 ## Atomics and the memory model
 
@@ -212,7 +474,8 @@ DPDK moved to the C11 memory model. The programmer's guide's rules:
 - Use `<stdatomic.h>` in application code, or DPDK's `rte_stdatomic.h` wrappers
   (`RTE_ATOMIC(type)`, `rte_atomic_load_explicit`, `rte_atomic_store_explicit`,
   `rte_atomic_fetch_add_explicit`, `rte_memory_order_relaxed` ...). The legacy `rte_atomicNN_*`
-  API is deprecated.
+  API and the `rte_smp_mb/rmb/wmb` barriers are deprecated in 25.11 and removed in 26.11: use
+  `rte_atomic_thread_fence()` or, better, the release store / acquire load the barrier stood for.
 - `volatile` is not synchronisation. The l2fwd sample's `static volatile bool force_quit`
   works on the platforms it is tested on; the correct form is an atomic flag.
 - On x86 the cost of a locked instruction is the whole story; on Arm a missing acquire or
@@ -225,15 +488,18 @@ DPDK moved to the C11 memory model. The programmer's guide's rules:
   functions so it does not pollute the instruction cache.
 - Per-packet helpers are `static inline` in headers; `__rte_always_inline` only with evidence
   that the compiler got it wrong.
-- Integer division or modulo by a non-constant costs 20-90 cycles: power-of-two sizes and
-  `& (n - 1)` everywhere (rings already enforce it).
+- Integer division or modulo by a non-constant costs 20-90 cycles. Power-of-two sizes let
+  `& (n - 1)` replace `% n`, **but only when n is a power of two**: with three workers,
+  `i & 2` never selects worker 1 and sends half the traffic to worker 2. For an arbitrary n
+  (round-robin over the workers a configuration gives you) keep a wrapping index,
+  `if (++next == n) next = 0;`. Rings already enforce power-of-two sizes.
 - No floating point on the datapath.
 - Build DPDK with `-Dplatform=native` (or the deployment target's `-Dcpu_instruction_set`) and
   the app with `-O3 -march=<deployment target>`. Vector PMD paths (AVX2, AVX-512, NEON, SVE)
   are selected at runtime; `--force-max-simd-bitwidth=512` is required for AVX-512 on Intel
   ice, and any offload the PMD marks as unsupported by its vector path silently selects the
-  scalar path (check the driver's feature table). 26.03 removed the SSE paths from i40e, iavf
-  and ice; AVX2, AVX-512 and scalar remain.
+  scalar path (check the driver's feature table). On 26.11 the i40e, iavf and ice drivers have no
+  SSE path any more (removed in 26.03): a CPU without AVX2 runs them scalar.
 - Verify, do not assume: `objdump -d` the loop. A `call` to memcpy, malloc, printf or a lock
   inside it is a finding.
 
@@ -251,7 +517,15 @@ DPDK moved to the C11 memory model. The programmer's guide's rules:
   checksum field and set `RTE_MBUF_F_TX_UDP_CKSUM` or `RTE_MBUF_F_TX_TCP_CKSUM`. Each flag needs
   the matching `RTE_ETH_TX_OFFLOAD_*` capability.
 - RSS: `rte_eth_conf.rx_adv_conf.rss_conf.rss_hf` within `flow_type_rss_offloads`; the hash is
-  in `m->hash.rss` when `RTE_MBUF_F_RX_RSS_HASH` is set. Reuse it as your flow-table key.
+  in `m->hash.rss` when `RTE_MBUF_F_RX_RSS_HASH` is set. **The hash spreads load; it does not
+  identify a flow.** Different keys collide on 32 bits, and `rss_hf` decides what goes into the
+  hash: without the L4 types every connection between two hosts gets the same one, and tunnel
+  inner headers are often left out. A flow table keys on the full tuple the application's
+  semantics define and compares it on every lookup. The RSS hash may still save the hash
+  computation, as the bucket selector or the precomputed signature
+  (`rte_hash_lookup_with_hash()`, `rte_hash_add_key_with_hash()`), but only when the flag is set
+  and every insert computes the same value (`rte_softrss()` with the NIC's RSS key over the same
+  tuple); otherwise hash in software.
 - `RTE_ETH_TX_OFFLOAD_MULTI_SEGS` if you ever transmit chains; `RTE_ETH_RX_OFFLOAD_SCATTER` for
   frames larger than the mbuf data room.
 
@@ -290,11 +564,21 @@ DPDK moved to the C11 memory model. The programmer's guide's rules:
 
 ## Shutdown, errors and device events
 
-- The signal handler only stores the atomic flag (async-signal-safe). The main lcore then
+- **Signals.** A handler may only store to a lock-free atomic (or a `volatile sig_atomic_t`):
+  check it, `_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, ...)` in C,
+  `static_assert(std::atomic<bool>::is_always_lock_free)` in C++. The alternative that needs no
+  such check: block the signals with `pthread_sigmask()` before `rte_eal_init()` (the EAL threads
+  inherit the mask) and take them with `sigwait()` in a dedicated control thread, which sets the
+  flag.
+- **Run to completion** (every lcore does RX, work and TX): the flag ends the loop, each worker
+  finishes the burst in hand (TX it, free and count the rest) and returns. The main lcore then
   `rte_eal_mp_wait_lcore()`, and per port `rte_eth_dev_stop()` (returns `-EBUSY` when the port
   cannot be stopped in its current state), `rte_eth_dev_close()` ("the device cannot be
   restarted"), then `rte_eal_cleanup()`. Missing stop/close leaves hardware and driver state
   that breaks the next run, bifurcated drivers especially.
+- **A pipeline** (RX on one lcore, work on others, rings between) needs more than a shared flag:
+  a consumer that sees the flag can exit before the producer's last enqueue, and those packets,
+  already handed off, belong to nobody. See the next section.
 - Register `rte_eth_dev_callback_register(port, RTE_ETH_EVENT_INTR_RMV, ...)` wherever a VF can
   be revoked (Azure host servicing, SR-IOV); `RTE_ETH_EVENT_INTR_RESET` is sent to a VF on PF
   reset (passive mode: stop queues and RX/TX, then `rte_eth_dev_reset()` from the same thread);
@@ -304,6 +588,98 @@ DPDK moved to the C11 memory model. The programmer's guide's rules:
 - Control threads (`rte_thread_create_control()`) run on CPUs outside the dataplane set; if
   none is free they fall back to the main lcore and compete with its polling (delayed alarms,
   missed hot-plug events, telemetry timeouts). Leave part of one core free.
+
+### Stopping a pipeline
+
+Stop the stages in data order, each one only after the one before it is finished:
+
+1. The RX stage sees the flag and stops calling `rte_eth_rx_burst()`. It finishes the burst in
+   hand (enqueue it, free and count what the ring did not take), and only then publishes "done"
+   with a **release** store. With several producers on one ring, each one increments a count of
+   finished producers instead.
+2. A consumer exits only when it has seen "done" with an **acquire** load *and, after that*, got
+   an empty dequeue. The order matters: an empty ring checked before reading "done" can be
+   followed by the producer's last enqueue, and those packets are lost. A consumer that feeds
+   another ring publishes its own "done" the same way, so a chain of stages drains front to back.
+3. The main lcore joins every lcore (`rte_eal_mp_wait_lcore()`), checks that every ring is
+   empty (`rte_ring_count() == 0`; drain and count anything left, it is a bug), then stops and
+   closes the ports, frees the rings, then the pools, then calls `rte_eal_cleanup()`.
+4. Account for every packet: received = transmitted + every counted drop, per stage, and the
+   pool's `rte_mempool_in_use_count()` back to its idle value. Count segments separately from
+   packets when chains are possible.
+
+```c pipeline_stop
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <rte_branch_prediction.h>
+#include <rte_ethdev.h>
+#include <rte_mbuf.h>
+#include <rte_ring.h>
+
+#define STAGE_BURST 32
+
+static atomic_bool stop_requested;               /* set by the signal path */
+static atomic_bool rx_done;                      /* set by the RX stage after its last enqueue */
+
+struct rx_stage {
+	uint16_t port, queue;
+	struct rte_ring *out;
+	uint64_t rx, ring_full;
+};
+
+struct work_stage {
+	struct rte_ring *in;
+	uint64_t handled;
+};
+
+static int
+rx_stage_main(void *arg)
+{
+	struct rx_stage *s = arg;
+	struct rte_mbuf *pkts[STAGE_BURST];
+
+	while (!atomic_load_explicit(&stop_requested, memory_order_relaxed)) {
+		uint16_t n = rte_eth_rx_burst(s->port, s->queue, pkts, STAGE_BURST);
+		unsigned int k;
+
+		if (n == 0)
+			continue;
+		s->rx += n;
+		k = rte_ring_sp_enqueue_burst(s->out, (void **)pkts, n, NULL);
+		if (unlikely(k < n)) {                /* not handed off: still ours */
+			s->ring_full += n - k;
+			rte_pktmbuf_free_bulk(&pkts[k], n - k);
+		}
+	}
+	/* the burst in hand is finished; nothing is enqueued after this store */
+	atomic_store_explicit(&rx_done, true, memory_order_release);
+	return 0;
+}
+
+static int
+work_stage_main(void *arg)
+{
+	struct work_stage *s = arg;
+	struct rte_mbuf *pkts[STAGE_BURST];
+
+	for (;;) {
+		/* read "done" first: an empty dequeue after seeing it means empty for good */
+		bool done = atomic_load_explicit(&rx_done, memory_order_acquire);
+		unsigned int n = rte_ring_mc_dequeue_burst(s->in, (void **)pkts, STAGE_BURST, NULL);
+
+		if (n == 0) {
+			if (done)
+				break;
+			continue;
+		}
+		s->handled += n;                      /* work, then TX or a counted free */
+		rte_pktmbuf_free_bulk(pkts, n);
+	}
+	return 0;
+}
+```
 
 ## Idle cores and power
 
@@ -319,16 +695,37 @@ ad-hoc `usleep()` on your own initiative.
 the l3fwd-power sample pauses after empty polls too. Implement the record's numbers, and keep the
 pause bounded:
 
-```c
-if (nb_rx == 0) {
-	if (ctx->adaptive_idle && ++empty_polls >= IDLE_POLLS) {
-		rte_delay_us_sleep(pause_us);
-		pause_us = RTE_MIN(pause_us * 2, IDLE_MAX_US);
+```c idle_pause
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <rte_common.h>
+#include <rte_cycles.h>
+
+#define IDLE_POLLS  64       /* the record's numbers */
+#define IDLE_MIN_US 1
+#define IDLE_MAX_US 64
+
+struct idle_state {
+	bool     enabled;        /* off unless the record says otherwise */
+	uint32_t empty_polls;
+	uint32_t pause_us;
+};
+
+/* Call after every poll with the burst size it returned. */
+static inline void
+idle_after_poll(struct idle_state *s, uint16_t nb_rx)
+{
+	if (nb_rx != 0) {
+		s->empty_polls = 0;              /* traffic resets both, not only the counter */
+		s->pause_us = IDLE_MIN_US;
+		return;
 	}
-	continue;
+	if (s->enabled && ++s->empty_polls >= IDLE_POLLS) {
+		rte_delay_us_sleep(s->pause_us);
+		s->pause_us = RTE_MIN(s->pause_us * 2, (uint32_t)IDLE_MAX_US);
+	}
 }
-empty_polls = 0;                          /* traffic resets both, not only the counter */
-pause_us = IDLE_MIN_US;
 ```
 
 - It is a setting, off unless the record says otherwise; benchmarks run in busy polling.
@@ -340,6 +737,27 @@ pause_us = IDLE_MIN_US;
   times the arrival rate has to fit into the RX descriptors. 430 us at 2 Mpps is 860 packets,
   too many for 512 descriptors. Confirm with `imissed` staying at zero when traffic returns.
 
-Sources: DPDK Programmer's Guide (Writing Efficient Code, Mbuf, Ring, RCU, EAL, Ethernet Device
-and Power Management chapters), `rte_ethdev.h` / `rte_mbuf.h` / `rte_mempool.h` doc comments,
-the l3fwd, l3fwd-power, l2fwd and skeleton sample applications, `prctl(2)` on timer slack.
+## Functional checks without a NIC
+
+Ownership, shutdown and header handling can be tested on any Linux machine, in CI too, with
+virtual devices instead of a NIC: `net_ring` (rings as ports), `net_null` (an endless RX source and
+a sink), `net_pcap` (`rx_pcap=` / `tx_pcap=` files), and EAL options
+`--no-huge --no-pci --vdev=<dev>` (no hugepages, no device binding, no root for most cases).
+
+- Check the bytes that leave, not only the counters: capture TX into a pcap file (or a ring the
+  test reads), and decode it with something independent of the code under test (a second parser,
+  a pcap library, fixed expected bytes). For an application with no TX, check each packet in a
+  test hook before it is freed.
+- Cover the edges the hot path skips in the lab: an untagged frame where a tag is expected, a
+  header split across two segments (build the chain with `rte_pktmbuf_chain()`), too little
+  headroom for an insertion, a shared mbuf (a clone) where a write is planned, a full ring, a stop
+  between the last RX and the last enqueue.
+- Assert the accounting at the end: rings empty, every received packet with exactly one outcome,
+  `rte_mempool_in_use_count()` back at its idle value.
+- Performance is not measured here: vdevs say nothing about a NIC's rates.
+
+Sources: DPDK Programmer's Guide (Writing Efficient Code, Mbuf, Ring, RCU, Hash, EAL, Ethernet
+Device and Power Management chapters), the `rte_ethdev.h` / `rte_mbuf.h` / `rte_mempool.h` /
+`rte_ring.h` / `rte_ether.h` doc comments of 25.11 and 26.11, the l3fwd, l3fwd-power, l2fwd and
+skeleton sample applications, `prctl(2)` on timer slack, the C11 and C++ memory models (data races,
+signal handlers).

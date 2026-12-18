@@ -4,12 +4,24 @@
 # nothing: no writes, no module loads, no binding. Every section degrades to "n/a" when a tool
 # or a sysfs path is missing. POSIX sh; run as any user (some lspci details need root).
 #
-#   sh dpdk_env_probe.sh [--brief]
+#   sh dpdk_env_probe.sh [--brief] [--full-cmdline]
+#
+# The kernel command line is printed as the parameters that matter for DPDK only: the whole line
+# can carry root-device ids, network-boot parameters or tokens. --full-cmdline prints all of it.
 
 set -u
+LC_ALL=C   # lscpu and the other tools are parsed by their English labels
+export LC_ALL
 
 brief=0
-[ "${1:-}" = "--brief" ] && brief=1
+full_cmdline=0
+for arg in "$@"; do
+	case "$arg" in
+		--brief) brief=1 ;;
+		--full-cmdline) full_cmdline=1 ;;
+		*) echo "usage: sh dpdk_env_probe.sh [--brief] [--full-cmdline]" >&2; exit 2 ;;
+	esac
+done
 
 have() { command -v "$1" >/dev/null 2>&1; }
 hdr() { printf '\n== %s ==\n' "$1"; }
@@ -24,7 +36,11 @@ fi
 hdr "Kernel"
 kv "kernel" "$(uname -r)"
 cmdline=$(cat /proc/cmdline)
-kv "cmdline" "$cmdline"
+if [ "$full_cmdline" = 1 ]; then
+	kv "cmdline" "$cmdline"
+else
+	kv "cmdline" "(selected parameters below; --full-cmdline prints the whole line)"
+fi
 for key in isolcpus nohz_full rcu_nocbs irqaffinity default_hugepagesz hugepagesz hugepages intel_iommu amd_iommu iommu iommu.passthrough intel_pstate amd_pstate processor.max_cstate intel_idle.max_cstate idle pcie_aspm; do
 	val=$(printf '%s\n' "$cmdline" | tr ' ' '\n' | grep "^$key=" | head -1 | cut -d= -f2-)
 	[ -n "$val" ] && kv "  $key" "$val"
@@ -127,6 +143,7 @@ if have pkg-config && pkg-config --exists libdpdk 2>/dev/null; then
 else
 	kv "libdpdk (pkg-config)" "not found (DPDK not installed system-wide, or PKG_CONFIG_PATH unset)"
 fi
+kv "supported by the skill" "25.11.x (baseline) and 26.11.x; dpdk_versions.py detect resolves the target"
 for tool in dpdk-testpmd dpdk-devbind.py dpdk-hugepages.py dpdk-telemetry.py dpdk-pdump perf lstopo lstopo-no-graphics numactl numastat ethtool mlxconfig mst setpci cpupower tuned-adm; do
 	if have "$tool"; then kv "$tool" "$(command -v "$tool")"; else kv "$tool" "missing"; fi
 done

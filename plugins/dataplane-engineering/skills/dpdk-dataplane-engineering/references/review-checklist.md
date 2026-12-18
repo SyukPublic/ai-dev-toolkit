@@ -1,36 +1,71 @@
 # DPDK code review checklist
 
 Review in two passes: correctness first (bugs that corrupt, leak or crash), then performance
-(cycles). Start with `python ${CLAUDE_SKILL_DIR}/scripts/dpdk_static_scan.py <path>`: it lists
-candidates with line numbers; every hit still needs the surrounding code read, and the absence
-of hits proves nothing. Report findings with file:line, the consequence, and a concrete fix.
-Cross-check each finding against the semantics in datapath-code.md before asserting it.
+(cycles). Start with `python3 scripts/dpdk_static_scan.py --dpdk <target> <path>` (paths here are
+relative to the skill's directory): it lists candidates with line numbers. Every hit still needs the
+surrounding code read, and **zero hits is not an acceptance criterion**: the scanner matches
+patterns in single files, it does not follow ownership through calls, C++ objects or early
+returns. Report findings with file:line, the consequence, and a concrete fix. Cross-check each
+finding against the semantics in datapath-code.md before asserting it.
 
-Before the passes, list the project decisions that touch this code and their status ("Project
-decisions outrank these defaults" in SKILL.md). Where an accepted one exists, the checklist item
-below becomes "does the code do what the record says?".
+Before the passes:
+
+- Settle the target DPDK version ("Target DPDK version" in SKILL.md; `python3
+  scripts/dpdk_versions.py detect --project <root>`). A conflict between the sources stops the
+  review: report it as the only finding until it is resolved.
+- List the project decisions that touch this code and their status ("Project decisions outrank
+  these defaults" in SKILL.md). Where an accepted one exists, the checklist item below becomes
+  "does the code do what the record says?".
+- Mark an item **N/A** where the code has no such path (an application without TX has no
+  `tx_burst` or `tx_prepare` items) and say so; do not drop it silently.
 
 ## Pass 1: correctness
 
 **mbuf lifecycle (check every path):**
 
 - [ ] Every mbuf from `rx_burst` reaches exactly one of: `tx_burst` (and is reported sent), a
-      successful ring enqueue, or `rte_pktmbuf_free`. Error and early-return paths are where
-      leaks hide.
+      successful ring enqueue whose consumer stage in turn reaches one of these, or
+      `rte_pktmbuf_free` (counted). Error and early-return paths are where leaks hide.
 - [ ] `tx_burst` return value checked; unsent `pkts[sent..n-1]` freed or retried with a bound.
       Ignoring it leaks under backpressure only, so it "works in the lab".
 - [ ] No access to an mbuf after a successful TX or ring enqueue (use-after-free with delayed
       symptoms).
-- [ ] Failed ring enqueue: burst variants return how many were enqueued; the remainder is
-      still the caller's.
+- [ ] Ring enqueue result checked: a single-object enqueue that fails leaves the object with the
+      producer, burst variants return how many were taken and the remainder is still the
+      caller's. An object is freed only when the enqueue did **not** take it; a free right after
+      an enqueue with no branch on its result is a double free waiting to happen.
+- [ ] C++ owners (`unique_ptr` with an mbuf deleter, a burst owner) give up only the packets
+      the driver or ring accepted (`release()` / a released prefix), never touch a packet after
+      releasing it, and free on every early return and exception path.
 - [ ] Clones: no writes into shared data; headers modified only after exclusive ownership is
       established (`rte_pktmbuf_copy`, or refcount 1).
-- [ ] `append` / `prepend` / `adj` / `trim` return values checked.
+- [ ] `append` / `prepend` / `adj` / `trim` / `rte_vlan_insert` return values checked: no room,
+      no headroom, or a shared mbuf are failures to count.
 - [ ] `data_len` vs `pkt_len` used correctly; multi-segment packets handled or explicitly
-      rejected (`nb_segs > 1`).
-- [ ] `rte_eth_tx_prepare()` used where checksum/TSO offloads need it, on writable mbufs.
+      rejected (`nb_segs > 1`), and rejecting them is something the project allows.
+- [ ] Headers that can straddle segments: length checked before the read; a pointer from
+      `rte_pktmbuf_read()` may be a copy, so a write through it changes nothing; a write goes back
+      into the segments, each of which is direct with refcount 1.
+- [ ] `rte_eth_tx_prepare()` used where checksum/TSO offloads need it, on writable mbufs, **and
+      its result k used**: only `[0, k)` goes to `tx_burst`; `pkts[k]` failed and `[k+1, n)` were
+      never checked, and both have a policy (drop and count, or drop `pkts[k]` and prepare the
+      rest again). N/A without TX.
 - [ ] `RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE` requested only where one pool, refcount 1 and direct
       mbufs hold for the whole queue.
+
+**Shared state:**
+
+- [ ] Flow state keyed by the full key the application's semantics define, compared on every
+      lookup. The RSS hash (`m->hash.rss`) is at most a bucket selector or a precomputed hash used
+      the same way on insert and lookup, and only when `RTE_MBUF_F_RX_RSS_HASH` is set. A table
+      indexed or keyed by the hash alone merges colliding flows.
+- [ ] Counters read by another thread while the workers run (stats thread, telemetry) are
+      atomics with relaxed loads and a single-writer relaxed store; plain fields only where
+      nobody reads them before the workers join. A reader that needs several fields to agree gets
+      a snapshot (`rte_seqlock_t`, a published copy).
+- [ ] Read-mostly tables: a swapped pointer publishes the new version, and the old one is
+      neither freed nor rewritten until a grace period started after the swap has ended (QSBR).
+      A wait counted in the writer's own iterations or in time is a finding.
 
 **Initialisation and configuration:**
 
@@ -53,8 +88,15 @@ below becomes "does the code do what the record says?".
 
 **Lifecycle and robustness:**
 
-- [ ] Signal handler -> atomic stop flag -> workers exit -> `rte_eth_dev_stop` / `close` ->
-      `rte_eal_cleanup`.
+- [ ] Run to completion: signal -> atomic stop flag -> workers finish the burst in hand and exit
+      -> `rte_eth_dev_stop` / `close` -> `rte_eal_cleanup`.
+- [ ] Pipeline: RX stops first and publishes "done" (release) after its last enqueue; each
+      consumer exits only after seeing "done" (acquire) *and then* an empty dequeue; the main
+      lcore joins, checks every ring is empty, then stops ports and frees rings before pools.
+      A shared flag that every stage obeys at once is a finding: packets already enqueued are lost.
+- [ ] The signal handler only stores to a lock-free atomic (checked: `ATOMIC_BOOL_LOCK_FREE == 2`,
+      `std::atomic<bool>::is_always_lock_free`), or signals are blocked before `rte_eal_init()`
+      and taken with `sigwait()` in a control thread.
 - [ ] Loop condition reads the stop flag with an atomic load (`volatile` alone is a finding).
 - [ ] Device events registered where a VF can be revoked or reset
       (`RTE_ETH_EVENT_INTR_RMV`, `RTE_ETH_EVENT_INTR_RESET`, recovery events); no device close
@@ -74,13 +116,14 @@ Work through the anti-pattern table in SKILL.md; additionally:
 - [ ] Zero per-packet: syscalls, `malloc` / `rte_malloc`, `pktmbuf_alloc` + copy, printf/log,
       locks or RMW atomics on shared data, floating point.
 - [ ] Stats per-lcore and cache-aligned (`__rte_cache_aligned` + `RTE_CACHE_GUARD`, or lcore
-      variables); no shared counters.
-- [ ] Division or modulo by variables in the loop.
+      variables); no counter written by two lcores (the live-reader rule is in Pass 1).
+- [ ] Division or modulo by variables in the loop; a `& (n - 1)` mask only where n is a power of
+      two (round-robin over a configured worker count needs a wrapping index).
 - [ ] Prefetch present in loops that touch packet data after a lookup gap, and on ring
       consumers.
 - [ ] Cold paths out of line; hot helpers `static inline`.
-- [ ] Shared read-mostly tables: RCU or an atomically swapped pointer, not rwlocks; readers
-      report quiescent state once per iteration.
+- [ ] Shared read-mostly tables: RCU (a swapped pointer plus QSBR), not rwlocks; readers report
+      quiescent state once per iteration.
 - [ ] Busy-poll `continue` on an empty RX is fine; `usleep` / `sched_yield` in the datapath is
       not, unless an accepted project decision asks for an adaptive pause: then check its
       threshold, its cap, and that traffic resets both the counter and the pause. If power
@@ -94,10 +137,14 @@ Work through the anti-pattern table in SKILL.md; additionally:
 - Hardcoded socket 0, queue counts or port ids: breaks on redeploy.
 - Magic numbers for pool, ring or descriptor sizes without the formula.
 - `rte_eth_promiscuous_enable` unconditionally (may be intended; ask).
-- Deprecated or removed APIs: `rte_atomicNN_*`, KNI (gone in 23.11; virtio-user or tap),
-  master/slave lcore names (`rte_get_master_lcore`, `RTE_LCORE_FOREACH_SLAVE`, `SKIP_MASTER`),
-  pre-21.11 macro names (`PKT_RX_*`, `DEV_TX_OFFLOAD_*`, `ETH_RSS_*`), `rte_eth_stats` queue
-  fields (`q_ipackets` and friends, gone in 25.11), `-c` / `-s` coremasks in run scripts
+- Deprecated or removed APIs for the target branch: the scanner's `removed-api`,
+  `deprecated-api` and `api-signature` hits, checked against versions/compatibility-matrix.md.
+  The usual ones: `rte_atomicNN_*` and `rte_smp_*mb` (deprecated in 25.11, removed in 26.11),
+  `__rte_packed` (a syntax error on 25.11, a silent unpacked struct on 26.11), queue stats mapping,
+  the `rte_ipv6_hdr` bitfields (wrong bits on little-endian even on 25.11), KNI (gone in 23.11;
+  virtio-user or tap), master/slave lcore names, pre-21.11 macro names (`PKT_RX_*`,
+  `DEV_TX_OFFLOAD_*`, `ETH_RSS_*`), `rte_eth_stats` queue fields (gone in 25.11), names that never
+  existed (`RTE_RING_F_*`, `RTE_MBUF_INDIRECT`). In run scripts: `-c` / `-s` coremasks
   (deprecated), `-w` and `--master-lcore` (removed: `-a`/`--allow`, `--main-lcore`), Makefile
   builds. Not removed: `--socket-mem` / `--socket-limit` still parse as aliases of
   `--numa-mem` / `--numa-limit`.

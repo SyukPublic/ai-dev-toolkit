@@ -245,7 +245,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [research-tools](../plugins/research-tools/README.md) | `researcher` agent (read-only: code, config, git, web); `brainstormer` agent (pre-decision option exploration, writes one summary on request) | — |
 | [architecture-review](../plugins/architecture-review/README.md) | `architecture-reviewer` agent (read-only layering/boundary audit, honours accepted decision records) | engineering-paved-path `^1.0.0` |
 | [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, agent-work, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
-| [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering, with three read-only helper scripts) | — |
+| [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering for DPDK 25.11 and 26.11, with four read-only helper scripts) | — |
 | [cpp-engineering](../plugins/cpp-engineering/README.md) | 1 skill: cpp-style (general style for modern C++, targeting C++20) | — |
 | [python-engineering](../plugins/python-engineering/README.md) | 1 skill: python-style (general Python style, targeting Python 3.12 and newer) | — |
 
