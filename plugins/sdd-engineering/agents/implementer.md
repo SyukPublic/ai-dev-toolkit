@@ -50,7 +50,7 @@ lean while running in parallel, skills load in two ways:
 | React / Next.js frontend | `engineering-paved-path:react-frontend-architecture`, `engineering-paved-path:react-best-practices`, `engineering-paved-path:next-best-practices` (+ `engineering-paved-path:react-testing-library` for tests) |
 | Fastify / Node backend | `engineering-paved-path:fastify-best-practices` — `engineering-paved-path:onion-architecture` is already preloaded |
 | C/C++ | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both. "Compiled code" below always applies |
-| Python | the project's coding rules |
+| Python | `python-engineering:python-style`, if it is installed. The project's coding rules come before it |
 | Cross-cutting (untrusted input, secrets, authz) | `engineering-paved-path:security` is already preloaded |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
 

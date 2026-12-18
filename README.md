@@ -30,8 +30,9 @@ Then install a plugin:
 | [sdd-engineering](plugins/sdd-engineering/README.md) | Spec-driven development workflow: spec → plan → implement → verify → retro; starts from a request or from an imported external specification | all three above |
 | [dataplane-engineering](plugins/dataplane-engineering/README.md) | `dpdk-dataplane-engineering` — DPDK dataplane C/C++ engineering: hot-path code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning; three read-only helper scripts | — |
 | [cpp-engineering](plugins/cpp-engineering/README.md) | `cpp-style` — general style for modern C++ (C++20): naming, interfaces, ownership and lifetime, errors, C++20 features and their border to C++23, style review; the project's own rules come first | — |
+| [python-engineering](plugins/python-engineering/README.md) | `python-style` — general Python style (3.12+): naming, annotations, interfaces, exceptions, resources and outside input, asyncio and threads, what is newer than 3.12, style review; the project's own rules come first | — |
 
-Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `cpp-engineering` and `dataplane-engineering` stand alone: they target a different stack (C++, and C/C++ packet processing) and are installed by name. If they are there, the `sdd-engineering` agents load their skills for C++ and DPDK code. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+Plugins declare their dependencies in their manifests, and Claude Code resolves and installs them for you — installing `sdd-engineering` pulls in the three plugins it composes. `python-engineering`, `cpp-engineering` and `dataplane-engineering` stand alone: they target other stacks (Python, C++, and C/C++ packet processing) and are installed by name. If they are there, the `sdd-engineering` agents load their skills for Python, C++ and DPDK code. The full picture, including the runtime composition graph, is in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 
 ## Permission prompts
 

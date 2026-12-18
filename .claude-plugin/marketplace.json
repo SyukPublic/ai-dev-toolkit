@@ -51,6 +51,13 @@
       "description": "General C++ style skill for modern C++ (C++20): naming, headers, interfaces, ownership and lifetime, error handling, concepts, ranges and formatting, basic concurrency, and style review that puts the project's own rules first",
       "category": "development",
       "author": { "name": "Roman Halas" }
+    },
+    {
+      "name": "python-engineering",
+      "source": "./plugins/python-engineering",
+      "description": "General Python style skill for Python 3.12 and newer: naming, imports, type annotations, interfaces, dataclasses, exceptions, resources and outside input, asyncio and threads, docstrings, ruff and mypy, and style review that puts the project's own rules first",
+      "category": "development",
+      "author": { "name": "Roman Halas" }
     }
   ]
 }

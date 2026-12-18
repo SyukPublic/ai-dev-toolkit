@@ -17,6 +17,7 @@ flowchart TD
   AR["architecture-review<br/>agent: architecture-reviewer"]
   DPE["dataplane-engineering<br/>skill: dpdk-dataplane-engineering<br/><i>standalone - no declared edges</i>"]
   CPP["cpp-engineering<br/>skill: cpp-style<br/><i>standalone - no declared edges</i>"]
+  PY["python-engineering<br/>skill: python-style<br/><i>standalone - no declared edges</i>"]
 
   SDD -->|"^1.0.0"| EPP
   SDD -->|"^1.0.0"| RT
@@ -29,18 +30,21 @@ flowchart TD
   classDef ar  fill:#e6dff5,stroke:#7a5fc0,color:#241a44,stroke-width:1.5px;
   classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
+  classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
   class SDD sdd
   class EPP epp
   class RT rt
   class AR ar
   class DPE dpe
   class CPP cpp
+  class PY py
 ```
 
-`cpp-engineering` (general C++ style) and `dataplane-engineering` (C/C++ packet processing with DPDK)
-are deliberately disconnected: they serve a different stack, preload nothing from
-`engineering-paved-path`, and no plugin declares them. Install them by name. Once they are there, three
-`sdd-engineering` agents use their skills for C++ and DPDK code; see the runtime graph.
+`python-engineering` (general Python style), `cpp-engineering` (general C++ style) and
+`dataplane-engineering` (C/C++ packet processing with DPDK) are deliberately disconnected: they serve
+other stacks, preload nothing from `engineering-paved-path`, and no plugin declares them. Install them
+by name. Once they are there, three `sdd-engineering` agents use their skills for Python, C++ and DPDK
+code; see the runtime graph.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -109,6 +113,10 @@ flowchart LR
     CSTYLE["cpp-style<br/><i>skill - optional, installed separately</i>"]
   end
 
+  subgraph PYP["python-engineering"]
+    PSTYLE["python-style<br/><i>skill - optional, installed separately</i>"]
+  end
+
   SI -->|"reference spec"| IP
   SI -.->|"source without criteria"| SC
   SI -->|"Skill tool"| IMS
@@ -156,6 +164,10 @@ flowchart LR
   IMPL -.->|"C++ code, if installed"| CSTYLE
   TW -.->|"C++ code, if installed"| CSTYLE
 
+  IP -.->|"Python code, if installed"| PSTYLE
+  IMPL -.->|"Python code, if installed"| PSTYLE
+  TW -.->|"Python code, if installed"| PSTYLE
+
   BRS -.->|"Skill tool, nothing preloaded"| CORE
   BRS -.->|"Skill tool, nothing preloaded"| SURF
 
@@ -167,8 +179,10 @@ flowchart LR
   classDef ar  fill:#e6dff5,stroke:#7a5fc0,color:#241a44,stroke-width:1.5px;
   classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
+  classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
   class DPDK dpe
   class CSTYLE cpp
+  class PSTYLE py
   class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,AW,INS,MMD sdd
   class RES,BRS rt
   class ARV ar
@@ -208,12 +222,12 @@ Reading the graph:
   only when an agent touches that surface. This keeps agent contexts lean.
   The core tier is written for TypeScript services: on C/C++ and Python code the
   agents keep `security` and follow the project's own architecture and coding rules.
-- **The edges to `cpp-style` and `dpdk-dataplane-engineering` are best-effort.**
-  `sdd-engineering` does not declare their plugins, so most users never download
-  them. The planner, the implementer and the test-writer name the first for C++ code
-  and the second for DPDK code, and go on without them when they are missing. Where
-  both apply, the DPDK skill governs the packet path. The project's own coding rules
-  come before both.
+- **The edges to `python-style`, `cpp-style` and `dpdk-dataplane-engineering` are
+  best-effort.** `sdd-engineering` does not declare their plugins, so most users never
+  download them. The planner, the implementer and the test-writer name them for Python,
+  C++ and DPDK code, and go on without them when they are missing. Where the C++ and the
+  DPDK skill both apply, the DPDK skill governs the packet path. The project's own coding
+  rules come before all of them.
 - **`workflow-retro` sits outside the pipeline** — the user invokes it manually
   after a run; confirmed non-obvious findings flow into the host project's
   insights file via `engineering-insights`.
@@ -233,6 +247,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, agent-work, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
 | [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering, with three read-only helper scripts) | — |
 | [cpp-engineering](../plugins/cpp-engineering/README.md) | 1 skill: cpp-style (general style for modern C++, targeting C++20) | — |
+| [python-engineering](../plugins/python-engineering/README.md) | 1 skill: python-style (general Python style, targeting Python 3.12 and newer) | — |
 
 Related conventions:
 

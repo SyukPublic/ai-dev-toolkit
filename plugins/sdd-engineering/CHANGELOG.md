@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0 - 2026-12-18
+
+- **The planner, the implementer and the test-writer use a general Python style skill if it is
+  installed:** `python-engineering:python-style` from the new `python-engineering` plugin. It is not a
+  declared dependency, and the agents go on without it. Your project's coding rules come before it.
+- `test-writer` names the skill in its working loop next to the C++ one, so it is loaded for a Python
+  test too, however small.
+- Checked in real sessions on a small Python 3.12 project, one session per agent. With the plugin the
+  planner, the implementer and the test-writer each loaded the skill; the implementer's code met its
+  acceptance criteria and passed `mypy --strict` and `ruff check`. Without the plugin the implementer and
+  the test-writer said the skill was missing and worked as before.
+- The Python eval cases stay green: test-writer 3/3 (`claude-sonnet-5`), implementation-planner 1/1
+  (`claude-opus-5`, xhigh).
+
 ## 1.7.0 - 2026-12-17
 
 - **The planner, the implementer and the test-writer use a general C++ style skill if it is installed:**
