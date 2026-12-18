@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.0.1 - 2026-12-18
+
+Fixes from an external audit of 1.0.0. The defects in the examples were reproduced with GCC 14, under
+AddressSanitizer or by a run that ended in `std::terminate`, before they were fixed, and the fixed
+examples ran under AddressSanitizer and ThreadSanitizer.
+
+- Two examples were wrong. `Join` in `cpp20-features.md` read a destroyed string when its range makes
+  the strings (a `transform` view): the loop element is now `auto&&`. `Heartbeat` let an exception of
+  `send` leave the thread function, which ends the program: it now catches at the thread boundary and
+  hands the exception to its owner through `failure()`, and the text says what a blocking `send` does
+  to the destructor.
+- Borrows (`SKILL.md`, `ownership-and-errors.md`): a `span` or `string_view` returned by value does not
+  keep its owner alive, so `for (auto& x : Load().items())` dangles unless `items()` returns a
+  container; a borrow is never returned from a by-value parameter that owns; a parameter used during
+  the call is safe only while the call does not invalidate it; naming `this` in a capture does not keep
+  the object alive, and unregistering a callback must wait for a call in progress.
+- `noexcept`: no longer "always" on moves and `swap`. Let the compiler infer it, check a hand-written
+  one, make it conditional in a template; a forced `noexcept` over a member whose move can throw ends
+  the program. The reason given for `std::vector` is corrected.
+- Errors: one failure is reported one way, but another kind of failure (`std::bad_alloc`) may take the
+  other. A thread function lets no exception out. Without exceptions, allocation failure needs a policy.
+- Ranges: a stored `filter` pipeline does not promise to see later changes, `transform` runs on every
+  read, `owning_view` needs a library with P2415R2, `ranges::dangling` explained. Coroutines: C++20 has
+  `<coroutine>`, and a view passed by value is still a borrow.
+- `CountNegative` counted in an `int`, which can overflow, and used an index it did not need: it now
+  returns `std::ptrdiff_t` from `ranges::count_if`. Further corrections: `const shared_ptr<T>&` has a
+  use (R.36), `double` can be sorted when no NaN occurs, the empty deleter of `unique_ptr` is usually
+  free but not promised, the header example includes `<cstddef>`.
+- Library table: `std::chrono` time zones and `utc_clock` from libstdc++ 13, `chrono::parse` from 14
+  (was 14 for all), with links to the status pages. `std::format` in `SKILL.md` names the library
+  versions.
+- The references mark what needs C++20, and `SKILL.md` tells a C++17 project to skip it there too.
+- Review checklist: project rules excuse style, never a defect; new rows for a range-`for` over a
+  `transform` view, an exception leaving a thread and a hand-written `noexcept` move; shared data
+  read only after `join()` needs no lock; a moved-from object may be assigned.
+- Tooling: the naming configuration covers only part of the naming table (method names, the macro
+  prefix), clang-tidy takes flags after `--` without a compile database, and which warnings find
+  which dangling borrows.
+- Scope: only the hot path of DPDK and similar code is left to its own rules; the configuration, tests
+  and tools of such a project follow this skill. The description says so.
+- A link between two reference files used `${CLAUDE_SKILL_DIR}`, which is replaced only in `SKILL.md`;
+  it is relative now.
+- A new eval case reviews a file with these traps: a `string_view` loop element over a `transform`
+  view, a loop over the `span` of a temporary owner, an exception that escapes a thread and a
+  `noexcept` move over a member that can throw. With → without the skill: `claude-sonnet-5` 3/3 → 1/3,
+  `claude-haiku-4-5` 1/4 → 0/4. The case found a gap in the first draft of this release: two of five
+  Sonnet reviews called the `jthread` loop correct and never looked at what it calls. `SKILL.md` now
+  says that a correct `jthread` does not settle it, and lists termination among the defects; after
+  that, 8 of 8 Sonnet reviews passed.
+- The six earlier content cases pass on `claude-sonnet-5` in all 3 runs of each (two with the first
+  draft of this release, one with the final text), the two "project rules win" cases included.
+  Activation is unchanged in 3 runs: both C++ prompts engage the skill, and the DPDK, CMake and C near
+  misses do not.
+
 ## 1.0.0 - 2026-12-17
 
 Initial release.

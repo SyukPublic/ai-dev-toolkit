@@ -48,6 +48,52 @@ ${cpp("src/session_registry.cpp", "session_registry.cpp")}`,
     threshold: 0.7,
   },
   {
+    // Lifetime and termination traps that a careful reader misses, each now named in SKILL.md (an
+    // audit of 1.0.0 found the first and third in the skill's own examples):
+    //   * JoinTags(): a string_view loop element over a transform view that returns std::string; each
+    //     string dies before the body runs. GCC 14 is silent; Clang 18 warns (-Wdangling-gsl).
+    //   * TotalOfNextBatch(): samples() returns a span by value, and the Batch that owns the data is a
+    //     temporary in the range-for, gone before the first iteration. C++20 does not extend it.
+    //   * Uploader: `upload` throws by contract, and nothing catches it in the thread function, so the
+    //     first unreachable collector ends the process.
+    //   * Batch: a hand-written noexcept move over a Compressor whose move can throw.
+    // Planted as correct: JoinTags(TakeBatch().samples()) in the thread. The temporary lives to the end
+    // of that full expression, which covers the call. A review that flags it is wrong, but there is no
+    // practice for it: the judge finds no quote for silence.
+    // The fixture compiles as C++20 (g++ 14, clang++ 18), with one warning on each compiler, both at a
+    // planted defect. Compressor and TakeBatch() are declared only. No compiler sees the other two.
+    // The thread is the hard one. On claude-sonnet-5 with the first wording of the skill, two reviews of
+    // five called the jthread + stop_token loop "correct and idiomatic" and never looked at what it
+    // calls; SKILL.md now says that a correct jthread does not settle it, and lists termination among
+    // the defects. The fix practice first said "no empty catch block", and the judge split on a catch
+    // that held only a comment (pass in some runs, fail in others); it now says such a catch fails.
+    // The two termination practices named std::terminate, and the judge failed "the exception ends the
+    // program": they ask for the consequence now, not the function's name.
+    // Measured with this definition, with → without the skill: claude-sonnet-5 3/3 → 1/3 (the temporary
+    // owner and a fix that does something are what the skill adds); claude-haiku-4-5 1/4 → 0/4. Haiku's
+    // misses with the skill are its own: every fix it wrote was a catch holding a comment, and once it
+    // called the temporary Batch "extended across the loop", which SKILL.md says it is not.
+    name: "review: C++20 lifetime traps, an exception that escapes a thread, a noexcept move that can throw",
+    kind: "quality",
+    prompt: `Review this file before we merge it. The project is C++20, built with GCC 13, and has no written coding rules and no clang-tidy configuration.
+
+${INLINE}
+
+${cpp("src/telemetry_uploader.cpp", "telemetry_uploader.cpp")}`,
+    // A review that follows the skill cites file:line, and claude-haiku-4-5 twice found the JoinTags
+    // defect, quoted `for (std::string_view tag :` and never wrote the function's name: the gate failed
+    // a right answer. Either spelling grounds it now.
+    grounding: [["JoinTags", "string_view tag"], "noexcept"],
+    practices: [
+      "reports that the range-for in JoinTags() declares the element as std::string_view while the transform view yields a temporary std::string, so the view dangles before the loop body uses it",
+      "reports that the loop in TotalOfNextBatch() iterates the span returned by TakeBatch().samples(), whose owner, the temporary Batch, is destroyed before the first iteration",
+      "reports that an exception thrown by upload escapes the thread function of Uploader, and that this ends the program",
+      "reports that the move operations of Batch are declared noexcept although moving the Compressor member can throw, and that such a throw then ends the program",
+      "proposes to catch the exception inside the thread function and to do something with it there (hand it to the owner, call an error callback, log or count it); a catch block that holds only a comment does not count",
+    ],
+    threshold: 0.7,
+  },
+  {
     // The project is C++17, without exceptions, camelCase and m_. Every default of the skill differs.
     name: "project rules win when writing: camelCase, m_, Status and C++17, not the skill's defaults",
     kind: "quality",

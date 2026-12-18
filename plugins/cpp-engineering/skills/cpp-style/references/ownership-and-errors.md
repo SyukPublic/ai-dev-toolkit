@@ -33,7 +33,8 @@ Never call `new` without giving the result to an owner in the same expression. N
 
 ## Wrapping a C resource
 
-A `unique_ptr` with a deleter type costs nothing and covers handles that are pointers:
+A `unique_ptr` with an empty deleter type covers handles that are pointers. It is usually no larger
+than the pointer, though the standard does not promise that:
 
 ```cpp
 struct FileCloser {
@@ -54,20 +55,22 @@ using UniqueFile = std::unique_ptr<std::FILE, FileCloser>;
 to promise.
 
 For a handle that is not a pointer, write a small move-only class (see `FileDescriptor` in
-[interfaces-and-types.md](${CLAUDE_SKILL_DIR}/references/interfaces-and-types.md#classes)).
+[interfaces-and-types.md](interfaces-and-types.md#classes)).
 
 A closing call that can fail (a flush to disk) needs a named function such as `Close()` that reports
 the error. The destructor can only drop it.
 
 ## Borrows and what they need
 
-`T*`, `T&`, `std::span`, `std::string_view`, iterators and range views do not keep anything alive.
+`T*`, `T&`, `std::span`, `std::string_view`, iterators and range views of a named container do not
+keep anything alive. A borrow must stay valid until its last use: the owner must live, and a
+container must not reallocate.
 
 | Where | Allowed |
 | --- | --- |
-| Parameter, used during the call | always |
+| Parameter, used during the call | if nothing in the call invalidates it: the callee does not grow, shrink or free what it points into |
 | Local variable | if the owner is a variable that outlives it, not a temporary |
-| Return value | if it refers to a parameter or a member, and the comment says which |
+| Return value | if it refers to a member, or to what a reference, pointer or view parameter refers to, and the comment says which. Never to a by-value parameter that owns (`std::string`, `std::vector`). The caller keeps the argument alive: a temporary argument dies at the end of the statement. |
 | Data member | if the class exists only within the owner's lifetime, and the comment says so |
 | Captured by a stored callback, a thread, a coroutine | no; give it an owner |
 
@@ -99,9 +102,21 @@ void Duplicate(std::vector<std::string>& names) {
 
 - A conditional makes a temporary: `std::string_view s = flag ? name : "none";` with a
   `std::string name` creates a `std::string` and views it.
-- `std::string_view` is not zero-terminated. Do not pass `.data()` to a C function.
+- A `std::string_view` need not end in a zero. Do not pass `.data()` to a function that reads up to a
+  terminating zero; one that takes a pointer and a length (`fwrite`, `write`) gets `.data()` and
+  `.size()`.
 - In `for (auto& item : Load().items())` the temporary `Load()` is gone before the first iteration,
-  unless `items()` returns by value. C++23 repairs this; C++20 does not. Name the object first.
+  unless `items()` returns an owning container by value. A `span` or `string_view` returned by value
+  does not help: it lives, its owner does not. C++23 repairs this; C++20 does not. Name the owner, in
+  the loop if you like: `for (auto owner = Load(); auto& item : owner.items())`.
+- A range-`for` element of view type over elements made on the fly dangles:
+  `for (std::string_view name : names)` over a `transform` that returns `std::string` views a string
+  destroyed before the body runs. Declare it `auto&&` (see `Join` in
+  [cpp20-features.md](cpp20-features.md#concepts)).
+- A borrow returned from a reference or view parameter lives only as long as the argument:
+  with `SplitOnce` from [interfaces-and-types.md](interfaces-and-types.md#return-values),
+  `std::string_view key = SplitOnce(ReadLine(), '=').head;` dangles at the end of the statement,
+  because `ReadLine()` returns a `std::string`.
 - A `span` or `string_view` member turns its class into a borrow too. A type that is stored should own
   a `std::string` or a `std::vector`.
 
@@ -109,9 +124,11 @@ void Duplicate(std::vector<std::string>& names) {
 
 - Used only during the call (an algorithm, a visitor): `[&]` is fine (F.52).
 - Kept longer: name each capture, by value or by move. `[=]` in a member function captures `this`, not
-  the members; C++20 deprecates that (F.54).
+  the members; C++20 deprecates that (F.54). Naming `this` makes the borrow visible; it does not keep
+  the object alive.
 - A callback that may outlive the object takes a `std::weak_ptr`, or the object unregisters it in its
-  destructor.
+  destructor. Unregistering must also wait for a call that is running on another thread at that
+  moment: a registry that only forgets the callback leaves that call with a dead `this`.
 
 ```cpp
 class Poller {
@@ -143,6 +160,10 @@ is none:
 | A constructor cannot build a valid object | exception, or a factory that returns a result |
 
 State the choice once for a module, at its public header.
+
+One failure is reported one way: not as a result in one case and as a throw in another. A different
+failure may take the other way: a parser that returns its errors as a result still lets
+`std::bad_alloc` through as an exception.
 
 A failure is never only logged, and never turned into a default value that looks like data. If
 ignoring it is right, say why in a comment at that place.
@@ -222,8 +243,15 @@ class RouteTable {
 
 ## noexcept
 
-- Always on move constructor, move assignment and `swap`. `std::vector` copies instead of moving when
-  it grows if the move constructor may throw.
+- Design move operations and `swap` so that they do not throw where possible (C.66, C.85). Prefer the
+  implicitly generated ones, or `= default` at the first declaration, so that the compiler infers the
+  exception specification. On a hand-written one, check every step that can throw before you declare
+  it `noexcept`. Where that depends on a template argument, make it conditional:
+  `noexcept(std::is_nothrow_move_constructible_v<T>)`.
+- Do not force it. A `noexcept` move over a member whose move can throw turns that throw into
+  `std::terminate`.
+- `std::vector` moves its elements when it grows only if the move cannot throw or the type cannot be
+  copied; otherwise it copies them. A move-only type whose move can throw loses the strong guarantee.
 - On small functions that cannot fail, if the project does that.
 - It is a promise, not an optimization hint: a throw through it calls `std::terminate`. Taking it back
   later breaks callers.
@@ -234,7 +262,8 @@ An exception must not leave:
 
 - a destructor;
 - a thread function: an escaped exception ends the program. Catch it there and hand over a
-  `std::exception_ptr`, or use a `std::future`;
+  `std::exception_ptr` (see `Heartbeat` in [cpp20-features.md](cpp20-features.md#threads)), or use a
+  `std::future`;
 - a callback called from C, or an `extern "C"` function: translate it to the error code of that
   interface.
 
@@ -246,6 +275,10 @@ At such a boundary `catch (...)` is right, as long as the error is passed on or 
 
 - No `throw`, `try` or `catch` in new code, and no `std::` call whose only error report is a throw:
   `find` instead of `at`, `std::from_chars` instead of `std::stoi`, the `std::filesystem` overloads
-  with an `std::error_code`.
+  with an `std::error_code`. Those put the file-system error into the code, but some of them are not
+  `noexcept`: they can still fail to allocate.
+- Allocation failure has no error path left: where the library would throw `std::bad_alloc`, the
+  program ends. If that is not acceptable, the project needs a policy of its own (memory reserved at
+  start-up, `new (std::nothrow)`, pools), decided once, not per call.
 - A constructor that can fail becomes a `static` factory that returns the project's result type.
 - RAII stays exactly as important: an early `return` leaks just as well as a throw.
