@@ -44,25 +44,33 @@
 
 `rte_pktmbuf_pool_create(name, n, cache_size, priv_size, data_room_size, socket_id)`
 
-- **n (pool size)** must cover everything simultaneously outstanding. The l3fwd sample's
-  formula, with per-lcore caches and in-flight bursts included:
+- **n (pool size)** must cover everything simultaneously outstanding, counted in **objects**:
+  one mbuf per segment. The l3fwd sample's formula, with per-lcore caches and in-flight bursts
+  included:
 
-  `n >= ports x rxq x rxd + ports x txq x txd + lcores x burst x stages + lcores x cache_size`
+  `n >= ports x rxq x rxd + ports x txq x txd + lcores x burst x stages x segs + ring_pkts x segs + lcores x cache_fill`
 
-  (l3fwd floors it at 8192). Add every other place packets wait: rings between stages,
-  reassembly tables, TX buffers, cloned fan-out, packets held by a crypto or DMA device.
-  Compute it from the descriptor counts **after** `rte_eth_dev_adjust_nb_rx_tx_desc()` has
-  clamped them, and create the pool before the queues that draw from it.
-  `dpdk_budget.py mempool` computes this. Undersizing is invisible at low load and fatal at
-  line rate: TX completions arrive late, the pool drains, and `rx_nombuf` climbs.
+  (l3fwd floors it at 8192). Each RX descriptor holds one buffer and each TX descriptor one
+  segment, so descriptors are not multiplied by segments; packets in flight and packets waiting
+  in rings between stages are. `cache_fill` is how full an lcore cache can get, which depends on
+  the branch: `cache_size * 3 / 2` on 25.11 (caches fill to their flush threshold), `cache_size` on
+  26.11 (versions/compatibility-matrix.md). Add every other place objects wait: reassembly tables,
+  TX buffers, cloned fan-out, mbufs held by a crypto or DMA device. Compute it from the descriptor
+  counts **after** `rte_eth_dev_adjust_nb_rx_tx_desc()` has clamped them, once **per NUMA node**
+  for the ports, queues and lcores of that node, and create the pool before the queues that draw
+  from it. `dpdk_budget.py mempool --dpdk <branch>` computes this (`--ring-pkts`, `--segs`,
+  `--extra` in objects). Undersizing is invisible at low load and fatal at line rate: TX
+  completions arrive late, the pool drains, and `rx_nombuf` climbs. The result is a plan, not a
+  guarantee: it assumes every maximum at once, which a real run may never reach, and measurement
+  (`rx_nombuf`, `rte_mempool_avail_count()` at peak) has the last word.
 - **cache_size** is the per-lcore cache that keeps most get/put operations off the shared
   ring (each ring access is a compare-and-set). Use 256-512 on dataplane pools; `0` only for a
-  single-threaded control pool. Constraints: at most `RTE_MEMPOOL_CACHE_MAX_SIZE` (512);
-  through 25.11 the API required `cache_size <= n / 1.5` and advised `n % cache_size == 0`
-  ("some elements will always stay in the pool"); since 26.07 the requirement is
-  `cache_size <= n`, the effective cache equals the requested size (it used to be 1.5x) and
-  lcores that only put or only get (RX-only, TX-only stages) should double their cache to keep
-  the miss rate. Requests larger than `cache_size / 2` bypass the cache.
+  single-threaded control pool. The limits are per branch: 25.11 rejects `cache_size > 512` and
+  `cache_size * 3 / 2 > n`, and advises `n % cache_size == 0` ("some elements will always stay in
+  the pool"); 26.11 accepts any `cache_size <= n`, and since 26.07 lcores that only put or only
+  get (RX-only, TX-only stages) should double their cache to keep the miss rate
+  (versions/dpdk-25.11-lts.md, versions/dpdk-26.11-lts.md). A request larger than the cache
+  bypasses it.
 - **The old "2^q - 1" advice** is gone from the API docs. The ring backend allocates
   `rte_align32pow2(n + 1)` slots, so a pool of exactly 2^k costs a 2^(k+1)-slot pointer table
   (8 bytes per slot: 16384 objects cost 128 KiB more ring memory than 16383). That is the whole
@@ -76,10 +84,14 @@
   (`rte_eth_dev_socket_id(port)`, `rte_lcore_to_socket_id(lcore)`). One pool per socket when
   ports or lcores span sockets. `SOCKET_ID_ANY` or a hardcoded 0 on a 2-socket box silently
   halves performance for the remote cores.
-- Leak detection from the control thread: `rte_mempool_in_use_count()` growing while traffic
-  does not is a leak; `rte_mempool_avail_count()` near zero is exhaustion. The mbuf history
-  debug field (25.11, `RTE_MBUF_HISTORY_DEBUG`) records lifecycle states per mbuf when you need
-  to find who held it.
+- Leak detection: `rte_mempool_in_use_count()` also grows while packets pile up in rings, RX
+  descriptors and TX queues, so a rising count under load proves nothing. Judge it at rest: stop
+  RX, let every stage drain its ring, let TX complete (`rte_eth_tx_done_cleanup()` where the PMD
+  supports it), then compare `in_use` with its idle value (posted RX descriptors plus whatever the
+  caches hold). A remainder that grows from run to run, or from one quiet period to the next, is a
+  leak. `rte_mempool_avail_count()` near zero at peak is exhaustion. The mbuf history debug field
+  (25.11, `RTE_MBUF_HISTORY_DEBUG`) records lifecycle states per mbuf when you need to find who
+  held it.
 - testpmd reproduces a pool shape with `--total-num-mbufs` and `--mbcache`.
 
 ## mbuf anatomy essentials
@@ -94,9 +106,12 @@
   of the counter is a build option (`RTE_MBUF_REFCNT_ATOMIC`). `rte_pktmbuf_clone()` and
   `rte_pktmbuf_attach()` create indirect mbufs referencing the same data (direct refcount
   goes up); an indirect mbuf never attaches to another indirect one, and a buffer can become
-  indirect only while its refcount is 1. `RTE_MBUF_DIRECT()`, `RTE_MBUF_INDIRECT()` and
-  `RTE_MBUF_HAS_EXTBUF()` tell them apart; external buffers (`rte_pktmbuf_attach_extbuf()`)
-  carry their own shared-info refcount and free callback.
+  indirect only while its refcount is 1. `RTE_MBUF_DIRECT(m)` (neither indirect nor external),
+  `RTE_MBUF_CLONED(m)` (indirect: attached to another mbuf's buffer) and `RTE_MBUF_HAS_EXTBUF(m)`
+  (an external buffer) tell them apart; check the last two separately, a non-direct mbuf is one or
+  the other. There is no `RTE_MBUF_INDIRECT` in 25.11 or 26.11. External buffers
+  (`rte_pktmbuf_attach_extbuf()`) carry their own shared-info refcount and free callback. A direct
+  mbuf with refcount above 1 is shared too: its data is read-only until the count is back to 1.
 - Indirect mbufs hold no data, so their pool can use a reduced data room.
 - Dynamic fields and flags (`rte_mbuf_dyn*`) add named metadata without touching the struct;
   registrations cannot be removed.
@@ -133,9 +148,25 @@ control-plane data the datapath never touches. Nothing allocates on the datapath
   `iommu.passthrough=1` on aarch64; VT-d / AMD-Vi on in the BIOS). With IOMMU groups present
   EAL defaults to IOVA-as-VA. `--iova-mode=pa` needs root and physically contiguous memory;
   force a mode only for virtual devices that have no bus preference.
+- **Before changing a device's driver**, make sure you can get back. Unbinding a NIC from its
+  kernel driver takes its interfaces down at once, and if one of them carries your session the
+  session ends:
+  - the management path: `ip route get <address of your SSH client>` names the interface it
+    uses; `dpdk-devbind.py --status` marks interfaces with routes as `*Active*` and refuses to
+    unbind them unless forced. Never force it.
+  - dependent interfaces: bonds, bridges, VLAN subinterfaces, macvlans and SR-IOV VFs built on
+    the device (`ip -d link`, `/sys/class/net/<if>/device/sriov_numvfs`) go with it.
+  - a way back that does not need the network: a serial or out-of-band console, and the revert
+    command written down first (`dpdk-devbind.py --bind=<original driver> <bdf>`, the original
+    driver from `--status` or `ethtool -i`).
+- **Virtual devices need none of this.** `net_null`, `net_ring`, `net_pcap`, `net_tap`,
+  `net_af_packet` and virtio-user are created with `--vdev` and bind nothing: skip the binding,
+  VFIO and IOMMU steps for them, and do not copy a physical NIC's setup into a vdev-only
+  deployment or test.
 - Bind with `usertools/dpdk-devbind.py --status` and `--bind=vfio-pci <bdf>`; every device in
   an IOMMU group must be bound or left unbound together, and a PCI bridge in the group must be
-  unbound too. `dmesg` "error -22" from vfio-pci means the IOMMU is off.
+  unbound too. `dmesg` "error -22" from vfio-pci means the IOMMU is off. Applications never call
+  the `rte_vfio_*` API themselves: it is internal from 26.11 on.
 - Unsafe fallbacks: VFIO no-IOMMU mode (`enable_unsafe_noiommu_mode=1`), `uio_pci_generic`,
   and `igb_uio` (out of tree in dpdk-kmods since the main-tree kernel modules went away; it
   may still be needed for VFs without legacy interrupts). All give up IOMMU protection and need
@@ -158,5 +189,6 @@ driver arguments in the same order. mlx5's MPRQ is not supported in multi-proces
 threads unless isolation is a hard requirement.
 
 Sources: DPDK Linux GSG (System Requirements, Linux Drivers), EAL and Mempool/Mbuf chapters of
-the Programmer's Guide, `rte_mempool.h` doc comments on `main` and `v25.11`, the 26.07 release
-notes, `drivers/mempool/ring/rte_mempool_ring.c`.
+the Programmer's Guide, the `rte_mempool.h` / `rte_mbuf_core.h` headers and
+`lib/mempool/rte_mempool.c` of v25.11 and v26.11, the 26.07 and 26.11 release notes,
+`drivers/mempool/ring/rte_mempool_ring.c`.

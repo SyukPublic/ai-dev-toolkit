@@ -65,9 +65,15 @@ more than was done; it imports the ID parser of `imported-spec`.
 `dataplane-engineering` (`dpdk-dataplane-engineering` skill) is a standalone leaf for a
 different stack — C/C++ packet processing with DPDK. Nothing declares a dependency on it and it
 depends on nothing; `implementation-planner`, `implementer` and `test-writer` load its skill by name
-for DPDK code **if it is installed**, and go on without it otherwise. It ships three read-only
+for DPDK code **if it is installed**, and go on without it otherwise. It ships four read-only
 helper scripts under `skills/<name>/scripts/`, invoked through `${CLAUDE_SKILL_DIR}`, and no hooks
-or MCP servers.
+or MCP servers. It supports DPDK 25.11 (the baseline) and 26.11; `scripts/dpdk_versions.py` is the
+one machine-readable record of how they differ (the scanner and the calculator import it, its
+`--self-test` checks `references/versions/compatibility-matrix.md` against it), and it resolves the
+target version, stopping on any conflict between the sources. Every `c` / `cpp` block in its
+`references/` must compile against both installs, and `tests/run.sh --prefix <install>` (compile
+checks, vdev tests, negative compiles with controls) must pass on both: the WSL distro has them in
+`~/dpdk/25.11` and `~/dpdk/26.11`.
 `cpp-engineering` (`cpp-style` skill) is the other standalone leaf: general C++ style, targeting C++20,
 used by the same three agents in the same optional way. The name carries no standard on purpose: moving
 to C++23 must not rename the skill. The host project's rules outrank its defaults, and on a packet path

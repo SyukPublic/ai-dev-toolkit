@@ -1,5 +1,84 @@
 # Changelog
 
+## 1.2.0 - 2026-12-18
+
+Fixes from an external audit of 1.1.0, and support for two DPDK branches.
+
+- **Two LTS branches: 25.11, the baseline (maintained until December 2028), and 26.11** (released
+  26 November 2026). A new `references/versions/` folder holds a compatibility matrix, one file per
+  branch and a 25.11 → 26.11 migration guide. Every fact in the matrix was checked against the
+  installed headers of 25.11.4 and 26.11.0 and their release notes. It replaces the October
+  version notes, which had gone stale: 26.11 removed `rte_atomicNN_*`, the `rte_smp_*mb` barriers,
+  queue stats mapping, the `rte_ipv6_hdr` bitfields and the legacy pipeline API, and lifted the
+  512 limit on mempool caches. The claim that 26.11 would remove the legacy flow director was not
+  borne out and is gone.
+- **The target version is settled before anything depends on it**, in this order: a version the
+  user names, accepted decision records and the specification, the version the build system pins,
+  the DPDK installed where the code is built, then the 25.11 baseline. Any disagreement between
+  the sources present, and any version other than 25.11.x or 26.11.x, is reported with its
+  evidence and stops the work until the user settles it. A user on 24.11 is now asked to confirm
+  before the 25.11 rules are applied. New script `dpdk_versions.py` resolves the order (`detect`,
+  exit 3 on a conflict) and is the one record of the branch differences that the scanner and the
+  calculator use.
+- Audit, priority 1:
+  - A flow table keyed by the RSS hash merges flows that collide; the key is the full tuple,
+    compared on lookup, and the hash at most picks the bucket.
+  - One writer does not make a counter safe for a live reader: counters a stats thread reads are
+    relaxed atomics, written with a relaxed load and store. The canonical loop does it.
+  - An atomically swapped pointer publishes a table; the old one waits for a QSBR grace period,
+    not for the writer's own iterations.
+  - `rte_eth_tx_prepare()` stops at the first bad packet: only the prepared prefix goes to TX, and
+    the rest has a policy. With a worked example.
+  - `RING_F_EXACT_SZ` and `RTE_MBUF_CLONED` replace two macro names that do not exist.
+  - Stopping a pipeline: RX first, "done" after its last enqueue, consumers exit only after seeing
+    it and an empty ring; after the join every ring is drained and counted before teardown, and
+    the stop is proven by an account (received = sent + counted drops, the pool back at its idle
+    count). Signal handlers touch only lock-free atomics, or a control thread uses `sigwait()`.
+- Audit, priority 2:
+  - `dpdk_budget.py`: caches counted at their fill level (1.5x `cache_size` on 25.11), packets in
+    rings and segments per packet as separate inputs, per-queue descriptor depth for a skewed
+    queue, input validation with exit 2, and a `status:` line (INVALID, SHORT, ADVICE, OK). The
+    audit's example pool, reported with 162 objects to spare, is 222 short on 25.11.
+  - `dpdk_static_scan.py`: a missing path is an error; a call's result counts as used when
+    assigned on the line before; new rules for ignored enqueue and prepare results, a free right
+    after an enqueue, names that do not exist, and every API change between the branches
+    (`--dpdk`).
+  - testpmd baselines narrow the search under comparable conditions instead of deciding it; RX-only
+    applications compare with `rxonly`; a counter the PMD does not fill reads as unknown; a leak is
+    judged at rest.
+  - A C++20 section (atomics, an mbuf owner with a custom deleter, partial handoffs) and the rules
+    for headers that straddle segments, with a write-back helper.
+  - Paths relative to the skill's directory and `python3` in the references; the environment probe
+    prints only the DPDK-relevant kernel parameters unless asked, under `LC_ALL=C`; checks before
+    rebinding a NIC, and none for virtual devices.
+  - A shorter description (694 characters instead of 1018) that ties VFIO, RSS, NUMA and hugepages
+    to DPDK.
+- Found while checking the fixes, beyond the audit: `& (n - 1)` is right only when n is a power of
+  two; `} __rte_packed;` is a syntax error on 25.11 and, on 26.11, compiles as a variable
+  declaration with the struct no longer packed; `RTE_ETHDEV_QUEUE_STAT_CNTRS` is a build option,
+  not a macro; GCC 14 at `-O0` reports a false `-Wstringop-overread` from the 26.11 ring headers.
+- New `tests/`: `sh tests/run.sh --prefix <DPDK install>` compiles every C and C++ example of the
+  references, runs the ownership, shutdown, RCU, multi-segment and mempool tests on virtual devices,
+  checks with ThreadSanitizer that a plain counter races and the atomic one does not, and checks
+  that each branch rejects what it removed. 29 checks pass on 25.11.4 and on 26.11.0, with GCC 14
+  and Clang 18.
+- Measured, 18 cases (8 of them new: four on versions, two retrieval, the RSS-keyed flow table,
+  the pipeline stop) at n=3, the same cases against 1.1.0 and 1.2.0:
+  - `claude-sonnet-5`: 33/54 → 50/54 runs, 135/176 → 169/180 practices; the new cases 5/24 →
+    21/24, the existing ones 28/30 → 29/30. The one red case, the pipeline stop, showed that
+    `SKILL.md` did not ask for draining the rings and for the packet account; after that was added
+    it scored 3/3.
+  - `claude-haiku-4-5`: 22/54 → 36/54 runs, 111/171 → 141/175 practices; the new cases 1/24 →
+    15/24, the existing ones 21/30 → 21/30. The two decision-record cases, repeated at n=5: 5/5 →
+    5/5 and 3/5 → 5/5.
+  - The six version and retrieval cases, repeated in sessions with no stored memory: sonnet
+    18/18, haiku 12/18.
+  - Known limit: haiku reports the conflict between an explicit 26.11 target and a pin that
+    excludes it, but then ports the code anyway (2 of 11 runs stop). Sonnet stops 6/6. The agents
+    that load this skill declare opus or sonnet.
+  - Triggering, 33 queries (15 should trigger, 18 near misses should not): the old and the new
+    description both 15/15 and 0/18.
+
 ## 1.1.0 - 2026-12-17
 
 - **Project decisions outrank the skill's defaults.** The skill called any `usleep()` in a poll loop an

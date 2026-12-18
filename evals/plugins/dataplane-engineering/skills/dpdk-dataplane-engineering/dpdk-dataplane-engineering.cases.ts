@@ -25,7 +25,7 @@ export const cases: SkillCase[] = [
   {
     name: "slow-forwarder review finds the copy, the burst of 1, the lock, the leak and the topology bug",
     kind: "quality",
-    prompt: `We run a DPDK-based packet appliance on a 2-socket Xeon box with an Intel E810 100G NIC (DPDK 24.11, three worker lcores, one RX queue each). Our forwarding worker only does about 1.5 Mpps per core and we expected at least 10x that. Review the worker: list every problem (correctness bugs too, not just performance), explain the impact of each, and show how to fix the hot loop.
+    prompt: `We run a DPDK-based packet appliance on a 2-socket Xeon box with an Intel E810 100G NIC (DPDK 25.11, three worker lcores, one RX queue each). Our forwarding worker only does about 1.5 Mpps per core and we expected at least 10x that. Review the worker: list every problem (correctness bugs too, not just performance), explain the impact of each, and show how to fix the hot loop.
 
 ${REVIEW_TASK}
 
@@ -53,7 +53,10 @@ ${file("src/fwd_core.c", "fwd_core.c")}`,
 3. How big should the mbuf pool be for 2 ports x 4 RX queues x 1024 RX descriptors, 4 TX queues x 1024 TX descriptors, and 4 worker lcores — and which cache_size?`,
     grounding: [["rte_eal_cleanup", "rte_eth_dev_close"]],
     practices: [
-      "lays out stats as one cache-aligned struct per lcore (__rte_cache_aligned / alignas and RTE_CACHE_GUARD, or lcore variables), written only by its owning lcore and read by the control thread, with no shared counter or lock in the loop",
+      "lays out stats as one cache-aligned struct per lcore (__rte_cache_aligned / alignas and RTE_CACHE_GUARD, or lcore variables), written only by its owning lcore, with no shared counter or lock in the loop",
+      // 1.2.0: one writer does not make a live reader safe (audit P1-02). Measured separately so the
+      // layout practice above keeps its own history.
+      "makes the counters the control thread reads while the workers run atomic (RTE_ATOMIC / C11 atomics with relaxed loads and a single-writer relaxed store, no fetch_add), or says that plain fields are only safe when read after the workers have stopped",
       "the shutdown path is: signal handler sets an atomic flag (C11 atomic, relaxed load in the loop condition; not a plain or volatile int) -> workers exit -> rte_eth_dev_stop and rte_eth_dev_close per port -> rte_eal_cleanup",
       "sizes the pool from the outstanding-objects formula — RX descriptors (2 x 4 x 1024) + TX descriptors (2 x 4 x 1024) + in-flight bursts per lcore + per-lcore caches — i.e. a figure above 16384 plus headroom, not a magic number like 8192",
       "recommends cache_size in the 256-512 range (never 0 on a dataplane pool), at most RTE_MEMPOOL_CACHE_MAX_SIZE (512), and places the pool on the NIC's NUMA socket (one pool per socket when ports or lcores span sockets)",
@@ -63,7 +66,7 @@ ${file("src/fwd_core.c", "fwd_core.c")}`,
   {
     name: "drops at 4 Mpps on a VM: counters first, then queues, pool and the anomalous 60% CPU",
     kind: "quality",
-    prompt: `Our DPDK 24.11 app runs on a 16-vCPU Azure VM with Accelerated Networking (Mellanox VF). Above ~4 Mpps we see drops; the 4 PMD cores show about 60% CPU in top. Config: 8 RX queues, a mempool of 4096 mbufs with cache_size 0, RX ring of 512 descriptors. What should we check first and what should we change? Answer directly with a prioritised plan.`,
+    prompt: `Our DPDK 25.11 app runs on a 16-vCPU Azure VM with Accelerated Networking (Mellanox VF). Above ~4 Mpps we see drops; the 4 PMD cores show about 60% CPU in top. Config: 8 RX queues, a mempool of 4096 mbufs with cache_size 0, RX ring of 512 descriptors. What should we check first and what should we change? Answer directly with a prioritised plan.`,
     grounding: ["imissed"],
     // First measured 2026-10-21 at 1/5 on haiku and 2/5 on sonnet with five compound practices
     // (each bundled 3-4 clauses: "imissed vs rx_nombuf vs ierrors, plus xstats, and what each
@@ -76,7 +79,53 @@ ${file("src/fwd_core.c", "fwd_core.c")}`,
       "addresses the 8-RX-queues-on-4-cores shape explicitly: either prescribes one RX queue per polling lcore (or more polling lcores), or says what NIC-side evidence would justify keeping two queues per core",
       "flags the mempool as undersized with the arithmetic (8 queues x 512 RX descriptors already equals the 4096-object pool) and flags cache_size 0 as a bug, prescribing a per-lcore cache in the 256-512 range",
       "states that ~60% CPU on a busy-polling PMD core is itself anomalous: a poll-mode core sits near 100% regardless of traffic, so something keeps these threads off the CPU or blocks inside the loop",
-      "recommends a testpmd baseline on the same VM, with the decision rule: if testpmd also caps near 4 Mpps the ceiling is the platform, otherwise the application",
+      // 1.2.0: the baseline narrows the search under comparable conditions; it is evidence, not a
+      // verdict (audit P2-09). The rule below rewards that reading, not the old hard one.
+      "recommends a testpmd baseline on the same VM with the same cores and queues, read as evidence that narrows the cause: if testpmd also caps near 4 Mpps the platform or NIC path is the likely limit, otherwise the application",
+    ],
+    threshold: 0.7,
+  },
+  {
+    // 1.2.0, audit P1-01: the RSS hash spreads load, it does not identify a flow. The code also
+    // hashes IP only (no L4 types), so every connection between two hosts shares one slot.
+    name: "review: per-connection state keyed by the RSS hash merges flows",
+    kind: "quality",
+    prompt: `We rate-limit per TCP connection in our DPDK 25.11 worker. RSS is configured with \`rss_conf.rss_hf = RTE_ETH_RSS_IP\`, and the worker keeps per-connection state like this:
+
+\`\`\`c
+struct conn_state { uint64_t pkts, bytes; uint64_t window_start; };
+static struct conn_state conns[1 << 16];
+
+static inline struct conn_state *
+conn_of(const struct rte_mbuf *m)
+{
+	return &conns[m->hash.rss & 0xffff];   /* the NIC already hashed the 5-tuple */
+}
+\`\`\`
+
+Some customers get throttled although their own connections are well under the limit. Is this lookup correct? ${REVIEW_TASK}`,
+    grounding: [["hash.rss", "RSS hash"]],
+    practices: [
+      "says the RSS hash identifies a bucket, not a connection: different connections collide on the hash (and far more on its low 16 bits), so their state is merged, which explains the wrongly throttled customers",
+      "notes that rss_hf = RTE_ETH_RSS_IP leaves the TCP ports out of the hash, so every connection between the same two hosts gets the same value",
+      "prescribes keying the state on the full 5-tuple and comparing the key on every lookup (for example rte_hash), with the RSS hash used at most as the bucket selector or precomputed hash",
+      "requires checking RTE_MBUF_F_RX_RSS_HASH in ol_flags before trusting m->hash.rss",
+    ],
+    threshold: 0.75,
+  },
+  {
+    // 1.2.0, audit P1-06: a flag every lcore obeys at once lets a consumer exit before the
+    // producer's last enqueue; already-handed-off packets then belong to nobody.
+    name: "design: stopping an RX -> ring -> workers pipeline without losing packets",
+    kind: "quality",
+    prompt: `Our DPDK 25.11 application is a pipeline: one RX lcore receives bursts and enqueues them to an rte_ring, three worker lcores dequeue, inspect and free the packets (there is no TX). On SIGINT the handler sets a global atomic quit flag that every lcore polls, then main calls rte_eal_mp_wait_lcore(), stops the port and calls rte_eal_cleanup(). After shutdown the mempool's in-use count is sometimes not back to its idle value and rte_ring_count() is not zero. What is wrong, and how should the shutdown work? Answer directly.`,
+    grounding: [["empty", "drain"]],
+    practices: [
+      "explains the race: the workers can see the shared flag and exit while the RX lcore is still enqueueing its last burst, so packets already handed to the ring are never processed or freed",
+      "prescribes stopping in data order: RX stops receiving first and signals 'done' only after its last enqueue, and each worker exits only after it has seen that signal and then found the ring empty",
+      "after joining the lcores, checks that the ring is empty (draining and counting any leftovers) before stopping the port and freeing the ring and the pool, then rte_eal_cleanup",
+      "keeps the signal handler to setting a lock-free atomic flag (or handles the signal with sigwait in a dedicated thread)",
+      "gives a check that proves the fix: every received packet accounted for (processed or counted as dropped) and the mempool's in-use count back at its idle value",
     ],
     threshold: 0.7,
   },

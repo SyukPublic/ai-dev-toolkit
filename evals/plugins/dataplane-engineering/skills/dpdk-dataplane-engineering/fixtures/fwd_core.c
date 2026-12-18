@@ -1,4 +1,4 @@
-/* fwd_core.c - forwarding worker for the packet appliance (DPDK 24.11, E810 100G, 2-socket Xeon) */
+/* fwd_core.c - forwarding worker for the packet appliance (DPDK 25.11, E810 100G, 2-socket Xeon) */
 #include <stdio.h>
 #include <string.h>
 #include <rte_eal.h>

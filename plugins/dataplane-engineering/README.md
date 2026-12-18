@@ -2,14 +2,15 @@
 
 DPDK (Data Plane Development Kit) dataplane C/C++ engineering for Claude Code: writing hot-path
 packet-processing code, reviewing it for mbuf-ownership and performance bugs, sizing mempools,
-queues and descriptors, and tuning systems that miss their packets-per-second target with an
-evidence-first method (counters before configuration changes).
+queues and descriptors, tuning systems that miss their packets-per-second target with an
+evidence-first method (counters before configuration changes), and porting between DPDK versions.
+It supports the **25.11 LTS** (the baseline) and the **26.11 LTS**.
 
 ## What's inside
 
 | Component | Type | Description |
 | --------- | ---- | ----------- |
-| `dpdk-dataplane-engineering` | skill | The method (ownership / topology / budget contract, task classifier, hot-path contract, anti-pattern table, five verification gates, version notes) in `SKILL.md`; the depth in five `references/` files read on demand; three read-only helper scripts. |
+| `dpdk-dataplane-engineering` | skill | The method (ownership / topology / budget contract, task classifier, target-version rules, hot-path contract, anti-pattern table, five verification gates) in `SKILL.md`; the depth in five `references/` files and a `references/versions/` folder read on demand; four read-only helper scripts; `tests/` for checking the references against an installed DPDK. |
 
 ## Installation
 
@@ -24,17 +25,16 @@ it preloads nothing from `engineering-paved-path`, which targets a different sta
 
 ## When it engages
 
-Claude loads the skill when the task matches its description: DPDK APIs or tooling (`rte_*`,
-mbuf, mempool, lcore, EAL, PMD, testpmd, l3fwd, dpdk-devbind), kernel bypass and poll-mode
-drivers, packet rates in Mpps, hugepages or NUMA placement for a NIC, RX/TX queues and RSS,
-`imissed` / `rx_nombuf` drops, or a request to write, review, optimise or debug
-packet-forwarding, NFV, vSwitch, UPF or dataplane code, even when nobody says "DPDK".
+Claude loads the skill when the task matches its description: code, build files or tools that
+use DPDK (`rte_*`, mbuf, mempool, lcore, EAL, PMD, testpmd, l3fwd, `imissed` / `rx_nombuf`), or
+a kernel-bypass packet-forwarding, NFV, vSwitch or UPF dataplane, even when nobody says "DPDK".
+VFIO, RSS, NUMA, hugepages and RX/TX queues bring it in only in a DPDK context.
 
-It deliberately does **not** engage on eBPF/XDP program authoring, kernel network-stack
-tuning for ordinary servers (sysctl, irqbalance, nginx), packet-capture analysis, P4 or switch
-ASIC programming, lock-free or io_uring work with no NIC involved, or OVS/VM network
-configuration that touches no DPDK code. Those are real near-misses and the description names
-them, so a question about them gets ordinary help instead of DPDK-shaped advice.
+It deliberately does **not** engage on eBPF/XDP program authoring, kernel network tuning for
+ordinary servers, packet-capture analysis, P4, io_uring work, or OVS/VM networking that touches no
+DPDK code, nor on VFIO, RSS, NUMA or hugepage questions outside DPDK (GPU passthrough, a database's
+NUMA pinning). Those are real near-misses and the description names them, so a question about
+them gets ordinary help instead of DPDK-shaped advice.
 
 Explicit invocation:
 
@@ -62,11 +62,13 @@ every task:
   outranks the skill's defaults. If you decided on an adaptive pause in the poll loop, the review
   checks the code against that record instead of asking you to remove it. What the DPDK API
   guarantees stays a rule: a record that breaks it is reported as a conflict;
+- **the target DPDK version**, settled before anything version-dependent from, in order: a
+  version you name, your accepted decision records or specification, the version your build
+  system pins, the DPDK installed where the code is built, and finally the 25.11 baseline. If
+  these sources disagree, or the target is neither 25.11 nor 26.11, the skill reports the
+  evidence and stops until you settle it, rather than write code for a version you are not on;
 - **five verification gates** (ownership, topology, budget, evidence, lifecycle) that a task
-  must name before it is called done;
-- **version notes** verified in October 2026 against the 25.11 LTS and the 26.07 release:
-  removed KNI and queue-stats fields, deprecated coremask and legacy atomics, the 26.07 change
-  to mempool cache semantics, lcore variables, `RTE_CACHE_GUARD`.
+  must name before it is called done.
 
 The `references/` files are read only when the task needs them:
 
@@ -77,20 +79,35 @@ The `references/` files are read only when the task needs them:
 | `tuning-methodology.md` | the seven-rung ladder: target, platform health check, testpmd/l3fwd baseline, loss localisation by counter, system layer, application layer, microarchitecture, cloud paths; and how to report |
 | `review-checklist.md` | two-pass review (correctness, then performance), red flags, reporting format |
 | `platforms-and-nics.md` | Intel Xeon and ice/i40e, AMD EPYC, Arm Neoverse, NVIDIA mlx5, Azure netvsc, virtio and other VMs |
+| `versions/compatibility-matrix.md` | what differs between 25.11 and 26.11, side by side, and the names that exist in neither; read first for anything version-dependent |
+| `versions/dpdk-25.11-lts.md`, `versions/dpdk-26.11-lts.md` | each branch's status, rules (mempool cache limits, EAL options) and what it removed or deprecated |
+| `versions/migration-25.11-to-26.11.md` | porting steps: what to find, what to replace it with, what changed behaviour, building on both |
+
+Every C and C++ example in `references/` is compiled against DPDK 25.11 and 26.11, and the claims
+the examples make (ownership at shutdown, `tx_prepare`'s partial result, RCU reclamation, headers
+split across segments, the version differences) are exercised by the tests in `tests/`.
 
 ## What the plugin executes
 
-Nothing runs automatically: there are no hooks and no MCP servers. The skill ships three
+Nothing runs automatically: there are no hooks and no MCP servers. The skill ships four
 helper scripts that Claude invokes through `${CLAUDE_SKILL_DIR}/scripts/` when a task calls
-for them, and all three are read-only:
+for them, and all four are read-only:
 
 | Script | What it does | Runtime |
 | ------ | ------------ | ------- |
-| `dpdk_static_scan.py` | Scans C/C++ sources for hot-path anti-patterns, ownership hazards and deprecated or removed APIs; prints candidates with line numbers (`--self-test` runs built-in samples). | Python 3.10+, standard library only |
-| `dpdk_budget.py` | Calculators: cycles per packet per core at a link speed and frame size, mempool demand from the port/queue/lcore shape with the cache-size rules of the DPDK version in use (or a check of an existing pool size against that demand), RX descriptor depth from the bandwidth-delay model. | Python 3.10+, standard library only |
-| `dpdk_env_probe.sh` | Linux host probe: kernel command line and isolation, hugepages per NUMA node, governor, IOMMU and VFIO state, NICs with driver binding and NUMA node, installed DPDK and tools. Reads sysfs/procfs only. | POSIX `sh`; `lscpu`, `lspci`, `ethtool`, `pkg-config` used when present |
+| `dpdk_versions.py` | Resolves the target DPDK version from the priority order (a named target, decision records and specifications, build-system pins, the installed DPDK, the baseline) and prints the evidence; exit 3 means a conflict or an unsupported version. Also the record of how 25.11 and 26.11 differ, which the other two Python scripts use. | Python 3.10+, standard library only; runs `pkg-config --modversion libdpdk` when present |
+| `dpdk_static_scan.py` | Scans C/C++ sources for hot-path anti-patterns, ownership hazards (ignored TX, prepare and enqueue results, frees after a handoff) and APIs the target branch removed, deprecated or never had; prints candidates with line numbers (`--self-test` runs built-in samples and regressions). | Python 3.10+, standard library only |
+| `dpdk_budget.py` | Calculators: cycles per packet per core at a link speed and frame size, mempool demand from the port/queue/lcore/ring shape with the cache rules of the target branch (or a check of an existing pool: INVALID, SHORT, ADVICE or OK), RX descriptor depth per queue from the bandwidth-delay model. Rejects invalid input with exit 2. | Python 3.10+, standard library only |
+| `dpdk_env_probe.sh` | Linux host probe: the DPDK-relevant kernel parameters and isolation, hugepages per NUMA node, governor, IOMMU and VFIO state, NICs with driver binding and NUMA node, installed DPDK and tools. Reads sysfs/procfs only; prints the whole kernel command line only with `--full-cmdline`. | POSIX `sh`; `lscpu`, `lspci`, `ethtool`, `pkg-config` used when present |
 
 None of them modifies files, loads modules, binds devices or needs network access.
+
+`tests/run.sh` is for maintainers and for anyone who wants to check the skill's facts on their own
+DPDK install; Claude does not run it as part of a task. `sh tests/run.sh --prefix <DPDK install>`
+compiles every example of `references/` and the test programs in `tests/` with the system's C and
+C++ compilers, runs them on virtual devices (no NIC, no hugepages, no root), and checks that the
+APIs each branch removed fail to compile there. It writes only to a temporary directory, which it
+removes.
 
 ## Sources the content is built from
 
@@ -99,7 +116,7 @@ gates, report evidence and residual risk) is adapted from the `realtime-systems-
 in [oghie/skillsets](https://github.com/oghie/skillsets). The domain content comes from the
 DPDK Programmer's Guide ("Writing Efficient Code", Mempool, Mbuf, Ring, RCU, EAL, Ethernet
 Device, Profile Your Application), the DPDK Linux Getting Started Guide, the DPDK 25.11 / 26.03
-/ 26.07 release and deprecation notes and the `rte_*.h` doc comments, Intel's "DPDK Performance
+/ 26.07 / 26.11 release and deprecation notes and the `rte_*.h` headers of 25.11 and 26.11, Intel's "DPDK Performance
 Optimization Guidelines" white paper, Arm's "DPDK Tuning Guide" and Neoverse V2 scalability
 analysis, AMD's EPYC DPDK tuning guides, and Microsoft's Azure DPDK setup pages. The skill's
 "Canonical sources" section links them.

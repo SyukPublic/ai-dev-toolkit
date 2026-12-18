@@ -41,7 +41,7 @@
     {
       "name": "dataplane-engineering",
       "source": "./plugins/dataplane-engineering",
-      "description": "DPDK dataplane C/C++ engineering skill: hot-path packet-processing code, mbuf-ownership and performance review, mempool/queue sizing, and evidence-first tuning of systems that miss their packets-per-second target",
+      "description": "DPDK dataplane C/C++ engineering skill for DPDK 25.11 and 26.11 LTS: hot-path packet-processing code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning of systems that miss their packets-per-second target, and porting between the two",
       "category": "development",
       "author": { "name": "Roman Halas" }
     },

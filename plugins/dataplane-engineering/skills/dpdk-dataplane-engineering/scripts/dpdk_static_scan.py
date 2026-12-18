@@ -1,26 +1,35 @@
 #!/usr/bin/env python3
 """Heuristic scanner for DPDK dataplane C/C++ code.
 
-Reports review CANDIDATES, not verdicts. Every hit needs the surrounding code read, and the
-absence of hits proves nothing. The rules mirror the anti-pattern table in SKILL.md and the
-checklist in references/review-checklist.md.
+Reports review CANDIDATES, not verdicts. Every hit needs the surrounding code read, and zero hits
+is not an acceptance criterion. The rules mirror the anti-pattern table in SKILL.md and the
+checklist in references/review-checklist.md; the version rules come from dpdk_versions.py.
 
 Usage:
-    python dpdk_static_scan.py <path> [<path> ...] [--fail-on error|warning|info|none]
-    python dpdk_static_scan.py --self-test
+    python3 dpdk_static_scan.py <path> [<path> ...] [--dpdk 25.11|26.11] [--fail-on error|warning|info|none]
+    python3 dpdk_static_scan.py --self-test
 
+--dpdk is the target DPDK branch (default 25.11, the skill's baseline): an API the target does not
+have is an error, a deprecated one a warning, and one the other supported branch lacks an info.
 Output: one line per hit, "SEVERITY path:line [rule] message", then a summary line.
 Exit codes: 0 scanned (and the --fail-on threshold was not reached), 1 threshold reached,
-2 usage error or self-test failure. Standard library only; no file is modified.
+2 usage error (a path that does not exist, an unsupported --dpdk) or self-test failure.
+Standard library only; no file is modified.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ inside the installed skill
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dpdk_versions as dv  # noqa: E402  (sibling module of this skill)
 
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"}
 # How far past an rte_eth_rx_burst() call still counts as "the RX processing window" when the
@@ -41,8 +50,10 @@ class Issue:
 # --- text helpers -----------------------------------------------------------------------
 
 
-def iter_files(paths: list[Path]) -> list[Path]:
+def iter_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+    """Files to scan, and the given paths that do not exist."""
     files: list[Path] = []
+    missing: list[Path] = []
     for path in paths:
         if path.is_file():
             files.append(path)
@@ -50,7 +61,9 @@ def iter_files(paths: list[Path]) -> list[Path]:
             for child in sorted(path.rglob("*")):
                 if child.is_file() and child.suffix.lower() in SOURCE_SUFFIXES:
                     files.append(child)
-    return files
+        else:
+            missing.append(path)
+    return files, missing
 
 
 def read_text(path: Path) -> str | None:
@@ -194,6 +207,143 @@ def resolve_int(token: str, text: str) -> int | None:
     return None
 
 
+def matching_open(code: str, close: int) -> int:
+    """Offset of the '(' that the ')' at `close` closes, or -1."""
+    depth = 0
+    for i in range(close, -1, -1):
+        if code[i] == ")":
+            depth += 1
+        elif code[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+CAST_RE = re.compile(r"(?:const\s+|volatile\s+|unsigned\s+|signed\s+|struct\s+|enum\s+)*[A-Za-z_][\w:]*[\s*&]*")
+
+
+def result_ignored(code: str, offset: int) -> bool:
+    """True when the call that starts at `offset` is a whole statement, so its value is discarded.
+
+    Looks at the token before the call instead of at the start of the line: `n =` on the previous
+    line, `return`, a cast `(uint16_t)` or an argument position means the value is used; `;`, a brace,
+    a label, `else`, `do`, an `if (...)` / `while (...)` / `for (...)` head or a `(void)` cast mean it is not.
+    """
+    i = offset - 1
+    while True:
+        while i >= 0 and code[i].isspace():
+            i -= 1
+        if i >= 1 and code[i] == ":" and code[i - 1] == ":":  # C++ ::name
+            i -= 2
+            continue
+        if i < 0:
+            return True
+        ch = code[i]
+        if ch in ";{}":
+            return True
+        if ch == ":":  # label or case (a ternary ':' is rare before a statement-level call)
+            return True
+        if ch == ")":
+            j = matching_open(code, i)
+            if j < 0:
+                return False
+            inner = code[j + 1 : i].strip()
+            if inner == "void":
+                return True
+            before = code[:j].rstrip()
+            if re.search(r"\b(?:if|while|for|switch)$", before):
+                return True
+            if CAST_RE.fullmatch(inner):
+                i = j - 1  # a cast: what precedes it decides
+                continue
+            return False
+        word = re.search(r"([A-Za-z_]\w*)$", code[: i + 1])
+        if word and word.group(1) in ("else", "do"):
+            return True
+        return False
+
+
+def base_identifier(arg: str) -> str | None:
+    """'(void *)m' -> 'm', '&pkts[0]' -> 'pkts', '(void **)burst' -> 'burst', 'ctx->pkts' -> 'ctx->pkts'."""
+    s = arg.strip()
+    while True:
+        m = re.match(r"\(\s*[^()]*\)\s*(.*)$", s, re.S)  # leading cast
+        if not m or not m.group(1):
+            break
+        s = m.group(1).strip()
+    s = s.lstrip("&").strip()
+    m = re.match(r"[A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*)*", s)
+    return re.sub(r"\s+", "", m.group(0)) if m else None
+
+
+def statement_end(code: str, offset: int) -> int:
+    """Offset just past the ';' that ends the statement containing `offset` (paren-aware)."""
+    depth = 0
+    for i in range(offset, len(code)):
+        ch = code[i]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == ";" and depth <= 0:
+            return i + 1
+        elif ch == "}" and depth <= 0:
+            return i
+    return len(code)
+
+
+def version_guarded_spans(code: str) -> list[tuple[int, int]]:
+    """(start, end) of every #if ... #endif group whose condition tests the DPDK version
+    (RTE_VERSION, RTE_VER_*): code meant for one branch inside a guard is not an error."""
+    spans: list[tuple[int, int]] = []
+    stack: list[tuple[int, bool]] = []
+    for m in re.finditer(r"(?m)^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b([^\n]*)", code):
+        kind, cond = m.group(1), m.group(2)
+        versioned = bool(re.search(r"\bRTE_VER(?:SION|_[A-Z]+)\b", cond))
+        if kind in ("if", "ifdef", "ifndef"):
+            stack.append((m.start(), versioned))
+        elif kind == "elif" and stack and versioned:
+            stack[-1] = (stack[-1][0], True)
+        elif kind == "endif" and stack:
+            start, was_versioned = stack.pop()
+            if was_versioned:
+                spans.append((start, m.end()))
+    return spans
+
+
+def inside_condition(code: str, offset: int) -> bool:
+    """True when `offset` sits inside the parentheses of an if/while/for/switch head."""
+    depth = 0
+    for i in range(offset - 1, -1, -1):
+        ch = code[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                if re.search(r"\b(?:if|while|for|switch)\s*$", code[:i]):
+                    return True
+                return inside_condition(code, i)
+            depth -= 1
+        elif ch in ";{}" and depth == 0:
+            return False
+    return False
+
+
+def block_end(code: str, offset: int, limit: int = 1500) -> int:
+    """Offset of the '}' that closes the block containing `offset`, or offset + limit."""
+    depth = 0
+    end = min(len(code), offset + limit)
+    for i in range(offset, end):
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+            if depth < 0:
+                return i
+    return end
+
+
 # --- rules ------------------------------------------------------------------------------
 
 WINDOW_RULES = [
@@ -235,41 +385,40 @@ WINDOW_RULES = [
     ),
 ]
 
-DEPRECATED_RULES = [
-    (
-        "error",
-        "removed-api",
-        r"\brte_kni\w*",
-        "KNI was removed in DPDK 23.11; use virtio-user or the tap PMD",
-    ),
-    (
-        "warning",
-        "removed-api",
-        r"(?:\.|->)q_(?:ipackets|opackets|ibytes|obytes|errors)\b|\bRTE_ETHDEV_QUEUE_STAT_CNTRS\b",
-        "per-queue fields of struct rte_eth_stats were removed in DPDK 25.11; read per-queue counters through xstats (rx_qN_packets)",
-    ),
-    (
-        "info",
-        "deprecated-api",
-        r"\brte_atomic(?:16|32|64)_\w+",
-        "legacy rte_atomicNN_* API is deprecated; use C11 <stdatomic.h> or rte_atomic_*_explicit from rte_stdatomic.h",
-    ),
-    (
-        "info",
-        "deprecated-api",
-        r"\b(?:rte_get_master_lcore|RTE_LCORE_FOREACH_SLAVE|SKIP_MASTER|rte_eal_mp_wait_lcore_slave|CALL_MASTER)\b",
-        "master/slave lcore naming was replaced by main/worker in DPDK 20.11 (rte_get_main_lcore, RTE_LCORE_FOREACH_WORKER, SKIP_MAIN)",
-    ),
-    (
-        "info",
-        "deprecated-api",
-        r"(?<![A-Za-z0-9_])(?:PKT_RX_|PKT_TX_|DEV_RX_OFFLOAD_|DEV_TX_OFFLOAD_|ETH_RSS_|ETH_LINK_SPEED_|ETH_MQ_RX_|ETH_TXQ_FLAGS_)\w+",
-        "pre-21.11 macro names; the current names carry the RTE_ prefix (RTE_MBUF_F_RX_*, RTE_ETH_RX_OFFLOAD_*, RTE_ETH_RSS_*)",
-    ),
-]
+def version_rules(target: str) -> list[tuple[str, str, re.Pattern[str], str]]:
+    """(severity, rule, pattern, message) for every API change dpdk_versions.py records.
+
+    Unavailable in the target (removed, absent, internal) -> error; deprecated in the target ->
+    warning; available in the target but unavailable or deprecated in the other supported branch ->
+    info, so code meant for both branches sees what will break on the other one.
+    """
+    rules = []
+    for ch in dv.API_CHANGES:
+        if not ch.pattern:
+            continue
+        here = dv.status_of(ch, target)
+        others = {b: dv.status_of(ch, b) for b in dv.SUPPORTED if b != target}
+        if here in dv.UNAVAILABLE:
+            rules.append(("error", "removed-api", re.compile(ch.pattern),
+                          f"not available to applications in DPDK {target} ({here}): {ch.note}"))
+        elif here == "deprecated":
+            rules.append(("warning", "deprecated-api", re.compile(ch.pattern),
+                          f"deprecated in DPDK {target}: {ch.note}"))
+        else:
+            worse = {b: s for b, s in others.items() if s in dv.UNAVAILABLE or s == "deprecated"}
+            if worse:
+                where = ", ".join(f"{s} in {b}" for b, s in worse.items())
+                rules.append(("info", "portability-api", re.compile(ch.pattern),
+                              f"fine in DPDK {target}, {where}: {ch.note}"))
+    return rules
 
 
-def scan_source(path: Path, text: str) -> list[Issue]:
+RING_ENQUEUE_RE = re.compile(r"\brte_ring_(?:(?:mp|sp|mp_rts|mp_hts)_)?enqueue(_bulk|_burst)?(?:_elem)?\s*\(")
+FREE_CALL = r"\brte_pktmbuf_free(?:_bulk|_seg)?\s*\(\s*(?:\([^()]*\)\s*)?&?\s*{ident}\b"
+BRANCH_TOKEN_RE = re.compile(r"\b(?:if|else|switch|return|goto|break|continue)\b|\?")
+
+
+def scan_source(path: Path, text: str, target: str = dv.BASELINE) -> list[Issue]:
     issues: list[Issue] = []
     seen: set[tuple[str, int]] = set()
     code = strip_comments_and_strings(text)
@@ -303,25 +452,38 @@ def scan_source(path: Path, text: str) -> list[Issue]:
                 add(severity, start + m.start(), rule, message)
 
     # 3. tx_burst return value discarded, or unsent remainder never freed.
-    for m in re.finditer(r"(?m)^[ \t]*(?:\(void\)\s*)?rte_eth_tx_burst\s*\(", code):
-        add("error", m.start(), "tx-burst-return-ignored",
-            "rte_eth_tx_burst() return value ignored: the driver owns only the packets it reports sent; every unsent mbuf leaks until rx_nombuf climbs under load")
     for m in re.finditer(r"\brte_eth_tx_burst\s*\(", code):
-        block_end = m.end()
-        depth = 0
-        while block_end < len(code) and block_end < m.end() + 1500:
-            ch = code[block_end]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth < 0:
-                    break
-            block_end += 1
-        after = code[m.end() : block_end]
+        if result_ignored(code, m.start()):
+            add("error", m.start(), "tx-burst-return-ignored",
+                "rte_eth_tx_burst() return value ignored: the driver owns only the packets it reports sent; every unsent mbuf leaks until rx_nombuf climbs under load")
+        after = code[m.end() : block_end(code, m.end())]
         if not re.search(r"\brte_pktmbuf_free(?:_bulk|_seg)?\s*\(|\brte_eth_tx_buffer|\brte_mempool_put", after):
             add("info", m.start(), "tx-unsent-not-freed",
                 "no rte_pktmbuf_free() after this rte_eth_tx_burst() in the same block: confirm the unsent remainder (pkts[sent..n-1]) is freed or retried")
+    for m in re.finditer(r"\brte_eth_tx_prepare\s*\(", code):
+        if result_ignored(code, m.start()):
+            add("warning", m.start(), "tx-prepare-return-ignored",
+                "rte_eth_tx_prepare() result ignored: it stops at the first packet the device cannot send (rte_errno); pass only the prepared prefix [0, k) to rte_eth_tx_burst() and give pkts[k..n-1] a policy (count and free, or drop pkts[k] and prepare the rest again)")
+
+    # 3b. Ring enqueue: result discarded, or the object freed after a handoff that may have succeeded.
+    for m in RING_ENQUEUE_RE.finditer(code):
+        name = m.group(0).rstrip("( \t\r\n")
+        if result_ignored(code, m.start()):
+            what = "the objects it did not take" if m.group(1) == "_burst" else "a failed enqueue's objects (the producer still owns them)"
+            add("warning", m.start(), "ring-enqueue-return-ignored",
+                f"{name}() result ignored: {what} are leaked or handed over twice; check it, and free or retry only what was not enqueued")
+        if m.group(1) or inside_condition(code, m.start()):
+            continue  # bulk/burst: freeing the remainder afterwards is right; in a condition the branch decides
+        call = next((args for _, args in find_calls(code[m.start():], name)), None)
+        ident = base_identifier(call[1]) if call and len(call) > 1 else None
+        if not ident:
+            continue
+        stmt_end = statement_end(code, m.end())
+        stop = block_end(code, stmt_end, 600)
+        free = re.search(FREE_CALL.format(ident=re.escape(ident)), code[stmt_end:stop])
+        if free and not BRANCH_TOKEN_RE.search(code[stmt_end : stmt_end + free.start()]):
+            add("warning", stmt_end + free.start(), "free-after-enqueue",
+                f"'{ident}' is freed right after {name}() with no branch on its result: after a successful enqueue the consumer owns it (use-after-free, double free). Free it only when the enqueue failed")
 
     # 4. Mempool and queue setup arguments.
     pool_calls = [
@@ -349,9 +511,10 @@ def scan_source(path: Path, text: str) -> list[Issue]:
                     f"{name}() with socket_id 0 literally; use rte_eth_dev_socket_id(port)")
 
     # 5. Unchecked mbuf manipulation and allocation results.
-    for m in re.finditer(r"(?m)^[ \t]*(?:\(void\)\s*)?rte_pktmbuf_(append|prepend|adj|trim)\s*\(", code):
-        add("warning", m.start(), "unchecked-pktmbuf-op",
-            f"rte_pktmbuf_{m.group(1)}() result ignored: it returns NULL/-1 when there is not enough room, without modifying the mbuf")
+    for m in re.finditer(r"\brte_pktmbuf_(append|prepend|adj|trim)\s*\(", code):
+        if result_ignored(code, m.start()):
+            add("warning", m.start(), "unchecked-pktmbuf-op",
+                f"rte_pktmbuf_{m.group(1)}() result ignored: it returns NULL/-1 when there is not enough room, without modifying the mbuf")
     for m in re.finditer(r"\b([A-Za-z_]\w*)\s*=\s*rte_pktmbuf_(append|prepend|adj|alloc|clone|copy)\s*\(", code):
         ident, fn = m.group(1), m.group(2)
         following = code[m.end() : m.end() + 400]
@@ -419,10 +582,34 @@ def scan_source(path: Path, text: str) -> list[Issue]:
         add("info", m.start(), "offload-hardcoded",
             "offloads requested without consulting rte_eth_dev_info_get(): an unsupported offload fails configure, or knocks the PMD off its vector path")
 
-    # 11. Deprecated and removed APIs.
-    for severity, rule, pattern, message in DEPRECATED_RULES:
-        for m in re.finditer(pattern, code):
-            add(severity, m.start(), rule, message)
+    # 11. Deprecated, removed and branch-specific APIs for the target version (dpdk_versions.py).
+    # Inside an RTE_VERSION conditional each branch is meant for one version: report it as info.
+    guarded = version_guarded_spans(code)
+
+    def is_guarded(offset: int) -> bool:
+        return any(start <= offset < end for start, end in guarded)
+
+    guard_note = ("inside an RTE_VERSION conditional: check that this branch is the one compiled for "
+                  "DPDK {target} and that the other branch suits the other version")
+    for severity, rule, pattern, message in version_rules(target):
+        for m in pattern.finditer(code):
+            if is_guarded(m.start()):
+                add("info", m.start(), "version-guarded", guard_note.format(target=target) + f" ({message})")
+            else:
+                add(severity, m.start(), rule, message)
+    for ch in dv.API_CHANGES:
+        if not ch.arity:
+            continue
+        name = ch.symbols[0]
+        want = ch.arity.get(target)
+        for offset, args in find_calls(code, name):
+            if is_guarded(offset):
+                add("info", offset, "version-guarded", guard_note.format(target=target) + f" ({ch.note})")
+            elif want is not None and len(args) != want:
+                add("error", offset, "api-signature",
+                    f"{name}() takes {want} arguments in DPDK {target}, this call passes {len(args)}: {ch.note}")
+            elif any(n != len(args) for b, n in ch.arity.items() if b != target):
+                add("info", offset, "portability-api", f"{name}(): {ch.note}")
 
     return issues
 
@@ -545,6 +732,57 @@ int main(int argc, char **argv)
 """
 
 
+# Regression samples: (name, source, target, rules that must fire, rules that must not fire).
+REGRESSIONS = [
+    ("tx_burst assigned on the line before the call",
+     "void f(uint16_t p, uint16_t q, struct rte_mbuf **b, uint16_t k)\n{\n\tunsigned n =\n"
+     "\t    rte_eth_tx_burst(p,q,b,k);\n\trte_pktmbuf_free_bulk(b+n,k-n);\n}\n",
+     "25.11", set(), {"tx-burst-return-ignored"}),
+    ("tx_burst behind a cast, a return and an if",
+     "uint16_t a(void) { uint16_t n = (uint16_t)rte_eth_tx_burst(0, 0, b, k); return n; }\n"
+     "uint16_t c(void) { return rte_eth_tx_burst(0, 0, b, k); }\n"
+     "void d(void) { if (go) rte_eth_tx_burst(0, 0, b, k); }\n",
+     "25.11", {"tx-burst-return-ignored"}, set()),
+    ("enqueue result ignored, then the object freed",
+     "void g(struct rte_ring *r, struct rte_mbuf *m)\n{\n\trte_ring_enqueue(r,m);\n\trte_pktmbuf_free(m);\n}\n",
+     "25.11", {"ring-enqueue-return-ignored", "free-after-enqueue"}, set()),
+    ("enqueue result stored, then the object freed anyway",
+     "void g(struct rte_ring *r, struct rte_mbuf *m)\n{\n\tint ret = rte_ring_sp_enqueue(r, (void *)m);\n"
+     "\trte_pktmbuf_free(m);\n\t(void)ret;\n}\n",
+     "25.11", {"free-after-enqueue"}, {"ring-enqueue-return-ignored"}),
+    ("free only when the enqueue failed",
+     "void g(struct rte_ring *r, struct rte_mbuf *m)\n{\n\tif (unlikely(rte_ring_sp_enqueue(r, m) != 0))\n"
+     "\t\trte_pktmbuf_free(m);\n}\n"
+     "void h(struct rte_ring *r, struct rte_mbuf **p, unsigned n)\n{\n"
+     "\tunsigned k = rte_ring_sp_enqueue_burst(r, (void **)p, n, NULL);\n\trte_pktmbuf_free_bulk(&p[k], n - k);\n}\n",
+     "25.11", set(), {"free-after-enqueue", "ring-enqueue-return-ignored"}),
+    ("tx_prepare result ignored",
+     "void t(void) { rte_eth_tx_prepare(0, 0, pkts, n); uint16_t s = rte_eth_tx_burst(0, 0, pkts, n); (void)s; }\n",
+     "25.11", {"tx-prepare-return-ignored"}, set()),
+    ("names that are not DPDK macros",
+     "struct rte_ring *r = rte_ring_create(\"r\", 1024, 0, RTE_RING_F_EXACT_SZ);\n"
+     "int ind = RTE_MBUF_INDIRECT(m);\n",
+     "25.11", {"removed-api"}, set()),
+    ("25.11 target: legacy atomics and barriers are deprecated, removed in 26.11",
+     "rte_atomic64_t g; void x(void) { rte_atomic64_inc(&g); rte_smp_wmb(); }\n"
+     "void y(char *n) { rte_eth_dev_get_name_by_port(0, n); }\n",
+     "25.11", {"deprecated-api"}, {"removed-api", "api-signature"}),
+    ("26.11 target: the same code no longer builds",
+     "rte_atomic64_t g; void x(void) { rte_atomic64_inc(&g); rte_smp_wmb(); }\n"
+     "void y(char *n) { rte_eth_dev_get_name_by_port(0, n); }\n",
+     "26.11", {"removed-api", "api-signature"}, set()),
+    ("an RTE_VERSION guard covering both branches is not an error on either",
+     "#include <rte_version.h>\n#if RTE_VERSION >= RTE_VERSION_NUM(26, 11, 0, 0)\n"
+     "#define PORT_NAME(p, b) rte_eth_dev_get_name_by_port((p), (b), sizeof(b))\n#else\n"
+     "#define PORT_NAME(p, b) rte_eth_dev_get_name_by_port((p), (b))\n#endif\n"
+     "#if RTE_VERSION < RTE_VERSION_NUM(26, 11, 0, 0)\nstatic rte_atomic64_t legacy;\n#endif\n",
+     "26.11", {"version-guarded"}, {"api-signature", "removed-api"}),
+    ("26.11-only API used with a 25.11 target",
+     "int s = rte_cpu_socket_id(3); unsigned q = RTE_DIV_ROUND_UP(a, b);\n",
+     "25.11", {"removed-api"}, set()),
+]
+
+
 def self_test() -> int:
     bad = scan_source(Path("bad.c"), BAD_SAMPLE)
     good = scan_source(Path("good.c"), GOOD_SAMPLE)
@@ -558,6 +796,16 @@ def self_test() -> int:
     print(f"good sample: {len(good)} hits (warnings/errors: {len(unexpected_good)})")
     for issue in unexpected_good:
         print(f"  UNEXPECTED {issue.severity} line {issue.line} [{issue.rule}] {issue.message}")
+    for name, source, target, must, must_not in REGRESSIONS:
+        rules = {i.rule for i in scan_source(Path("r.c"), source, target)}
+        passed = must <= rules and not (must_not & rules)
+        ok = ok and passed
+        print(f"  {'PASS' if passed else 'FAIL'} {name}" + ("" if passed else f" (got {sorted(rules)})"))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        code = main(["--fail-on", "error", "no-such-path-for-the-self-test"])
+    passed = code == 2
+    ok = ok and passed
+    print(f"  {'PASS' if passed else 'FAIL'} a path that does not exist is a usage error (exit {code})")
     print("self-test PASS" if ok else "self-test FAIL")
     return 0 if ok else 2
 
@@ -568,6 +816,8 @@ def self_test() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Heuristic DPDK dataplane code scanner (candidates, not verdicts).")
     parser.add_argument("paths", nargs="*", type=Path, help="files or directories to scan")
+    parser.add_argument("--dpdk", default=dv.BASELINE,
+                        help=f"target DPDK branch: {' or '.join(dv.SUPPORTED)} (default {dv.BASELINE})")
     parser.add_argument("--fail-on", choices=["none", "error", "warning", "info"], default="none",
                         help="exit 1 when an issue at this severity or higher is found")
     parser.add_argument("--self-test", action="store_true", help="run the built-in samples and exit")
@@ -577,21 +827,34 @@ def main(argv: list[str]) -> int:
         return self_test()
     if not args.paths:
         parser.error("give at least one path, or --self-test")
+    try:
+        target = dv.supported_branch(args.dpdk)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
-    files = iter_files(args.paths)
+    files, missing = iter_files(args.paths)
+    if missing:
+        for path in missing:
+            print(f"error: no such file or directory: {path.as_posix()}", file=sys.stderr)
+        return 2
     issues: list[Issue] = []
+    skipped: list[Path] = []
     for path in files:
         text = read_text(path)
         if text is None:
+            skipped.append(path)
             continue
-        issues.extend(scan_source(path, text))
+        issues.extend(scan_source(path, text, target))
 
     for issue in sorted(issues, key=lambda i: (i.path.as_posix(), i.line, -SEVERITY_RANK[i.severity])):
         print(f"{issue.severity.upper()} {issue.path.as_posix()}:{issue.line} [{issue.rule}] {issue.message}")
+    for path in skipped:
+        print(f"SKIPPED {path.as_posix()}: unreadable or binary")
     counts = {s: sum(1 for i in issues if i.severity == s) for s in SEVERITY_RANK}
-    print(f"Scanned {len(files)} files; {len(issues)} candidates "
+    print(f"Scanned {len(files) - len(skipped)} of {len(files)} files for DPDK {target}; {len(issues)} candidates "
           f"({counts['error']} error, {counts['warning']} warning, {counts['info']} info). "
-          "Read the code around each hit before reporting it.")
+          "Read the code around each hit before reporting it; zero hits proves nothing.")
 
     if args.fail_on == "none":
         return 0

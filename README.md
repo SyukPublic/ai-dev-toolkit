@@ -28,7 +28,7 @@ Then install a plugin:
 | [research-tools](plugins/research-tools/README.md) | `researcher` — read-only codebase/web investigation with structured reports; `brainstormer` — pre-decision option exploration with a ranked decision matrix | — |
 | [architecture-review](plugins/architecture-review/README.md) | `architecture-reviewer` — read-only layering/dependency-direction auditor | engineering-paved-path |
 | [sdd-engineering](plugins/sdd-engineering/README.md) | Spec-driven development workflow: spec → plan → implement → verify → retro; starts from a request or from an imported external specification | all three above |
-| [dataplane-engineering](plugins/dataplane-engineering/README.md) | `dpdk-dataplane-engineering` — DPDK dataplane C/C++ engineering: hot-path code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning; three read-only helper scripts | — |
+| [dataplane-engineering](plugins/dataplane-engineering/README.md) | `dpdk-dataplane-engineering` — DPDK dataplane C/C++ engineering for the 25.11 and 26.11 LTS releases: hot-path code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning, porting between the two; four read-only helper scripts | — |
 | [cpp-engineering](plugins/cpp-engineering/README.md) | `cpp-style` — general style for modern C++ (C++20): naming, interfaces, ownership and lifetime, errors, C++20 features and their border to C++23, style review; the project's own rules come first | — |
 | [python-engineering](plugins/python-engineering/README.md) | `python-style` — general Python style (3.12+): naming, annotations, interfaces, exceptions, resources and outside input, asyncio and threads, what is newer than 3.12, style review; the project's own rules come first | — |
 
