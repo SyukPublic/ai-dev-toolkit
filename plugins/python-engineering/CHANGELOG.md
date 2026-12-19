@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.3 - 2026-12-19
+
+Weaknesses of `claude-haiku-4-5` with the skill that had been there since 1.0.0. In each one the model
+found the right place and stated a wrong consequence of its own.
+
+- Money: `SKILL.md` now says that `Decimal * float` raises `TypeError` and that a float which arrives
+  is converted with `Decimal(str(x))`; the review checklist says the same. Haiku had reported the
+  mixed product in `total()` as a "loss of precision", so the review with project rules failed in
+  every run. On the same day, 5 runs each: 0/5 with the 1.0.2 text; with this rule 11 of 13 runs over
+  three series.
+- Python 3.12: an f-string may reuse its own quotes and hold a backslash inside `{}` (PEP 701). Haiku
+  had called such an f-string a syntax error and rewritten it. It now keeps it in 7 of 8 runs over
+  two series, against 1 of 5 with the 1.0.2 text.
+- The `What is not 3.12` table gives the consequence of the two 3.14 forms on older versions:
+  `NameError` on import for an unquoted annotation that names a class defined further down, and
+  `SyntaxError` for `except A, B:`.
+- Known limit, not fixed: haiku never reports the unquoted forward reference in the version case (0 of
+  27 runs, through five texts, one of them a bullet with its own example, which was taken out again
+  because it changed nothing); `claude-sonnet-5` reports it in 8 of 9. Haiku also tends to call
+  `except A, B:` "Python 2 syntax" instead of 3.14.
+- Evals: the grounding gate of the review without project rules looked for the names `add_order` and
+  `schedule_reports`, but the skill asks for `file:line`, and a review written that way does not name
+  `schedule_reports`. The gate stopped 7 haiku reviews before the judge, 2 of them on 1.0.0. Judged
+  afterwards, each of the 7 passes all six practices, so that case had understated haiku since 1.0.0.
+  Each slot now also takes `batches` or `lambda`. Of the 24 recorded reviews, the new gate stops 2,
+  both without the skill and both missing the lambda bug.
+- Checked: the reference checker passes (3.12 and 3.15, `mypy --strict`, ruff), with the two 3.14
+  forms and `Decimal * float` added to its version checks on 3.12-3.15. All eight cases with this text
+  on haiku, 3 runs each: the other cases score as before. On `claude-sonnet-5`, 3 runs each, both
+  changed cases pass 3/3.
+
 ## 1.0.2 - 2026-12-19
 
 The restraint problem left open in 1.0.1.

@@ -32,7 +32,7 @@ Go through the path of every error, every resource and every piece of shared sta
 | Each parser of outside data | Is it the parser of the format, with a size limit, and are the fields checked after it? `ast.literal_eval` is no parser for outside data: a short input can exhaust memory or the stack. |
 | Each conversion of outside text | Does `int()`, `float()` or `\d` accept more than the format allows? Does an `isinstance(x, int)` let `True` through? |
 | Each exception message and log line | Does it quote outside data: a request body, a token, personal data? |
-| Each arithmetic on money | `Decimal` throughout, never mixed with `float`? |
+| Each arithmetic on money | `Decimal` throughout, never mixed with `float` (`Decimal * float` raises `TypeError`)? |
 | Each datetime | Aware or naive? Are both compared? |
 | Each slice, `range` and index | Is the last element, the last batch, the empty input handled? |
 | Each `is` | Is it used for `None`, `True`, `False` or a sentinel only, not for a string or a number? |
