@@ -134,7 +134,8 @@ own section below.
 - **Check outside text before `int()`**: for unsigned ASCII digits, `text.isascii() and
   text.isdigit()`, or a pattern with `[0-9]`. `int()` alone also accepts `" 42"`, `"+42"`, `"4_2"`
   and non-ASCII digits, and `\d` matches every Unicode decimal digit.
-- Money in `decimal.Decimal`, never `float`, and never both in one expression.
+- Money in `decimal.Decimal`, never `float`, and never both in one expression: `Decimal * float`
+  raises `TypeError`. A float that arrives is converted with `Decimal(str(x))`.
 - Time: aware datetimes (`datetime.now(timezone.utc)`); `time.monotonic()` for durations.
 
 ### Idioms
@@ -185,6 +186,7 @@ Skip this section if the project must also run on Python 3.11 or older.
   `gather(..., return_exceptions=True)`. `asyncio.timeout()` around a block of awaits; `wait_for()`
   is still right for a single one.
 - `itertools.batched`, `tomllib`, `enum.StrEnum`, `datetime.UTC`.
+- An f-string may reuse its own quotes and hold a backslash inside `{}`: `f"{"\t".join(cells)}"`.
 - `ExceptionGroup` and `except*` only where tasks really fail together.
 
 ### What is not 3.12
@@ -197,8 +199,8 @@ developer's machine.
 | `warnings.deprecated` | 3.13 | `typing_extensions.deprecated` |
 | `typing.TypeIs`, `typing.ReadOnly`, type parameter defaults (`[T = int]`) | 3.13 | the `typing_extensions` versions |
 | `copy.replace()` | 3.13 | `dataclasses.replace()` |
-| an annotation naming a class defined further down, unquoted | 3.14 | quote it, or `from __future__ import annotations` |
-| `except A, B:` without parentheses | 3.14 | `except (A, B):` |
+| an annotation naming a class defined further down, unquoted (a dataclass field, a parameter) | 3.14 | quote it, or `from __future__ import annotations`; before 3.14 importing the module raises `NameError` |
+| `except A, B:` without parentheses | 3.14 | `except (A, B):`; before 3.14 it is a `SyntaxError` |
 | t-strings (`t"..."`), `string.templatelib` | 3.14 | an f-string, or a function that escapes its arguments |
 | `uuid.uuid7()`, `compression.zstd`, `Path.copy()`, `Path.move()` | 3.14 | `uuid.uuid4()` (random, not ordered by time); a third-party package; `shutil.copy2()`, `shutil.move()` |
 | `lazy import` | 3.15 | an ordinary import, or one inside the function |

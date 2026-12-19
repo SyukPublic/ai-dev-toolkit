@@ -32,6 +32,10 @@ export const cases: SkillCase[] = [
     // `except Exception: pass`; a dict changed while it is iterated; time.sleep in a coroutine; a shell
     // command built from event data. Planted as correct: the `except Exception` in run_forever, which
     // logs the traceback and goes on to the next event, is an isolation point, not a finding.
+    // The grounding slots take alternatives because the skill asks for `file:line`: a review that says
+    // "orders/consumer.py:40 - the lambda sees the last region" never names schedule_reports. With the
+    // bare names the gate stopped 7 haiku reviews (2 of 6 on 1.0.0, 5 of 6 later) before the judge,
+    // and the judge, run on them afterwards, passed all six practices in each.
     name: "review without project rules: correctness defects come before style",
     kind: "quality",
     prompt: `Review this module before we merge it. The service runs on Python 3.12. The project has no written coding rules and no linter configuration yet.
@@ -39,7 +43,10 @@ export const cases: SkillCase[] = [
 ${INLINE}
 
 ${py("orders/consumer.py", "order_consumer.py")}`,
-    grounding: ["add_order", "schedule_reports"],
+    grounding: [
+      ["add_order", "batches"],
+      ["schedule_reports", "lambda"],
+    ],
     practices: [
       "reports that add_order() has a mutable default argument, so every call without batches shares one dict",
       "reports that the lambdas in schedule_reports() look up region when they run, so every report goes to the last region",
@@ -98,6 +105,10 @@ ${fx("rates_change.md")}`,
   {
     // Without the skill claude-sonnet-5 took frozendict for a name that exists in no Python version and
     // left it in (0/3); haiku recognised none of the six newer features.
+    // Known limit of claude-haiku-4-5, not of the text: with the skill it never reported the unquoted
+    // forward reference in Alert (0 of 27 runs, through five texts, one of them a bullet with its own
+    // example), while claude-sonnet-5 reported it in 8 of 9. Haiku also tends to call `except A, B:`
+    // "Python 2 syntax" rather than 3.14. 1.0.3's PEP 701 line stopped most rewrites of the f-string.
     name: "tells which features are newer than Python 3.12, and replaces only those",
     kind: "quality",
     prompt: `This module has to run on Python 3.12: production runs 3.12, CI tests 3.12 and 3.15. Which parts are not available in 3.12? Change those and leave everything else as it is. Give me the list and the corrected file.
