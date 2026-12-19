@@ -260,6 +260,14 @@ the judge have no tools because `runClaude` passes `tools: []` (pinned by
 `RemoteTrigger`, `Cron*`). `WebSearch`/`WebFetch` are deliberately NOT blocked — `researcher`
 depends on them.
 
+Every session also runs with auto-memory off (`memoryIsolation` in `src/runtime/run-claude.ts`:
+`settings.autoMemoryEnabled: false` plus `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, pinned by
+`src/runtime/no-memory.test.ts`, checked end to end by `evals/memory-isolation.eval.ts`).
+`settingSources: []` keeps out CLAUDE.md and settings but not `~/.claude/projects/<cwd>/memory/MEMORY.md`,
+and the skill tier and the judge start in the repo, so until 2026-12-18 they carried the maintainer's
+memory of this repo; a memory line can be the answer key of a case. Rows recorded before that may
+carry it.
+
 **That list is a denylist of names, and a tool the CLI adds is unblocked until someone adds its
 name.** This has already cost real files: `Bash` was blocked and `Monitor` was not, and Monitor
 runs a `command` "in the same shell environment as Bash" — so a workflow-tier session wrote eleven

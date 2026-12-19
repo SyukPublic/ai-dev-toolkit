@@ -234,6 +234,12 @@ needed).
 - Tool tiers run inside the throwaway temp workspace, not this repo.
 - Sessions that are granted no tools (the skill tier and the judge) get `tools: []`, which removes
   them. `allowedTools: []` alone does not: under `bypassPermissions` it means every tool.
+- No session sees the auto-memory of whoever runs the evals: `runClaude` sends
+  `settings.autoMemoryEnabled: false` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. `settingSources: []`
+  alone does not keep out `~/.claude/projects/<cwd>/memory/MEMORY.md`, and the skill tier and the
+  judge start in this repo. Pinned by `src/runtime/no-memory.test.ts`; `memory-isolation.eval.ts`
+  plants a canary memory and checks that a session without the isolation sees it and a harness
+  session does not. Rows recorded before 2026-12-18 may carry the maintainer's memory.
 - On the subscription backend, any `ANTHROPIC_API_KEY` in the environment is removed from the
   child process so eval runs never silently bill API tokens.
 
