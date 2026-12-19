@@ -112,6 +112,22 @@ export function assembleText(textParts: string[], resultText: string): string {
 export const noToolsOption = (allowedTools: string[]): Pick<Options, "tools"> =>
   allowedTools.length === 0 ? { tools: [] } : {};
 
+/**
+ * Keeps the auto-memory of whoever runs the evals out of every session, on every tier.
+ *
+ * `settingSources: []` does not: the CLI loads `~/.claude/projects/<cwd>/memory/MEMORY.md` on its own,
+ * and the skill tier and the judge start in the repository, where that is the maintainer's memory of
+ * this very repo. Measured, sessions quoted it ("This matches your 2026-12-18 audit decision in
+ * memory"), and a memory line can be the answer key of a case. A `git worktree` loads the same memory.
+ * Two switches, either one enough on its own (each was measured alone): the setting, typed in the SDK,
+ * and the environment variable, so that a CLI which drops one of them still has the other. With memory
+ * off, as the SDK documents the setting, a session also writes nothing into that directory.
+ */
+export const memoryIsolation = (): Pick<Options, "settings" | "env"> => ({
+  settings: { autoMemoryEnabled: false },
+  env: { ...subscriptionEnv(), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+});
+
 /** Run one headless Claude turn-loop and extract what it ACTUALLY did (not its prose). */
 export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<Result> {
   const allowedTools = opts.allowedTools ?? [];
@@ -143,7 +159,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     cwd: opts.cwd ?? REPO_ROOT,
     // Default: do NOT load on-disk config — isolates the injected artifact. workflowTask overrides.
     settingSources: opts.settingSources ?? [],
-    env: subscriptionEnv(),
+    ...memoryIsolation(),
   };
 
   const textParts: string[] = [];
