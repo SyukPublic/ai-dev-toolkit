@@ -34,8 +34,11 @@ query or `eval` built from outside data. Report those whoever approved them.
 - **Read a neighbouring file** for naming, imports, docstring format, error handling and how paths
   and text are handled.
 - If you cannot see these, state the assumption in one line and go on.
-- **Change only what the task needs.** Do not reformat, rename, annotate or modernize lines you
-  would not touch otherwise; offer it as a separate change. Renaming a public name is an API change.
+- **Change only what the task needs.** A fix changes the lines the bug needs, and the function keeps
+  the form of its signature: no annotation or type comment it did not have, even where the rest of
+  the file has them and the project's Python would allow it. Do not reformat, rename, annotate or
+  modernize other lines. Name a newer form in one sentence at the end, without code, as a separate
+  change. Renaming a public name is an API change.
 
 | Task | Read |
 | --- | --- |
@@ -88,8 +91,8 @@ own section below.
 
 ### Types
 
-- Annotate every signature in new code. In an old file without annotations, a function you fix stays
-  without them, and the rest of the file is not annotated in passing.
+- Annotate every signature in new code. In existing code, a function you fix keeps the form of its
+  signature, and nothing else is annotated in passing; type comments stay type comments.
 - `X | None`, `list[str]`, `dict[str, int]`; abstract types from `collections.abc`. Not
   `typing.Optional`, `List`, `Dict` in new code.
 - `Any` only where data enters from outside, and narrow it at once; `object` for "anything at all".
@@ -228,9 +231,10 @@ Go through the code **and the advice** you are about to give, fixes in a review 
 - **Does every signature follow the project's rules?** Where functions return a result object, the
   fix does too; where docstrings use reST fields or imports name modules, so does your code. Do not
   offer the skill's default as an alternative.
-- **Is every changed line needed by the task?** A fix shows the changed function, not the file. It
-  keeps the form of the file: no annotations where the file has none, `os.path`, `%` formatting and
-  type comments where the file uses them. Modernizing is a separate suggestion, in words.
+- **Is every changed line needed by the task?** A fix shows the changed function, not the file, in
+  the form it had: no annotation or type comment it did not have, and `os.path`, `%` formatting and
+  type comments where the file uses them. A newer form is at most one sentence, in words, offered as
+  a separate change.
 
 Before you say it is done:
 

@@ -1,7 +1,7 @@
 {
   "name": "python-engineering",
   "displayName": "Python Engineering",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "General Python style skill for Python 3.12 and newer: naming, imports, type annotations, interfaces, dataclasses, exceptions, resources and outside input, asyncio and threads, docstrings, ruff and mypy, and style review that puts the project's own rules first",
   "author": { "name": "Roman Halas" },
   "license": "MIT",

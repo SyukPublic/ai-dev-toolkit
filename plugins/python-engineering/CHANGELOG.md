@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.2 - 2026-12-19
+
+The restraint problem left open in 1.0.1.
+
+- With the skill, `claude-haiku-4-5` annotated the one function it fixed in old-style code in about
+  half the runs; without the skill it never did. In the eval's file two functions carry type comments,
+  so the model read the file as annotated and "an old file without annotations" did not apply.
+  `SKILL.md` and `interfaces-and-types.md` now say that a function you fix in existing code keeps the
+  form of its signature: no annotation or type comment it did not have, whatever the rest of the file
+  has, and type comments stay type comments. A newer form gets one sentence, without code, as a
+  separate change; in 1.0.1 "a separate suggestion" came back as an optional block holding the
+  annotated function.
+- The restraint eval case now needs all four practices. At 0.6 it passed runs that annotated the
+  function. Its third practice now says that showing the fixed function alone passes, because a judge
+  once failed exactly that answer.
+- Measured on `claude-haiku-4-5` the same day, 5 runs each. The restraint case passes 5/5 with this
+  text, 2/5 with the 1.0.1 text and 3/3 without the skill. In 13 runs with the new rule (three series,
+  two wordings) the model added no annotation. The `ast.literal_eval` case did not move: 4 of 8 runs
+  pass with either text. All eight cases with this text, 3 runs each: the other cases score as they did
+  on 1.0.0 and 1.0.1. Two weaknesses known since 1.0.0 remain: `Decimal * float` in the review with
+  project rules, and `except A, B:` and the forward reference in the version case. On
+  `claude-sonnet-5`, 3 runs each: the restraint case passes 3/3, and the new-project case still
+  annotates every signature (3/3).
+
 ## 1.0.1 - 2026-12-19
 
 Fixes from an external audit of 1.0.0. Every defect below was reproduced on CPython 3.12.16 and 3.15.3

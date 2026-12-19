@@ -135,7 +135,9 @@ assert split_key("eu/orders").tail == "orders"
 
 - **In new code every signature is annotated**, private functions included. Local variables only
   where the checker cannot infer the type (an empty container, a `None` that becomes something).
-- In an old file without annotations, a small fix adds none. Annotating the file is a change of its own.
+- In existing code, a function you fix keeps the form of its signature: no annotation or type comment
+  it did not have, even where other functions of the file have them. Type comments stay type
+  comments. Annotating the file is a change of its own.
 - **`object` means "any value, and I will check"; `Any` switches the checker off.** Use `Any` only
   where data enters untyped (parsed JSON, a library without stubs), and narrow it at once.
 
