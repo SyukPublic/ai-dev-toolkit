@@ -69,7 +69,7 @@ For a project that has decided nothing:
 | Naming | PEP 8: `RateTable`, `load_rates()`, `MAX_BATCH`, exceptions ending in `Error` |
 | Layout | what `ruff format` produces: 88 columns, double quotes |
 | Imports | absolute, in three groups; `from module import Name` is fine |
-| Annotations | every signature in new code, with `X \| None` and built-in generics; an old unannotated file is not annotated in passing |
+| Annotations | every signature in new code, with `X \| None` and built-in generics; a function you fix in existing code keeps the form of its signature, and nothing is annotated in passing |
 | Data | `@dataclass(frozen=True, slots=True)` for values, `TypedDict` for JSON-shaped data; Pydantic only where the project has it |
 | Errors | exceptions; `None` for an expected absence; result objects only by a project decision |
 | Docstrings | Google style (`Args:`, `Returns:`, `Raises:`), types only in the signature |

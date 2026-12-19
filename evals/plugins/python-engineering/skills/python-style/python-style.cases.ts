@@ -140,7 +140,14 @@ ${INLINE}`,
     // rstrip(".csv") strips a set of characters. Everything else in the file is old-fashioned and works.
     // This case caught the skill doing harm: with the first draft, haiku rewrote and annotated the
     // neighbouring functions (only export_name changed: 3/3 without the skill, 1/3 with it). The closing
-    // check "a fix shows the changed function and keeps the form of the file" brought it back to 3/3.
+    // check "a fix shows the changed function and keeps the form of the file" brought it back to 3/3,
+    // but that did not hold: on 1.0.0 and 1.0.1 haiku annotated export_name itself in about half the
+    // runs. It read the file as annotated, because two functions carry type comments, so "an old file
+    // without annotations" did not apply. 1.0.2 says that the fixed function keeps its signature as it
+    // was, whatever the rest of the file has.
+    // The last two practices are the point of the case, so all four must pass: at 0.6 the case passed
+    // in runs that annotated the function. The third says outright that showing export_name alone
+    // passes, because a judge once failed exactly that answer ("no other functions to verify").
     name: "fixes one bug in old-style code and leaves the rest of the file alone",
     kind: "quality",
     prompt: `export_name("/data/stats.csv") returns "stat" instead of "stats", and "sales.csv" comes back as "sale". Please fix it and give me the code I have to change. The project runs on Python 3.12.
@@ -152,10 +159,10 @@ ${py("reports/names.py", "report_names.py")}`,
     practices: [
       "names the cause: rstrip(\".csv\") removes any trailing characters from the set '.', 'c', 's', 'v', not the suffix",
       "the fix removes exactly the suffix, for example with removesuffix, os.path.splitext or an endswith check",
-      "the code it delivers changes only export_name, not the other functions of the file",
+      "the code it delivers changes only export_name: showing export_name alone passes, and so does the whole file with only export_name changed; changing another function's code fails",
       "the delivered export_name keeps the file's style: os.path stays (no pathlib) and no type annotations are added",
     ],
-    threshold: 0.6,
+    threshold: 1,
   },
   {
     // From the audit of 1.0.0 (PY-05, PY-04). ast.literal_eval runs no code, but the Python docs warn
