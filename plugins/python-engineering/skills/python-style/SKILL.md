@@ -29,6 +29,8 @@ query or `eval` built from outside data. Report those whoever approved them.
 - **Find the oldest Python the code must run on**: `requires-python`, the ruff `target-version`,
   the mypy `python_version`, the CI matrix, the `python:` image. Code and advice must work on that
   version. If it is older than 3.12, skip the section "With Python 3.12". Do not raise it on your own.
+  If two sources disagree (`requires-python` says 3.12, the image runs 3.11), name both and write
+  for the older one.
 - **Read a neighbouring file** for naming, imports, docstring format, error handling and how paths
   and text are handled.
 - If you cannot see these, state the assumption in one line and go on.
@@ -37,7 +39,7 @@ query or `eval` built from outside data. Report those whoever approved them.
 
 | Task | Read |
 | --- | --- |
-| Parameters, return values, annotations, dataclasses, classes, modules, docstrings | [references/interfaces-and-types.md](${CLAUDE_SKILL_DIR}/references/interfaces-and-types.md) |
+| Parameters, return values, annotations, dataclasses, classes, modules, stub files (`.pyi`), docstrings | [references/interfaces-and-types.md](${CLAUDE_SKILL_DIR}/references/interfaces-and-types.md) |
 | Exceptions, logging, files, subprocesses, time, money, parsing outside input | [references/errors-and-resources.md](${CLAUDE_SKILL_DIR}/references/errors-and-resources.md) |
 | asyncio, threads, processes | [references/concurrency.md](${CLAUDE_SKILL_DIR}/references/concurrency.md) |
 | What each Python version adds, and what to use on an older one | [references/python-versions.md](${CLAUDE_SKILL_DIR}/references/python-versions.md) |
@@ -70,7 +72,9 @@ own section below.
 - Absolute imports, in three groups: standard library, third party, the project. Importing a name
   (`from decimal import Decimal`) is fine. No `import *`.
 - A module does no work at import time beyond definitions: no I/O, no network, no logging setup.
-- An import needed only for an annotation and causing a cycle goes under `if TYPE_CHECKING:`.
+- An import needed only for an annotation and causing a cycle goes under `if TYPE_CHECKING:`. Until
+  3.14 annotations are evaluated when `def` runs: quote the ones that use that name, or put
+  `from __future__ import annotations` at the top, or importing the module raises `NameError`.
 
 ### Functions and interfaces
 
@@ -100,6 +104,9 @@ own section below.
   callers must tell failures apart gets its own exception classes, with a common base.
 - An expected absence returns `None` (like `dict.get`) when it is common, or raises `KeyError` /
   `LookupError` when it is a surprise. Result objects only by a project decision.
+- A message says what is wrong and what was expected: the field, the line, the form. It quotes
+  outside data only from a field that is safe to show; never a request body, a token or personal
+  data, which `logger.exception` carries into the log.
 - Catch the narrowest exception, around the smallest block. Translate with
   `raise NewError(...) from err`; re-raise with a bare `raise`.
 - **No bare `except:`; `except Exception` only at an isolation boundary** (a worker loop, a request
@@ -111,15 +118,19 @@ own section below.
 
 ### Resources and outside data
 
-- Every file, lock, socket, connection and temporary directory is opened in a `with`.
+- Every file, lock, socket, connection and temporary directory is opened in a `with` that releases
+  it. `with sqlite3.connect(...)` only ends a transaction; `contextlib.closing()` closes the
+  connection. Close only what you opened.
 - Text files: `open(path, encoding="utf-8")`. Before 3.15 the default is the locale's encoding
-  (cp1252 on many Windows machines).
+  (cp1252 on many Windows machines), and on 3.15 UTF-8 mode can be turned off.
 - `subprocess.run([...], check=True, timeout=...)` with an argument list. Never `shell=True` with
   data in the command. SQL with parameters, never with formatting.
-- Never `eval`, `exec`, `pickle.loads` or `yaml.load` on data from outside.
-- **Check outside text before `int()`**: `text.isascii() and text.isdigit()`, or a pattern with
-  `[0-9]`. `int()` alone also accepts `" 42"`, `"+42"`, `"4_2"` and non-ASCII digits, and `\d`
-  matches every Unicode digit.
+- Never `eval`, `exec`, `pickle.loads`, `yaml.load` or `ast.literal_eval` on data from outside:
+  `literal_eval` runs no code, but a short input can exhaust memory or the stack. Use the parser of
+  the format (`json.loads`), limit the size of the input, and check every field after parsing.
+- **Check outside text before `int()`**: for unsigned ASCII digits, `text.isascii() and
+  text.isdigit()`, or a pattern with `[0-9]`. `int()` alone also accepts `" 42"`, `"+42"`, `"4_2"`
+  and non-ASCII digits, and `\d` matches every Unicode decimal digit.
 - Money in `decimal.Decimal`, never `float`, and never both in one expression.
 - Time: aware datetimes (`datetime.now(timezone.utc)`); `time.monotonic()` for durations.
 
@@ -155,7 +166,8 @@ own section below.
 
 - Google style: a summary line, then `Args:`, `Returns:` (or `Yields:`) and `Raises:` sections.
   Types live in the signature, not in the docstring.
-- Every public module, class and function has one. Comments say why, not what.
+- Every public module, class and function has one; a `.pyi` stub needs none. Comments say why, not
+  what.
 
 ## With Python 3.12
 
@@ -165,8 +177,10 @@ Skip this section if the project must also run on Python 3.11 or older.
   `type Name = ...` statement for an alias.
 - `@typing.override` on every method that overrides one.
 - `typing.Self` for methods returning their own class.
-- `asyncio.TaskGroup` instead of loose `create_task` and `gather`; `asyncio.timeout()` instead of
-  `wait_for`.
+- `asyncio.TaskGroup` instead of loose `create_task` for tasks that succeed or fail together: when
+  one fails it cancels the rest, which `gather` does not. Where the others must go on,
+  `gather(..., return_exceptions=True)`. `asyncio.timeout()` around a block of awaits; `wait_for()`
+  is still right for a single one.
 - `itertools.batched`, `tomllib`, `enum.StrEnum`, `datetime.UTC`.
 - `ExceptionGroup` and `except*` only where tasks really fail together.
 
@@ -183,11 +197,11 @@ developer's machine.
 | an annotation naming a class defined further down, unquoted | 3.14 | quote it, or `from __future__ import annotations` |
 | `except A, B:` without parentheses | 3.14 | `except (A, B):` |
 | t-strings (`t"..."`), `string.templatelib` | 3.14 | an f-string, or a function that escapes its arguments |
-| `uuid.uuid7()`, `compression.zstd`, `Path.copy()`, `Path.move()` | 3.14 | `uuid.uuid4()`; a third-party package; `shutil.copy2()`, `shutil.move()` |
+| `uuid.uuid7()`, `compression.zstd`, `Path.copy()`, `Path.move()` | 3.14 | `uuid.uuid4()` (random, not ordered by time); a third-party package; `shutil.copy2()`, `shutil.move()` |
 | `lazy import` | 3.15 | an ordinary import, or one inside the function |
-| `frozendict` | 3.15 | `types.MappingProxyType`, or a `dict` nobody changes |
+| `frozendict` | 3.15 | `types.MappingProxyType` (a read-only view: changes to the dict behind it show), or a `dict` nobody changes |
 | `sentinel()` | 3.15 | a module-level `_MISSING = object()` |
-| `[*part for part in parts]` | 3.15 | `[x for part in parts for x in part]` or `itertools.chain` |
+| `[*part for part in parts]` | 3.15 | `list(itertools.chain.from_iterable(parts))` |
 | relying on UTF-8 as the default encoding | 3.15 | `encoding="utf-8"` |
 
 ## Review
@@ -201,8 +215,8 @@ project's rule, a PEP, a ruff rule code, or "default of this skill"):
 3. **Style**: breaks a project rule, or a default where the project has none. One finding per
    pattern, not per line.
 
-Leave out what the formatter fixes (one line: "run ruff format") and what levels 1-3 decide. Few
-findings, or none, is a valid result. Do not fill the list with taste.
+Leave out what the formatter fixes (one line: "run the project's formatter") and what levels 1-3
+decide. Few findings, or none, is a valid result. Do not fill the list with taste.
 
 ## Before you answer
 
@@ -220,8 +234,8 @@ Go through the code **and the advice** you are about to give, fixes in a review 
 
 Before you say it is done:
 
-- `ruff check` and `ruff format --check` on the changed files, and the project's type checker, if the
-  project has a configuration for them; the tests passed.
+- The project's linter, formatter check and type checker on the changed files (`ruff check`,
+  `ruff format --check`, mypy where the project uses them); the tests passed.
 - If one of these did not run, say so. Do not present it as passed.
 
 ## Sources

@@ -52,8 +52,9 @@ convention = "google"
 "tests/**" = ["S101", "D"]  # pytest uses assert; tests need no docstrings
 ```
 
-- An explicit `select` keeps the rules the same across ruff versions; the defaults changed between
-  releases.
+- An explicit `select` keeps the rule families the same across ruff versions; the defaults changed
+  between releases. A family can still gain rules in a new release, so pin the ruff version, the same
+  in CI and in pre-commit.
 - `target-version` follows `requires-python` when that is set; set it here only if `pyproject.toml`
   has no `requires-python`.
 - The rules that catch the defects of [review-checklist.md](review-checklist.md): `B006` (mutable
@@ -87,15 +88,16 @@ ignore_missing_imports = true
 ## Other type checkers
 
 pyright, ty and pyrefly check the same annotations. A project that uses one keeps it; do not add a
-second checker. Their messages differ, so `# type: ignore[code]` codes from mypy do not silence them
-(pyright reads `# pyright: ignore[rule]`).
+second checker. The codes in `# type: ignore[code]` are mypy's, and another checker does not read
+them; whether it honours the comment at all is its own setting (pyright: `enableTypeIgnoreComments`).
+To silence one rule of that checker, use its own comment (`# pyright: ignore[rule]`).
 
 ## pre-commit
 
 ```yaml
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.8  # pin; update with `pre-commit autoupdate`
+    rev: v0.17.8  # pin, the same version as in CI; update with `pre-commit autoupdate`
     hooks:
       - id: ruff-check
         args: [--fix]
@@ -115,7 +117,14 @@ ruff format --check path/ # in CI: fail if not formatted
 mypy path/
 ```
 
-On changed files only: `ruff check $(git diff --name-only -- '*.py')`.
+On the files changed since the last commit, staged or not, with deleted files left out. The names are
+separated by NUL, so a path with a space stays one argument, and an empty list runs nothing instead of
+checking the whole directory. New files that git does not track yet are not in the list.
+
+```sh
+git diff --name-only -z --diff-filter=ACMRT HEAD -- '*.py' '*.pyi' |
+    xargs -0 -r ruff check --
+```
 
 ## Bringing the tools into existing code
 

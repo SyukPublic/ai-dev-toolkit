@@ -4,6 +4,8 @@
 
 - The project's coding rules, decision records, `requires-python`, the ruff and type-checker
   configuration. If you cannot see them, ask for them or say that you reviewed against the defaults.
+  If the sources of the oldest Python disagree (`requires-python` and the CI matrix or the image),
+  say so and review against the older one.
 - What the change is for. Review the change; mention an old problem only if the change makes it worse
   or depends on it, and mark it as old.
 - A rule of the project that you would not have chosen is still the rule. Code that follows it is no
@@ -21,13 +23,15 @@ Go through the path of every error, every resource and every piece of shared sta
 | Each `except` | Is the error handled, translated with `from`, re-raised or logged with its traceback? Or does it end in `pass`? Is it bare, or `BaseException`? |
 | Each `finally` | Does it `return`, `break` or `continue`, losing the exception? |
 | Each loop over a list, dict or set | Does the body add to it or remove from it? |
-| Each `open`, socket, lock, connection, executor | Is it in a `with`, on every path? |
-| Each text file opened | Is `encoding=` given, while versions before 3.15 are supported? |
+| Each `open`, socket, lock, connection, executor | Is it in a `with` that releases it, on every path (`with sqlite3.connect()` does not close)? Does the code close only what it opened? |
+| Each text file opened | Is `encoding=` given? Before 3.15 the default is the locale's, and on 3.15 UTF-8 mode can be turned off. |
 | Each coroutine | Does it call something that blocks: `time.sleep`, `requests`, a sync driver, heavy CPU work? |
 | Each `create_task` | Is the task kept and awaited? Is `CancelledError` swallowed anywhere? |
 | Each attribute used by two threads | Which lock protects it, everywhere? |
 | Each `subprocess`, SQL query, `eval`, `pickle`, `yaml.load`, path from input | Can outside data change the command, the query, the code or the path? |
-| Each conversion of outside text | Does `int()`, `float()` or `\d` accept more than the format allows? |
+| Each parser of outside data | Is it the parser of the format, with a size limit, and are the fields checked after it? `ast.literal_eval` is no parser for outside data: a short input can exhaust memory or the stack. |
+| Each conversion of outside text | Does `int()`, `float()` or `\d` accept more than the format allows? Does an `isinstance(x, int)` let `True` through? |
+| Each exception message and log line | Does it quote outside data: a request body, a token, personal data? |
 | Each arithmetic on money | `Decimal` throughout, never mixed with `float`? |
 | Each datetime | Aware or naive? Are both compared? |
 | Each slice, `range` and index | Is the last element, the last batch, the empty input handled? |
@@ -45,12 +49,15 @@ Go through the path of every error, every resource and every piece of shared sta
   `# type: ignore` without a code?
 - Does the function do one thing? Does its name say it?
 - Is there a class, a base class or an abstraction that one function could replace?
+- In a `.pyi` stub: does every name, parameter, default and overload match the module, and is every
+  re-export written `import X as X` or listed in `__all__`? A stub needs no bodies and no docstrings;
+  the questions of pass one about resources and errors do not apply to it.
 
 ## 4. Pass three: style
 
 Only what the project's rules say, or, where they say nothing, the defaults of the skill. One finding
-per pattern, with the places listed, not one per line. Leave out what `ruff format` fixes; say "run
-ruff format" once.
+per pattern, with the places listed, not one per line. Leave out what the formatter fixes; say "run
+the project's formatter" once, and name ruff only where the project uses it.
 
 Not findings: a choice the project made, a line the change did not touch, taste ("I would name it
 differently"), and modernization of old code the change does not need.

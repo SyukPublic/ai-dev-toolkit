@@ -1,8 +1,10 @@
 # Interfaces and types
 
 How a function, a class and a module tell their caller what they need, what they return and what can
-go wrong. Every example runs on Python 3.12 and 3.15 and passes `mypy --strict` and the ruff
-configuration in [tooling.md](tooling.md), except the blocks that start with `# BAD`.
+go wrong. Every example except the blocks that start with `# BAD` is checked as a file of its own
+under `tests/`: it runs with assertions on under Python 3.12 and 3.15 and passes `mypy --strict` and
+ruff with the configuration in [tooling.md](tooling.md), whose `tests/**` entry turns off `D` and
+`S101`. The examples leave out docstrings to stay short; library code follows the docstring rules.
 
 ## Contents
 
@@ -12,6 +14,7 @@ configuration in [tooling.md](tooling.md), except the blocks that start with `# 
 - [Choosing a data shape](#choosing-a-data-shape)
 - [Classes](#classes)
 - [Modules and imports](#modules-and-imports)
+- [Stub files](#stub-files)
 - [Names](#names)
 - [Docstrings and comments](#docstrings-and-comments)
 
@@ -23,7 +26,7 @@ configuration in [tooling.md](tooling.md), except the blocks that start with `# 
 ```python
 # BAD: every call without `seen` adds to the same set
 def first_visits(paths: list[str], seen: set[str] = set()) -> list[str]:
-    new = [p for p in paths if p not in seen]
+    new = [p for p in dict.fromkeys(paths) if p not in seen]
     seen.update(new)
     return new
 ```
@@ -31,13 +34,14 @@ def first_visits(paths: list[str], seen: set[str] = set()) -> list[str]:
 ```python
 def first_visits(paths: list[str], seen: set[str] | None = None) -> list[str]:
     seen = set() if seen is None else seen
-    new = [p for p in paths if p not in seen]
+    new = [p for p in dict.fromkeys(paths) if p not in seen]
     seen.update(new)
     return new
 
 
 assert first_visits(["a"]) == ["a"]
 assert first_visits(["a"]) == ["a"]
+assert first_visits(["b", "b"]) == ["b"]
 ```
 
 - **Options go after `*`.** A call then names them, and adding one later cannot shift the others. A
@@ -150,13 +154,24 @@ def parse_order(text: str) -> Order:
     if not isinstance(raw, dict):
         raise ValueError(f"expected an object, got {type(raw).__name__}")
     order_id, amount = raw.get("id"), raw.get("amount_cents")
-    if not isinstance(order_id, str) or not isinstance(amount, int):
-        raise ValueError(f"malformed order: {text[:80]!r}")
+    if not isinstance(order_id, str):
+        raise ValueError("id must be a string")
+    if isinstance(amount, bool) or not isinstance(amount, int):  # True is an int
+        raise ValueError("amount_cents must be an integer")
     return {"id": order_id, "amount_cents": amount}
 
 
 assert parse_order('{"id": "A1", "amount_cents": 250}')["amount_cents"] == 250
+for bad in ("true", "false", "null", '"250"', "2.5"):
+    try:
+        parse_order(f'{{"id": "A1", "amount_cents": {bad}}}')
+    except ValueError:
+        continue
+    raise AssertionError(bad)
 ```
+
+The messages name the field, not the text: a request body can hold a token or personal data, and the
+message of an exception ends up in the log.
 
 - `X | None`, `list[str]`, `dict[str, int]`, `tuple[int, ...]`. Abstract types and `Callable` come from
   `collections.abc`. `typing.List` and `Dict` are for code that still runs on 3.8, `Optional` and
@@ -170,12 +185,18 @@ assert parse_order('{"id": "A1", "amount_cents": 250}')["amount_cents"] == 250
 - `cast()` and `# type: ignore[code]` carry the error code and a comment why. A bare
   `# type: ignore` hides every future error on that line.
 - An import used only in annotations, which would create a cycle, goes under `if TYPE_CHECKING:`.
+  Until 3.14 an annotation is evaluated when `def` runs, so while 3.13 or older is supported the
+  annotations that use that name are quoted (`def total(prices: list["Decimal"]) -> "Decimal":`), or
+  the module starts with `from __future__ import annotations`; otherwise importing it raises
+  `NameError`. From 3.14 annotations are evaluated lazily and the unquoted name works, until
+  something reads the annotations: `typing.get_type_hints()`, and the libraries that build on it,
+  need the name at runtime.
 
 ## Choosing a data shape
 
 | Shape | Use for | Not for |
 | --- | --- | --- |
-| `@dataclass(frozen=True, slots=True)` | a value: compared by content, hashable, used as a key | data that must change in place |
+| `@dataclass(frozen=True, slots=True)` | a value: compared by content, used as a key (hashable only if every field is) | data that must change in place |
 | `@dataclass(slots=True)` | a record that changes; `kw_only=True` when it has many fields | a dict that crosses a JSON border unchanged |
 | `NamedTuple` | a small immutable result that callers unpack | anything with more than about five fields |
 | `TypedDict` | JSON-shaped data that stays a `dict`: request and response bodies, config files | data with behaviour or invariants |
@@ -207,6 +228,8 @@ assert routes[Endpoint("gateway.local", 8080)] == "primary"
 ```
 
 - A mutable field gets `field(default_factory=list)`; a dataclass refuses a plain `[]` default.
+  `frozen=True` stops only assignment to the fields: a list inside still changes, and an instance
+  that holds one cannot be hashed. A value that is a key holds a `tuple` or a `frozenset`.
 - `dataclasses.replace(value, port=443)` makes a changed copy of a frozen value.
 
 ## Classes
@@ -298,13 +321,29 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(["world"]))
+    sys.exit(main())
 ```
+
+A test calls `main(["world"])`; the entry point passes nothing, so `argparse` reads `sys.argv`.
 
 - A package that is a library lists its public names in `__all__` in `__init__.py`. Everything else is
   internal, whether or not it starts with `_`.
 - A circular import says two modules belong together, or a third should hold what both need. Moving an
-  import into a function hides the cycle; `TYPE_CHECKING` resolves it only for annotations.
+  import into a function hides the cycle; `TYPE_CHECKING` resolves it only for annotations, and before
+  3.14 only for quoted ones (see [Annotations](#annotations)).
+
+## Stub files
+
+A `.pyi` file describes the interface of a module for type checkers, which read it instead of the
+module: for a module without annotations, or one that is not written in Python.
+
+- It holds what callers see: public names, signatures with their defaults, `@overload` variants, class
+  attributes. Bodies are `...`. It has no logic, no resource handling and no docstrings.
+- It must match the module. A parameter, a default or an overload the module does not have is a bug
+  that no check of the stub alone finds; compare the two (mypy's `stubtest` does).
+- A name imported only to be re-exported is written `from pkg._impl import Rate as Rate`, or listed in
+  `__all__`; a plain import is private in a stub.
+- Ruff's `PYI` rules check the conventions of stubs; add them where the project ships stubs.
 
 ## Names
 
@@ -323,6 +362,9 @@ Google style. The summary line is one sentence in the imperative or descriptive 
 for what the signature cannot say.
 
 ```python
+import math
+
+
 class MalformedLineError(ValueError):
     """A line of a timeout file does not have the form NAME=SECONDS."""
 
@@ -337,19 +379,31 @@ def parse_timeout(line: str) -> tuple[str, float]:
         The name of the timeout and its length in seconds.
 
     Raises:
-        MalformedLineError: If there is no ``=`` or the value is not a number.
+        MalformedLineError: If there is no ``=``, or the value is not a positive,
+            finite number.
     """
     name, sep, value = line.partition("=")
     if not sep or not name:
-        raise MalformedLineError(f"expected NAME=SECONDS, got {line!r}")
+        raise MalformedLineError("expected NAME=SECONDS")
     try:
-        return name, float(value)
+        seconds = float(value)
     except ValueError as err:
-        raise MalformedLineError(f"seconds are not a number in {line!r}") from err
+        raise MalformedLineError(f"seconds of {name!r} are not a number") from err
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise MalformedLineError(f"seconds of {name!r} must be positive and finite")
+    return name, seconds
 
 
 assert parse_timeout("connect=2.5") == ("connect", 2.5)
+for bad in ("connect=nan", "connect=inf", "connect=0", "connect", "=2"):
+    try:
+        parse_timeout(bad)
+    except MalformedLineError:
+        continue
+    raise AssertionError(bad)
 ```
+
+`float()` accepts `"nan"` and `"inf"`; a timeout must reject them itself.
 
 - Types are in the signature; the docstring does not repeat them.
 - `Raises:` lists what a caller is expected to handle, not every exception that could pass through.

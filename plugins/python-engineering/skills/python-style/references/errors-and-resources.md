@@ -1,8 +1,10 @@
 # Errors and resources
 
 How a failure reaches the code that can act on it, and how every resource is released on every path.
-Every example runs on Python 3.12 and 3.15 and passes `mypy --strict` and the ruff configuration in
-[tooling.md](tooling.md), except the blocks that start with `# BAD`.
+Every example except the blocks that start with `# BAD` is checked as a file of its own under `tests/`:
+it runs with assertions on under Python 3.12 and 3.15 and passes `mypy --strict` and ruff with the
+configuration in [tooling.md](tooling.md), whose `tests/**` entry turns off `D` and `S101`. The
+examples leave out docstrings to stay short; library code follows the docstring rules.
 
 ## Contents
 
@@ -41,8 +43,14 @@ that layer and do not mix it with raising.
   Do not create a class per `raise`.
 - A class for bad input also derives from `ValueError`, so `except ValueError` keeps working.
 - Data the handler needs (the line number, the key) goes into attributes, not only into the message.
+- Pass the constructor's arguments on to `super().__init__()` and build the message in `__str__`.
+  `copy`, `pickle` and a process pool that returns a worker's error rebuild an exception by calling its
+  class with `args`; with the message as the only argument, that call fails.
 
 ```python
+import copy
+
+
 class RatesError(Exception):
     """Base class of the errors of the rates package."""
 
@@ -51,9 +59,12 @@ class MalformedRateError(RatesError, ValueError):
     """A rate line cannot be parsed."""
 
     def __init__(self, line_no: int, line: str) -> None:
-        super().__init__(f"line {line_no}: expected CODE=VALUE, got {line!r}")
+        super().__init__(line_no, line)
         self.line_no = line_no
         self.line = line
+
+    def __str__(self) -> str:
+        return f"line {self.line_no}: expected CODE=VALUE"
 
 
 try:
@@ -61,11 +72,18 @@ try:
 except ValueError as err:
     assert isinstance(err, MalformedRateError)
     assert err.line_no == 3
+    assert copy.copy(err).line_no == 3  # rebuilt from args, as pickle does
 ```
+
+The message leaves the line out: it is outside text, and the message ends up in logs. A handler that
+knows the line may be shown reads `err.line`.
 
 ## Raising
 
-- The message names the value that was wrong, with `!r`, and what was expected.
+- The message says what is wrong and what was expected: the field, the line number, the form. It quotes
+  a value (with `!r`) only from a field that is safe to show, such as a port or a code from a fixed
+  set. A request body, a token, a password or personal data never goes into a message:
+  `logger.exception` and every traceback carry the message into the log.
 - Translating an error keeps the cause: `raise NewError(...) from err`. `from None` only when the cause
   is noise to the caller (a `KeyError` behind a "no such setting" message).
 - Re-raise with a bare `raise`, never `raise err`, which adds a line to the traceback and is easy to
@@ -183,7 +201,28 @@ assert caught[0].category is DeprecationWarning
 ## Resources
 
 Every file, socket, lock, database connection, temporary directory and executor is opened in a
-`with`. For a number of them known only at runtime, `contextlib.ExitStack`; for your own setup and
+`with` that releases it on every path. Check what the `with` does: `with sqlite3.connect(...)` commits
+or rolls back a transaction and leaves the connection open; `contextlib.closing()` closes it. Close
+only what you opened: a connection passed in belongs to the caller.
+
+```python
+import contextlib
+import sqlite3
+
+with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+    with conn:  # commits, or rolls back if the block raises
+        conn.execute("CREATE TABLE rates (code TEXT, cents INTEGER)")
+        conn.execute("INSERT INTO rates VALUES (?, ?)", ("EU", 250))
+    assert conn.execute("SELECT cents FROM rates").fetchone() == (250,)
+try:
+    conn.execute("SELECT 1")
+except sqlite3.ProgrammingError:
+    pass
+else:
+    raise AssertionError("the connection should be closed")
+```
+
+For a number of resources known only at runtime, `contextlib.ExitStack`; for your own setup and
 teardown, `contextlib.contextmanager`:
 
 ```python
@@ -213,7 +252,8 @@ The `try` / `finally` around the `yield` is what makes the teardown run when the
 
 - **Text files always get `encoding="utf-8"`** (or the encoding the format requires). Until 3.15 the
   default is the locale's encoding, which on many Windows machines is cp1252: the same code reads
-  another file there.
+  another file there. On 3.15 UTF-8 mode is on by default, but `-X utf8=0` or `PYTHONUTF8=0` turns it
+  off.
 - CSV files are opened with `newline=""`.
 - `pathlib.Path` in new code: `path.read_text(encoding="utf-8")`, `path / "name"`, `path.suffix`. A file
   that uses `os.path` keeps it.
@@ -232,8 +272,11 @@ def write_atomically(path: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
             tmp_file.write(text)
         os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
+    except BaseException as err:
+        try:
+            os.unlink(tmp)
+        except OSError as cleanup_err:
+            err.add_note(f"could not remove {tmp}: {cleanup_err}")
         raise
 
 
@@ -243,7 +286,10 @@ with tempfile.TemporaryDirectory() as directory:
     assert target.read_text(encoding="utf-8") == "{}"
 ```
 
-`except BaseException` is right here because it re-raises: it only cleans up.
+`except BaseException` is right here because it re-raises: it only cleans up. A clean-up that fails
+too is added as a note, so the caller still sees the error that stopped the write. `os.replace` makes a
+reader see the old file or the new one, never half of one; it does not make the new content survive a
+power cut, which needs `os.fsync()` on the file before the replace (and on the directory, on POSIX).
 
 - A path built from outside input is resolved and checked against its base:
   `candidate.resolve().is_relative_to(base.resolve())`.
@@ -284,7 +330,9 @@ def python_version() -> str:
 assert python_version().startswith("Python 3.")
 ```
 
-- `shlex.join(args)` to log a command in a form that can be pasted into a shell.
+- `shlex.join(args)` to log a command in a form that can be pasted into a shell. A secret goes to the
+  child through its environment or its standard input, never as an argument: on most systems other
+  users can list a process's arguments (`ps`), and the log gets them through `shlex.join`.
 
 ## Outside input
 
@@ -315,11 +363,16 @@ for bad in (" 80", "+80", "8_080", "٨٠", "0"):
 assert parse_port("8080") == 8080
 ```
 
-- In a `str` pattern `\d` matches every Unicode digit, and `\w` every Unicode letter and digit. Use
-  `[0-9]`, or the `re.ASCII` flag, where the format means ASCII. `re.fullmatch` checks the whole string; `re.match`
-  only its start.
-- Never `eval`, `exec`, `pickle.loads`, `marshal.loads` or `yaml.load` on outside data. `json.loads`,
-  `yaml.safe_load` and `ast.literal_eval` only parse.
+- In a `str` pattern `\d` matches every Unicode decimal digit, and `\w` every Unicode letter and digit.
+  Use `[0-9]`, or the `re.ASCII` flag, where the format means ASCII. `re.fullmatch` checks the whole
+  string; `re.match` only its start.
+- **`bool` is a subclass of `int`**: `isinstance(True, int)` is true, so a JSON `true` passes a check
+  for an integer and counts as 1. Test `isinstance(value, bool)` first.
+- Never `eval`, `exec`, `pickle.loads`, `marshal.loads` or `yaml.load` on outside data, and not
+  `ast.literal_eval` either: it runs no code, but a short input can exhaust memory, the CPU or the C
+  stack. Use the parser of the declared format (`json.loads`, `tomllib.loads`, `yaml.safe_load`),
+  limit the size of the input before parsing, and then check the structure and the type of every
+  field: parsing alone validates nothing.
 - SQL takes parameters, never f-strings: `cursor.execute("SELECT * FROM t WHERE id = ?", (item_id,))`.
 - Parsed JSON is `Any` until checked; turn it into a `TypedDict` or a dataclass at the border (see
   `parse_order` in [interfaces-and-types.md](interfaces-and-types.md)).
@@ -345,9 +398,12 @@ else:
     raise AssertionError("Decimal * float should raise TypeError")
 ```
 
-- Floats are compared with `math.isclose`, never with `==`.
+- Floats are compared with `math.isclose`, never with `==`, with a tolerance that fits the quantity.
+  Near zero set `abs_tol`: with only the default relative tolerance, `math.isclose(1e-10, 0.0)` is
+  false.
 - Integer division of negative numbers rounds down (`-7 // 2 == -4`); `int(-3.5)` rounds toward zero.
 - **Datetimes are aware**: `datetime.now(timezone.utc)`, `datetime.fromtimestamp(ts, timezone.utc)`.
-  Comparing a naive with an aware datetime raises `TypeError`; `datetime.utcnow()` returns a naive one
+  Ordering a naive and an aware datetime (`<`, `max()`, `sorted()`) raises `TypeError`, and `==`
+  between them is quietly `False`; `datetime.utcnow()` returns a naive one
   and is deprecated since 3.12. Local time zones come from `zoneinfo.ZoneInfo("Europe/Kyiv")`.
 - Durations and timeouts use `time.monotonic()`, which does not jump when the clock is set.

@@ -23,6 +23,12 @@ Look in this order; the first that answers wins:
 `.python-version` names the interpreter a developer uses, not the oldest one the code supports. If
 nothing answers, say which version you assumed.
 
+The first answer can hide a conflict, so look at the others too. If they disagree
+(`requires-python = ">=3.12"`, but the CI matrix or the image the code runs in has 3.11), name both
+sources and do not pick one silently: write for the older one, or hold back only the change that
+needs the newer one, and ask what the image is for. A `target-version` of a linter alone does not
+prove that the code runs on that Python.
+
 ## Support status
 
 From the release schedule of the Python developers, as of December 2026:
@@ -60,7 +66,7 @@ one before; the 3.12 rows on 3.12, with mypy's data about the standard library c
 | Feature | Before 3.11 |
 | --- | --- |
 | `typing.Self` | a `TypeVar` bound to the class, or `typing_extensions.Self` |
-| `asyncio.TaskGroup`, `asyncio.timeout()` | `asyncio.gather()` with kept task references; `asyncio.wait_for()` |
+| `asyncio.TaskGroup`, `asyncio.timeout()` | `asyncio.gather()` with kept task references (it does not cancel the others when one fails); `asyncio.wait_for()` |
 | `ExceptionGroup`, `except*` | collect the errors yourself |
 | `exception.add_note()` | wrap in a new exception with `from` |
 | `tomllib` | the third-party `tomli` |
@@ -108,10 +114,10 @@ one before; the 3.12 rows on 3.12, with mypy's data about the standard library c
 | Feature | Before 3.15 |
 | --- | --- |
 | `lazy import x` | an ordinary import, or an import inside the function that needs it |
-| `frozendict` | `types.MappingProxyType`, or a `dict` nobody changes |
+| `frozendict` | `types.MappingProxyType` (a read-only view: changes to the dict behind it show), or a `dict` nobody changes |
 | `sentinel("MISSING")` | `_MISSING = object()` at module level |
-| `[*part for part in parts]` | `[x for part in parts for x in part]` or `itertools.chain.from_iterable` |
-| UTF-8 is the default encoding of `open()` | pass `encoding="utf-8"` |
+| `[*part for part in parts]` | `list(itertools.chain.from_iterable(parts))` |
+| UTF-8 mode is on by default, so `open()` without `encoding` reads UTF-8; `-X utf8=0` or `PYTHONUTF8=0` turns it off | pass `encoding="utf-8"` |
 | `re.prefixmatch()` | `re.match()`, which stays |
 
 ## Backports
@@ -127,11 +133,11 @@ on it, or the dependency is accepted; then import from it, not from `typing`. Ty
 | 3.12 | `datetime.utcnow()` and `utcfromtimestamp()` are deprecated | `datetime.now(timezone.utc)` |
 | 3.12 | `distutils` is gone | `setuptools`, `sysconfig`, `shutil` |
 | 3.13 | `cgi`, `crypt`, `telnetlib`, `nntplib` and other old modules are gone (PEP 594) | their replacements in the PEP |
-| 3.14 | `asyncio.get_event_loop()` raises `RuntimeError` where no loop is running | `asyncio.run()` at the entry, `asyncio.get_running_loop()` inside |
+| 3.14 | `asyncio.get_event_loop()` raises `RuntimeError` where no current loop has been set | `asyncio.run()` at the entry, `asyncio.get_running_loop()` inside |
 | 3.14 | `multiprocessing` on Linux starts processes with `forkserver`, not `fork` | pass everything a process needs as arguments; guard the entry with `if __name__ == "__main__":` |
 | 3.14 | `return`, `break` or `continue` that leaves a `finally` block warns (PEP 765) | move it out of `finally`; it swallows exceptions |
 | 3.14 | reading `__annotations__` evaluates them, and a name that is not defined yet raises `NameError` | `annotationlib.get_annotations(obj, format=Format.FORWARDREF)` in code that inspects annotations |
-| 3.15 | `open()` without `encoding` reads UTF-8 on every system | still pass `encoding=` while older versions are supported |
+| 3.15 | `open()` without `encoding` reads UTF-8 on every system, unless UTF-8 mode is turned off | still pass `encoding=`: older versions and `-X utf8=0` read the locale's encoding |
 
 `from __future__ import annotations` keeps working in 3.14 and 3.15. In code that must also run on
 3.13 or older it is the simplest way to write forward references without quotes.

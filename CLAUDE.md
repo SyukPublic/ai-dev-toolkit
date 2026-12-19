@@ -83,9 +83,12 @@ translation unit) unless it is marked `BAD`, and cited rule IDs must exist in th
 `python-engineering` (`python-style` skill) is the third standalone leaf: general Python style for
 Python 3.12 and newer, used by the same three agents in the same optional way. Its defaults are the
 user's choices, partly against the sources (88 columns, not PEP 8's 79; name imports allowed, unlike
-Google's guide). Every `python` block in its `references/` must run on 3.12 and 3.15 and pass
-`mypy --strict` and `ruff check` with the configuration of its `tooling.md`, unless it starts with
-`# BAD`; every "newer than 3.12" claim must fail on the version before the one named.
+Google's guide). Every `python` block in its `references/`, saved as a file of its own under `tests/`
+(where `tooling.md`'s per-file entry turns off `D` and `S101`), must run on 3.12 and 3.15 with
+assertions on and pass `mypy --strict` and `ruff check` with the configuration of its `tooling.md`,
+unless it starts with `# BAD`; every "newer than 3.12" claim must fail on the version before the one
+named. An example of a failure path must also show that the failure arrives: a block can pass every
+tool and still lose an exception.
 
 Two composition mechanisms that are easy to miss when editing agent definitions:
 
