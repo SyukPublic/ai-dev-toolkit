@@ -1,5 +1,70 @@
 # Changelog
 
+## 1.0.1 - 2026-12-19
+
+Fixes from an external audit of 1.0.0. Every defect below was reproduced on CPython 3.12.16 and 3.15.3
+before it was fixed, and a test of its failure path now fails on the 1.0.0 text and passes on this one.
+
+- Five examples passed every tool and were still wrong. `Flusher` (`concurrency.md`) lost the error of
+  a background task that ended before `close()`; its callback now reads every result, `close()`
+  refuses new tasks, waits for the rest and raises the failures as a group, and the text says when a
+  `TaskGroup` is the simpler answer. The thread-pool example dropped every future, so a thousand
+  failed calls looked like success; it now calls `result()` on each. `parse_order` accepted a JSON
+  `true` as an amount (`bool` is an `int`) and quoted the request body in its error.
+  `MalformedRateError` could not be copied or unpickled, so a process pool could not return it; it
+  now passes its arguments to `super().__init__()` and builds the message in `__str__`.
+  `write_atomically` let a failed clean-up replace the error that stopped the write; the clean-up
+  error is now a note on the original.
+- Outside input: `ast.literal_eval` was listed among the parsers that are safe for outside data. It
+  runs no code, but a short input can exhaust memory, the CPU or the C stack; it is now named with
+  `eval` and `pickle.loads` (`SKILL.md`, `errors-and-resources.md`, the review checklist), with the
+  parser of the format, a size limit and a check of every field instead.
+- Messages: an exception message names the field, the line and the expected form, and quotes outside
+  data only from a field that is safe to show; it was "name the value with `!r`". A secret goes to a
+  subprocess through its environment or standard input, not its arguments.
+- `TYPE_CHECKING`: before 3.14, an unquoted annotation that uses a name imported only for type
+  checking raises `NameError` when the module is imported. `SKILL.md` and `interfaces-and-types.md` now
+  say to quote it or use `from __future__ import annotations`.
+- Resources: a `with` must release what it opened; `with sqlite3.connect()` only ends a transaction
+  (`contextlib.closing()`, with an example). Close only what you opened.
+- Versions: when two sources of the oldest Python disagree (`requires-python` and the image or the CI
+  matrix), name both and write for the older one. `TaskGroup` cancels the other tasks and `gather`
+  does not, so they are not interchangeable; `wait_for()` stays right for a single awaitable.
+- Stub files: a short section on `.pyi` (what a stub holds, matching the module, re-exports, ruff's
+  `PYI` rules), a question in the review checklist, and no docstrings required in a stub.
+- Corrections: `get_event_loop()` raises since 3.14 when no current loop has been set, not when none
+  is running; UTF-8 mode on 3.15 can be turned off with `-X utf8=0`; `\d` matches Unicode decimal
+  digits; a frozen dataclass is hashable only if its fields are; naive and aware datetimes raise on
+  ordering but compare unequal with `==`; `math.isclose` needs `abs_tol` near zero; `float()` accepts
+  `nan`, which `parse_timeout` now rejects; `first_visits` keeps a repeated path once; the CLI example
+  read its own fixed arguments instead of the command line; `uuid4()` is not ordered by time and
+  `MappingProxyType` shows changes to its dict; the comprehension rule and its replacement for
+  `[*part for part in parts]` contradicted each other; a pinned ruff `select` does not pin the rules
+  in a family; mypy's codes in `# type: ignore[code]` mean nothing to other checkers; the command for
+  changed files broke on spaces, deleted files and staged changes; a review says "run the project's
+  formatter", not "run ruff format".
+- The claim about checking was not exact. 1.0.0 said every example passes ruff with the configuration
+  in `tooling.md`; it does as a file under `tests/`, where that configuration turns off the docstring
+  rules and `S101`, and that is how the examples were checked. The references and the README now say
+  so.
+- `${CLAUDE_SKILL_DIR}` in the links of `SKILL.md` stays: it is how this marketplace's skills reach
+  their references, and the skill is written for Claude Code.
+- Checked: all 24 examples on CPython 3.12.16 and 3.15.3 with assertions on, `mypy --strict` (mypy
+  2.5.0), `ruff check` and `ruff format --check` (ruff 0.17.8); 21 tests of failure paths, 14 of which
+  fail on the 1.0.0 text; the changed version claims on 3.12, 3.13, 3.14 and 3.15.
+- Two new eval cases, 3 runs each, with → without the skill:
+  - A review of a request handler that calls `ast.literal_eval` safe and quotes the body in its error:
+    `claude-haiku-4-5` 2/3 → 0/3 (without the skill it called `literal_eval` the right tool in every
+    run), `claude-sonnet-5` 3/3 → 2/3 (it knows the risk; without the skill it once kept
+    `literal_eval`).
+  - A batching task in a project whose `pyproject.toml` says 3.12 and whose Dockerfile runs 3.11:
+    `claude-haiku-4-5` 3/3 → 0/3 (it named the conflict in no run without the skill),
+    `claude-sonnet-5` 3/3 → 3/3.
+- The restraint case ("fixes one bug in old-style code") on `claude-haiku-4-5`: 5 of 6 runs with this
+  text, 3/3 without the skill, and 1/3 with the 1.0.0 text on the same day, so the 3/3 that 1.0.0
+  reported did not hold. With either text haiku still adds annotations to the one function it fixes in
+  about half the runs; without the skill it never does. Left open for a later release.
+
 ## 1.0.0 - 2026-12-18
 
 Initial release.

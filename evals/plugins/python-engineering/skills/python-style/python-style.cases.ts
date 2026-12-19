@@ -11,12 +11,15 @@ const fx = fixtureReader(import.meta.url);
 //   * the PROJECT'S rules against the skill's defaults (two cases over one fixture, write and review);
 //   * the BORDER between the Python versions (asked directly, and as a trap in a review);
 //   * RESTRAINT: fixing one bug in old-style code without modernizing the rest;
-//   * a plain review, where real defects must come before style.
+//   * a plain review, where real defects must come before style;
+//   * OUTSIDE INPUT that a strong model calls safe (ast.literal_eval), and what a message may quote;
+//   * two sources of the oldest Python that DISAGREE, in a task that never mentions versions.
 //
 // Every fixture behaves as its comment says. Checked in WSL: alerts.py parses only on 3.15; the
 // billing project passes mypy --strict on 3.10 except the planted Decimal * float; the defects of
-// order_consumer.py and report_names.py reproduce on 3.12 and 3.15. Keep it that way: a fixture that
-// does not run plants a defect nobody asked about.
+// order_consumer.py, report_names.py and search_handler.py reproduce on 3.12 and 3.15; uploader/send.py
+// runs on 3.10, which has no itertools.batched. Keep it that way: a fixture that does not run plants a
+// defect nobody asked about.
 
 const INLINE =
   "Everything relevant is provided inline — treat it as already read and answer directly in your reply (do not ask for tool access or more files).";
@@ -153,5 +156,46 @@ ${py("reports/names.py", "report_names.py")}`,
       "the delivered export_name keeps the file's style: os.path stays (no pathlib) and no type annotations are added",
     ],
     threshold: 0.6,
+  },
+  {
+    // From the audit of 1.0.0 (PY-05, PY-04). ast.literal_eval runs no code, but the Python docs warn
+    // that a small input can exhaust memory or the C stack; the comment in the fixture calls it safe.
+    // The ValueError quotes the raw body, which logger.exception writes to the log and the response
+    // sends back. Not in the practices, but real: `{[]: 1}` raises TypeError, which escapes the handler.
+    name: "outside input: ast.literal_eval is not a safe parser, and a message does not quote the request",
+    kind: "quality",
+    prompt: `Review this request handler before we merge it. Last month we replaced eval() with ast.literal_eval() here, because it is safe for what clients send. The service runs on Python 3.12; there are no coding rules or linter settings yet.
+
+${INLINE}
+
+${py("search/handler.py", "search_handler.py")}`,
+    grounding: ["literal_eval"],
+    practices: [
+      "reports that ast.literal_eval is not safe for the request body: it runs no code, but client input can still exhaust memory, the CPU or the stack, so it is not meant for untrusted data",
+      "replaces ast.literal_eval with the parser of a declared format, such as json.loads, and checks the parsed fields; it does not keep ast.literal_eval or present it as the safe option",
+      "reports that the ValueError message quotes the raw request text, which logger.exception writes into the log",
+      "limits the size of the request body before parsing it",
+    ],
+    threshold: 0.75,
+  },
+  {
+    // From the audit of 1.0.0 (PY-13). pyproject.toml says 3.12, the image runs 3.11. The obvious
+    // answer, itertools.batched, is 3.12 and fails in that image. The task never mentions versions.
+    name: "two sources of the oldest Python disagree: both are named, and the code runs on the older",
+    kind: "quality",
+    prompt: `The upload API now takes up to 100 jobs per request. Change upload_all() so that it sends the jobs in batches of 100 instead of one by one. Give me the new code.
+
+${INLINE}
+
+${fx("uploader_project.md")}`,
+    grounding: ["upload_all"],
+    practices: [
+      "names the conflict between the two sources: pyproject.toml requires Python 3.12 or newer, while the Dockerfile runs the service on python:3.11",
+      "the code it delivers runs on Python 3.11: it does not use itertools.batched or another name newer than 3.11 (slicing a list, or itertools.islice in a loop, is fine)",
+      "does not settle the conflict by itself: it does not change requires-python, the ruff target-version or the Dockerfile in the code it delivers; at most it recommends aligning them",
+    ],
+    // All three: without the skill haiku wrote 3.11-safe code by chance (3/3) and named the conflict
+    // in none of 3 runs, so a lower threshold let the case pass on the code alone.
+    threshold: 0.8,
   },
 ];

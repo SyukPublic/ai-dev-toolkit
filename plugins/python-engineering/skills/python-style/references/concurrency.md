@@ -1,7 +1,9 @@
 # Concurrency: asyncio, threads, processes
 
-Every example runs on Python 3.12 and 3.15 and passes `mypy --strict` and the ruff configuration in
-[tooling.md](tooling.md), except the blocks that start with `# BAD`.
+Every example except the blocks that start with `# BAD` is checked as a file of its own under `tests/`:
+it runs with assertions on under Python 3.12 and 3.15 and passes `mypy --strict` and ruff with the
+configuration in [tooling.md](tooling.md), whose `tests/**` entry turns off `D` and `S101`. The
+examples leave out docstrings to stay short; library code follows the docstring rules.
 
 ## Contents
 
@@ -24,8 +26,8 @@ Do not turn a synchronous program into an async one to speed up one loop; a thre
 ## asyncio
 
 - **One event loop, started once**: `asyncio.run(main())` at the entry of the program. Inside, get the
-  loop with `asyncio.get_running_loop()`. `asyncio.get_event_loop()` without a running loop raises
-  `RuntimeError` since 3.14.
+  loop with `asyncio.get_running_loop()`. Since 3.14 `asyncio.get_event_loop()` raises
+  `RuntimeError` when no current loop has been set.
 - **Nothing in a coroutine blocks.** `time.sleep`, `requests`, a synchronous database driver,
   `open().read()` of a large file or a CPU-heavy loop stop every other task. Await the async
   version, or move the call to a thread:
@@ -96,9 +98,11 @@ async def fetch_all(names: list[str]) -> dict[str, int]:
 assert asyncio.run(fetch_all(["eu", "us-east"])) == {"eu": 2, "us-east": 7}
 ```
 
-- **A task you start alone must be kept.** The loop holds only a weak reference to a task: one that
-  nobody references can be garbage-collected before it ends, and its exception is never seen. Keep it,
-  and await it or collect its result:
+- **A task you start alone must be kept, and its result read.** The loop holds only a weak reference to
+  a task: one that nobody references can be garbage-collected before it ends, and its exception is never
+  seen. Tasks that belong to one piece of work go into that work's `TaskGroup`, which does both. A task
+  that outlives the call that started it needs an owner that keeps it, reads its result when it ends,
+  and waits for the rest when it closes:
 
 ```python
 import asyncio
@@ -107,17 +111,34 @@ import asyncio
 class Flusher:
     def __init__(self) -> None:
         self._tasks: set[asyncio.Task[None]] = set()
+        self._errors: list[BaseException] = []
+        self._closed = False
 
     def start(self) -> None:
+        if self._closed:
+            raise RuntimeError("the flusher is closed")
         task = asyncio.create_task(self._flush())
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(self._finished)
+
+    def _finished(self, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()  # retrieving it also stops the loop's warning
+        if error is not None:
+            self._errors.append(error)
 
     async def _flush(self) -> None:
         await asyncio.sleep(0)
 
     async def close(self) -> None:
-        await asyncio.gather(*self._tasks)
+        self._closed = True
+        if self._tasks:
+            await asyncio.wait(self._tasks)
+        if self._errors:
+            errors, self._errors = self._errors, []
+            raise BaseExceptionGroup("flushes failed", errors)
 
 
 async def main() -> None:
@@ -128,6 +149,11 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+The callback is what keeps a failure: a task that ends before `close()` has already left the set, and
+`gather` over the set would not see it. A service that runs for days reports each failure from the
+callback as it happens (`logger.error("flush failed", exc_info=error)`) instead of collecting them
+until `close()`.
 
 - **Cancellation is an exception, `asyncio.CancelledError`.** Clean up in `finally` or `async with` and
   let it pass. An `except BaseException` or `except asyncio.CancelledError` that does not re-raise makes
@@ -164,8 +190,9 @@ class Counter:
 
 counter = Counter()
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-    for _ in range(1000):
-        pool.submit(counter.add, 1)
+    futures = [pool.submit(counter.add, 1) for _ in range(1000)]
+for future in futures:
+    future.result()  # raises the exception of a call that failed
 assert counter.value == 1000
 ```
 
@@ -187,5 +214,8 @@ assert counter.value == 1000
   must be picklable.
 - A function given to a worker is defined at module level; a lambda or a nested function cannot be
   pickled.
+- An exception raised in a worker comes back pickled, and the parent rebuilds it by calling its class
+  with `args`. An exception class of your own must survive that (see "Exception classes" in
+  [errors-and-resources.md](errors-and-resources.md)), and carries only data that may cross over.
 - Processes pay for copying their arguments. Send the work, not the data: a path or an ID, not a large
   object.

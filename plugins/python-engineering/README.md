@@ -103,10 +103,14 @@ ruff and type checker, with the usual permission prompts.
 
 ## How the content was checked
 
-Every Python example in the references runs on CPython 3.12 and 3.15 and passes `mypy --strict` (mypy
-2.5), `ruff check` with the configuration in `tooling.md` and `ruff format --check` (ruff 0.17), except
-the examples marked `BAD`, which only have to parse. Every feature the skill calls newer than 3.12 was
-run on the version that introduced it and failed on the version before (CPython 3.12 to 3.15).
+Every Python example in the references is checked as a file of its own under `tests/`: it runs with
+assertions on under CPython 3.12 and 3.15 and passes `mypy --strict` (mypy 2.5), `ruff check` with the
+configuration in `tooling.md`, whose `tests/**` entry turns off the docstring rules and `S101`, and
+`ruff format --check` (ruff 0.17). The examples marked `BAD` only have to parse. The failure paths of
+the examples are tested apart: a background task or a thread-pool call that fails, JSON with the wrong
+types, an exception rebuilt by `pickle`, a clean-up that fails during a failed write. Every feature the
+skill calls newer than 3.12 was run on the version that introduced it and failed on the version before
+(CPython 3.12 to 3.15).
 
 ## Sources
 
