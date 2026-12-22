@@ -9,6 +9,8 @@ Agent types are referenced by plain name. `implementer`, `test-writer`,
 `implementation-planner`, and `plan-verifier` ship in this plugin
 (`sdd-engineering`); `architecture-reviewer` ships in the `architecture-review`
 plugin and `researcher` in `research-tools` — both are declared dependencies.
+`dataplane-reviewer` ships in the optional `dataplane-engineering` plugin, which is
+not a dependency: use it only when it is installed.
 If the host requires plugin-qualified agent types, qualify accordingly.
 Stack skills referenced in agent briefs live in `engineering-paved-path`
 (namespace `engineering-paved-path:<skill>`).
@@ -147,7 +149,7 @@ in {{user_language}}.
 
 ## 6. Re-verify delta — SendMessage to a reviewer (Stage 5)
 
-To `arch-review` and/or `plan-verify` — whichever produced the findings. Never
+To `arch-review`, `dataplane-review` and/or `plan-verify` — whichever produced the findings. Never
 spawn a fresh full audit for a re-check.
 
 ```
@@ -173,4 +175,28 @@ rule: non-overlapping Disjoint scope, real dependencies preserved, task IDs
 and the Traceability matrix updated in place. Execution mode and all other
 phases stay untouched. Edit the plan file in place; report the new phase
 layout, prose in {{user_language}}.
+```
+
+## 8. dataplane-reviewer (Stage 4)
+
+Agent: `dataplane-engineering:dataplane-reviewer`, name `dataplane-review`. Parallel with the
+other reviewers; only when the change touches packet-processing code and the plugin is
+installed.
+
+```
+Dataplane review of the run-plan changes for {{plan_path}}.
+
+Scope: ALL uncommitted changes vs baseline {{baseline_sha}} — `git diff` plus the
+untracked files this run created or changed ({{changed_files}}), without `.agent-work/`
+and without the untracked files that were already there and are unchanged. Review the
+packet-path code in this scope.
+Criteria of the phases that changed packet-path code; judge the behaviour against each one
+that applies (the wording is normative, never copy it into a file):
+{{criteria_ids_and_text}}
+{{#if target_dpdk}}Target DPDK version, as settled for this plan: {{target_dpdk}}.{{/if}}
+What the green barrier ran, where, and which evidence exists: {{barrier_summary}}
+Context pack from the plan (verbatim fragments of the shared seams — consult these before
+re-reading their source files):
+{{context_pack_verbatim}}
+Report prose in {{user_language}}.
 ```

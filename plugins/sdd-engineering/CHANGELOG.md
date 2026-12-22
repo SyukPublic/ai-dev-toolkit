@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.10.0 - 2026-12-22
+
+Evidence that matches the criterion, and reviewers that match the change.
+
+- **A criterion closes only with the evidence it names.** The plan's traceability matrix may carry an
+  `Evidence` column: the environment that closes a criterion (virtual devices, hardware, a performance
+  run), the artifacts it needs with the check that validates them, and whether they must come from one
+  run. `implementation-planner` fills it from the spec or the project's rules, never by invention.
+  `run-plan`'s green barrier checks it: a virtual run never closes a hardware criterion; an artifact
+  missing or incomplete in the run that had to produce it is `FAILED`, one the environment could not
+  produce is `BLOCKED`, and artifacts from different runs leave the combined check `NOT RUN`. Missing
+  hardware leaves only its own rows open, and independent phases go on. A performance criterion is
+  measured in a run of its own without test instrumentation. After a fix only the dependent checks run
+  again, and a retry without a change to the cause stops. `agent-work` records rows by the same rules.
+- **Reviewers follow the change.** Stage 4 spawns `plan-verifier` always, `architecture-reviewer` for
+  layered application code, and the new `dataplane-engineering:dataplane-reviewer` for DPDK
+  packet-path code, several at once for a mixed change and only `plan-verifier` for documentation. A
+  reviewer the change needs that is not installed is reported as `NOT RUN`, its criteria stay open,
+  and nothing replaces it; such a run is never reported as clean. Triage, re-review, the final report
+  (now "Tests and evidence" and "Reviews") and `workflow-retro` follow the same choice. The dataplane
+  plugin stays optional and undeclared.
+- Checked: four new eval cases on claude-haiku-4-5, 5 runs each, all 5/5: a DPDK change gets
+  `plan-verifier` and `dataplane-reviewer` and a missing reviewer stays `NOT RUN`; a mixed change gets
+  all three reviewers and a documentation change `plan-verifier` only; and two cases of evidence, in
+  `run-plan` and in `agent-work`, where a green test with a missing capture is `FAILED`, a virtual run
+  leaves the hardware row open, artifacts of two runs are `NOT RUN` and a capture the environment
+  cannot write is `BLOCKED`.
+
 ## 1.9.0 - 2026-12-22
 
 Working in a project that already has its approved specification and its own work context, and

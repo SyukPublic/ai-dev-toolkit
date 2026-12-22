@@ -103,6 +103,11 @@ specification. Write in the language the project uses for documents, otherwise E
   cites it. It is never added to the passed ones in a summary.
 - **Evidence** is the command, the environment, the date and the result in one line. Keep
   the full output outside Git and link to it when it matters.
+- **Evidence the criterion names.** If a criterion asks for an environment, artifacts or one
+  run, the row needs exactly that. A run on virtual devices never makes a hardware criterion
+  `PASSED`. An artifact missing or incomplete in the run that had to produce it is `FAILED`;
+  one the environment could not produce is `BLOCKED`; artifacts from different runs leave
+  the combined check `NOT RUN`.
 - **The commit** is the one the check ran on. For uncommitted code write
   `worktree@<base commit>`. Never put the commit you expect to make.
 - **Approvals.** The permission dialog of the client is not visible to you. Never write

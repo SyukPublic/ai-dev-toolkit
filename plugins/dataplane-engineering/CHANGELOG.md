@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.0 - 2026-12-22
+
+- **New agent `dataplane-reviewer`:** a read-only reviewer of DPDK packet-path changes. It follows every
+  packet a change touches to one outcome and checks the code against what the DPDK API guarantees, the
+  target DPDK version, and the project's acceptance criteria and decision records. What it checks
+  follows from what the change touches: partial acceptance in TX and ring bursts, SP/SC/MP/MC modes
+  against the lcores that really enqueue and dequeue, multi-segment packets and buffer bounds, the
+  outcome and the counter of every path, shutdown and draining, the API of the target branch.
+  Findings carry `file:line`, a quoted line and a severity (CRITICAL, HIGH, MEDIUM, LOW / NOTE), and
+  the report ends with a PASS/FAIL gate, so a pipeline can triage it like any other review. Criteria
+  it cannot judge from code (a run, hardware, a capture) are listed with the evidence they need,
+  never counted as met.
+- It preloads only `dpdk-dataplane-engineering`, loads `cpp-engineering:cpp-style` for C++ if that is
+  installed, and never builds, runs or changes anything. The plugin still depends on nothing: ask for
+  the reviewer directly, or let `sdd-engineering`'s `run-plan` call it for packet-path changes.
+- Checked on the model it declares, claude-opus-5 at `high`, in a synthetic DPDK 25.11 project whose
+  code and three changes compile with `-Wall -Wextra -Werror` against 25.11.4: the free of the wrong
+  part of a partial burst (CRITICAL, gate FAIL), a correct partial enqueue (gate PASS, no invented
+  findings) and a second consumer of a ring created `RING_F_SC_DEQ` outside the diff (found in
+  `main.c`, CRITICAL) are 2/2 each, at 18 to 24 turns. claude-haiku-4-5 misses the wrong free range.
+
 ## 1.3.0 - 2026-12-22
 
 Two defects in the skill's own text, found when an agent repeated them after loading it.

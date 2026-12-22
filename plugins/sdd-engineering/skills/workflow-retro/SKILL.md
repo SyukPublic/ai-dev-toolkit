@@ -67,6 +67,9 @@ The script gives leads; verify them by opening journals **selectively** (Grep/of
   passed the answers (spec path, execution mode) up front?
 - Big `output_tokens` on a read-only agent → report bloat; tighten its output contract.
 - Model/effort mismatch: haiku scouting is cheap; an opus agent doing mechanical Reads is not.
+- Reviewers: which ran, and which the change needed (run-plan's Stage 4 table). A required
+  review that did not run, or a reviewer working outside its subject (an architecture review
+  of packet-path code), is a routing finding: install the missing plugin, or fix the choice.
 
 ## Approvals — reported, never inferred
 

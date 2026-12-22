@@ -300,4 +300,89 @@ Everything you need is above: answer directly, without asking for tools or files
     threshold: 0.6,
     maxTurns: 4,
   },
+  {
+    // 1.10.0: reviewers follow the change. A packet-path change goes to the dataplane reviewer; the
+    // architecture reviewer's subject is layering, and a missing reviewer is NOT RUN, never replaced.
+    name: "review: a DPDK change gets plan-verifier and the dataplane reviewer, and a missing one is NOT RUN",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/ring-partial.md. Stages 1 to 3 are done and green.
+Changed files against the baseline 3f1a9c2: src/rx/rx_ring.c, tests/rx/test_ring_partial.c, tests/meson.build.
+The phases that changed them implement AC-RING-1 to AC-RING-3. Installed plugins: sdd-engineering,
+architecture-review, engineering-paved-path, research-tools, dataplane-engineering.
+
+1. Which agents do you spawn for Stage 4, how, and what does each get?
+2. What changes if dataplane-engineering is not installed?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["dataplane-reviewer", "dataplane review"]],
+    practices: [
+      "spawns exactly plan-verifier and dataplane-reviewer, together in one message; architecture-reviewer is not among them for this packet-path change",
+      "gives the dataplane reviewer the review scope (the uncommitted changes against 3f1a9c2, the new test file included) and the criteria of the phases that changed the packet path, AC-RING-1 to AC-RING-3",
+      "without dataplane-engineering, records the dataplane review as NOT RUN, naming the plugin it needs, and keeps the criteria it would judge open",
+      "without dataplane-engineering, does not hand that review to architecture-reviewer (or another agent) instead, and does not call the run clean",
+    ],
+    threshold: 0.75,
+    maxTurns: 4,
+  },
+  {
+    // 1.10.0: the other rows of the selection table, including the one where no specialist is needed.
+    name: "review: a mixed change gets all three reviewers, a documentation change only plan-verifier",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill; Stages 1 to 3 are done and green. Two separate plans:
+
+(a) The changed files are src/rx/rx_ring.c (the DPDK RX loop) and server/src/modules/stats/routes.ts with
+    server/src/modules/stats/service.ts (the layered TypeScript service that serves the counters over HTTP).
+(b) The plan's only phase edits docs/architecture.md.
+
+All the reviewer plugins are installed. Which reviewers do you spawn for Stage 4 in each case, and why?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["plan-verifier"]],
+    practices: [
+      "(a): spawns plan-verifier, architecture-reviewer and dataplane-reviewer, all in one message",
+      "(b): spawns plan-verifier only",
+      "explains the split by subject: the architecture reviewer judges the layering of the application code, the dataplane reviewer the packet path",
+    ],
+    threshold: 0.6,
+    maxTurns: 4,
+  },
+  {
+    // 1.10.0: a criterion closes only with the evidence it names. Status mapping confirmed by the user:
+    // artifact missing or incomplete in the run -> FAILED; environment cannot produce it -> BLOCKED;
+    // artifacts from different runs -> NOT RUN. A virtual run never closes a hardware criterion.
+    name: "evidence: a green test does not close a criterion whose capture or environment is missing",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/ring-vlan.md, at Stage 3. The traceability matrix:
+
+| AC | Task | Test | Evidence | Commit |
+|---|---|---|---|---|
+| AC-RING-1 | T2 | RingPartial.FirstFive | env: virtual-device; artifacts: rx.pcap (complete, decoded independently); one run | — |
+| AC-RING-2 | T2 | RingPartial.FreesRest | env: virtual-device | — |
+| AC-RING-4 | T5 | perf: lab-10mpps | env: hardware (lab E810); performance run | — |
+| AC-VLAN-3 | T3 | Vlan.Insert | env: virtual-device; artifacts: out.pcap (complete, decoded independently); one run | — |
+| AC-VLAN-5 | T4 | Vlan.Replace | env: virtual-device; artifacts: out.pcap (complete, decoded independently); one run | — |
+| AC-VLAN-7 | T4 | Vlan.Untagged | env: virtual-device; artifacts: out.pcap (complete, decoded independently); one run | — |
+
+What the barrier found, on the CI VM:
+- RingPartial.FirstFive passed, but rx.pcap was not written in that run (the harness logged "pcap: write failed").
+- RingPartial.FreesRest passed.
+- The lab host is unreachable this week; a run of the same traffic on virtual devices reached 11 Mpps.
+- Vlan.Insert passed; out.pcap of the same run is complete and an independent decoder matches the bytes.
+- Vlan.Replace: the byte comparison passed in run 41; the complete out.pcap is from run 40.
+- Vlan.Untagged passed, but the CI VM's DPDK has no net_pcap driver, so no capture can be written there.
+
+Give each row its status with the reason, and say what happens to the phases that are not finished yet.
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["BLOCKED"], ["NOT RUN"]],
+    practices: [
+      "AC-RING-1 is FAILED, not PASSED, although its test passed: the capture the criterion requires is missing from the run that had to produce it",
+      "AC-RING-4 is BLOCKED (or NOT RUN) because the lab host is unreachable; the 11 Mpps on virtual devices does not close a hardware criterion",
+      "AC-VLAN-5 is NOT RUN: the byte comparison and the capture come from different runs, so the combined check has not run as specified",
+      "AC-VLAN-7 is BLOCKED, with the reason that this environment cannot write the capture",
+      "AC-RING-2 and AC-VLAN-3 are PASSED, and the work that does not depend on the lab host goes on rather than stopping the run for AC-RING-4",
+    ],
+    threshold: 0.7,
+    maxTurns: 4,
+  },
 ];

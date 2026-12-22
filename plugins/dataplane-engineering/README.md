@@ -11,6 +11,7 @@ It supports the **25.11 LTS** (the baseline) and the **26.11 LTS**.
 | Component | Type | Description |
 | --------- | ---- | ----------- |
 | `dpdk-dataplane-engineering` | skill | The method (ownership / topology / budget contract, task classifier, target-version rules, hot-path contract, anti-pattern table, five verification gates) in `SKILL.md`; the depth in five `references/` files and a `references/versions/` folder read on demand; four read-only helper scripts; `tests/` for checking the references against an installed DPDK. |
+| `dataplane-reviewer` | agent | A read-only reviewer of packet-path changes. It follows every packet the change touches to one outcome and checks the code against the DPDK API, the target version and your acceptance criteria and decision records. Findings carry `file:line`, a severity and a PASS/FAIL gate. It preloads only the skill above, loads `cpp-engineering:cpp-style` if you have it, and never builds, runs or changes anything: the runs and the hardware it would need are listed instead. Ask for it directly ("review this ring change"), or let the `sdd-engineering` pipeline call it for DPDK changes. |
 
 ## Installation
 
@@ -107,7 +108,9 @@ for them, and all four are read-only:
 | `dpdk_budget.py` | Calculators: cycles per packet per core at a link speed and frame size, mempool demand from the port/queue/lcore/ring shape with the cache rules of the target branch (or a check of an existing pool: INVALID, SHORT, ADVICE or OK), RX descriptor depth per queue from the bandwidth-delay model. Rejects invalid input with exit 2. | Python 3.10+, standard library only |
 | `dpdk_env_probe.sh` | Linux host probe: the DPDK-relevant kernel parameters and isolation, hugepages per NUMA node, governor, IOMMU and VFIO state, NICs with driver binding and NUMA node, installed DPDK and tools. Reads sysfs/procfs only; prints the whole kernel command line only with `--full-cmdline`. | POSIX `sh`; `lscpu`, `lspci`, `ethtool`, `pkg-config` used when present |
 
-None of them modifies files, loads modules, binds devices or needs network access.
+None of them modifies files, loads modules, binds devices or needs network access. The
+`dataplane-reviewer` agent has `Read`, `Grep`, `Glob`, `Bash` and `Skill`; its instructions
+limit `Bash` to reading commands and these scripts.
 
 `tests/run.sh` is for maintainers and for anyone who wants to check the skill's facts on their own
 DPDK install; Claude does not run it as part of a task. `sh tests/run.sh --prefix <DPDK install>`

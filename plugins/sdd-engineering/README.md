@@ -15,7 +15,7 @@ flowchart LR
         C --> D[implementer waves]
         D --> E[test-writer gap pass]
         E --> F[green barrier: tests + typecheck]
-        F --> G[architecture-reviewer ∥ plan-verifier]
+        F --> G[plan-verifier ∥ reviewers the change needs]
         G --> H[triage + bounded fix loop]
     end
     H --> I[final report]
@@ -24,7 +24,7 @@ flowchart LR
 
 1. **`spec-creator`** turns a feature request into a reviewable spec (default convention: `docs/specs/SPEC-<feature>.md`). **If a specification already exists** — another system produced it, or it was handed over for execution — start with **`spec-importer`** instead: see [Starting from an existing specification](#starting-from-an-existing-specification).
 2. **`implementation-planner`** turns an approved spec into a phased Development Plan with a traceability matrix (default convention: `docs/plans/<feature>.md`).
-3. **`run-plan`** (skill) executes an approved plan end-to-end: parallel `implementer` waves per phase → one `test-writer` gap pass → a green barrier (tests + typecheck must pass) → parallel read-only review by `architecture-reviewer` and `plan-verifier` → a bounded fix loop (max 2 iterations) → a final report. It never commits, pushes, or opens PRs.
+3. **`run-plan`** (skill) executes an approved plan end-to-end: parallel `implementer` waves per phase → one `test-writer` gap pass → a green barrier (tests + typecheck must pass, and each criterion gets the evidence it names) → parallel read-only review by `plan-verifier` and the specialists the change needs (`architecture-reviewer` for layered application code, `dataplane-reviewer` for DPDK packet-path code) → a bounded fix loop (max 2 iterations) → a final report. It never commits, pushes, or opens PRs.
 4. **`workflow-retro`** (skill) measures how the run actually went — true token/tool/duration/parallelism metrics from session journals — and turns findings into concrete optimization actions.
 
 ## Quick start — one feature end to end
@@ -104,6 +104,8 @@ For C/C++ the pipeline also handles what only compiled code has:
 
 - **Registration.** A test file that no `CMakeLists.txt` lists is never compiled, and CTest still reports success. `test-writer` registers its files in the test tree's build file, the planner gives the registration to a task, and `run-plan` checks that the plan's tests appear in the output.
 - **Parallel work.** Implementers that run at the same time build in separate directories, and phases that compile into one target do not run in parallel.
+- **Evidence beyond a passing test.** A criterion can name the environment that closes it (virtual devices, hardware, a performance run), the artifacts it needs (a capture and how it is checked) and whether they must come from one run. A virtual run never closes a hardware criterion; a capture that is missing or incomplete fails the check even when the bytes compared equal; the missing hardware leaves only its own rows open.
+- **Review of packet-path code.** With [`dataplane-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/dataplane-engineering) installed, `run-plan` asks its `dataplane-reviewer` to review DPDK changes instead of the architecture reviewer, whose subject is layering. Without it that review is reported as not run.
 - **Checks this machine cannot run**, such as a sanitizer build that exists only on Linux, are reported as not run. They are never counted as passed.
 
 Put the configure, build and test commands into your project's `CLAUDE.md` or `AGENTS.md`: the agents take them from there. Write your coding rules down there too: `python-engineering` and `cpp-engineering` only fill the gaps your own rules leave.

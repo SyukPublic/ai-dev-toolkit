@@ -1,0 +1,23 @@
+diff --git a/src/rx/rx_ring.c b/src/rx/rx_ring.c
+index b672b2b..c44f48b 100644
+--- a/src/rx/rx_ring.c
++++ b/src/rx/rx_ring.c
+@@ -20,12 +20,12 @@ rx_loop(uint16_t port, uint16_t queue, struct rte_ring *ring, struct rx_stats *s
+ 			continue;
+ 		stat_add(&stats->received, nb_rx);
+ 
+-		/* All or nothing: a full ring drops the whole burst. */
+-		if (rte_ring_enqueue_bulk(ring, (void **)pkts, nb_rx, NULL) == 0) {
+-			rte_pktmbuf_free_bulk(pkts, nb_rx);
+-			stat_add(&stats->dispatch_dropped, nb_rx);
+-			continue;
++		/* The ring takes a prefix of the burst; RX still owns the rest. */
++		unsigned int n = rte_ring_enqueue_burst(ring, (void **)pkts, nb_rx, NULL);
++		stat_add(&stats->dispatched, n);
++		if (n < nb_rx) {
++			rte_pktmbuf_free_bulk(pkts, nb_rx - n);
++			stat_add(&stats->dispatch_dropped, nb_rx - n);
+ 		}
+-		stat_add(&stats->dispatched, nb_rx);
+ 	}
+ }
