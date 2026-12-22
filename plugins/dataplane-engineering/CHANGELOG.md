@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.3.0 - 2026-12-22
+
+Two defects in the skill's own text, found when an agent repeated them after loading it.
+
+- **A free is not a drop.** 1.2.0 said a packet ends either in `tx_burst` ("counted as sent") or in
+  `rte_pktmbuf_free` ("counted as a drop"), and proved a stop with "received = sent + counted
+  drops". Read literally, an application without TX drops everything it receives. Every packet now
+  leaves each stage with one outcome: accepted by TX, handed off to the next stage, processed
+  (finished successfully without TX), or dropped on any other path, with a counted reason. A free
+  ends ownership, and the reason for it decides the outcome. The account is the sum of outcomes per
+  stage, compared after the drain and never on a snapshot taken while packets are in flight.
+  `datapath-code.md` carries a worked example (10 received, 3 dropped, 7 processed, 10 freed). The
+  review checklist, the skill's own pipeline test and the eval suite already used this model; the
+  ownership gate, the lifecycle gate and `datapath-code.md` did not.
+- **`tx_burst` accepts, it does not send.** It returns how many packets it placed in TX
+  descriptors, which is not yet proof that they left on the wire. The hot-path contract, the
+  anti-pattern table, the checklist and the scanner's messages say "accepted" now (the scanner's
+  rule IDs are unchanged).
+- **Checks follow from the question they answer.** 1.2.0 said to run the static scanner "first in
+  every review". A new section of SKILL.md asks for the question and the decision behind each
+  check, and matches checks to the task: a documentation change is checked as text, a packet-path
+  review traces ownership and runs the scanner where its rules cover the subject or the project
+  requires it, a run on virtual devices states what it cannot show, and a tuning task walks the
+  ladder. Unchanged checks are not repeated without a reason. A missing physical NIC does not block
+  an independent software check, and a required check that cannot run stays open with its reason.
+  Changing the host (NIC driver binding, hugepages, kernel parameters) is the owner's action unless
+  the project's policy or the user delegates it explicitly.
+- Two new eval cases hold both fixes: an account without TX, including a snapshot taken mid-run,
+  and a choice of checks for a documentation change and for a packet-path change whose hardware
+  check CI cannot run.
+
 ## 1.2.0 - 2026-12-18
 
 Fixes from an external audit of 1.1.0, and support for two DPDK branches.

@@ -50,6 +50,26 @@ Ask only when the answer changes the work; otherwise state the assumption and pr
 - **Target.** Mpps at a packet size, p99 latency, drop-free at rate X, CPU budget. "Fast" is
   not a target; without one, every tuning step is unfalsifiable.
 
+### Choose checks by the question they answer
+
+Before you run a tool or a test (the scanner, the host probe, testpmd, NIC counters, a benchmark),
+name the question it answers and the decision that depends on the answer. The project's
+requirements, the kind of change, the environment at hand and the results already available
+decide which checks apply. Do not repeat a check whose inputs have not changed without a reason.
+
+| Task | What fits |
+| --- | --- |
+| Checking that guidance loads, or a documentation change | Confirm the guidance is reachable, or that the changed text is right (against the code it describes); nothing is built or run |
+| Review of a packet-path change | Trace ownership through the paths the change touches. The scanner when its rules cover the subject (hot-path anti-patterns, unchecked TX, prepare and enqueue results, frees after a handoff, the API of the target branch) or the project requires it |
+| Functional check on virtual devices | The functional criteria and the artifacts the project names; say what a virtual device cannot show (rates, NIC offloads and counters) |
+| A physical NIC misses its target | The tuning ladder: counters, a comparable testpmd baseline, host configuration, as far as access allows and the conclusion needs them |
+
+- A missing physical NIC does not block an independent software check. A required check that
+  cannot run here stays open with its reason: not dropped, not reported as passed.
+- Changing the host (NIC driver binding, hugepages, kernel parameters) is the owner's action. Do
+  it only where the project's policy or the user explicitly delegates it, and then state the change
+  and the way back first ("Before changing a device's driver" in memory-numa.md).
+
 ## Project decisions outrank these defaults
 
 The patterns and numbers in this skill are defaults, for a project that has not decided. An
@@ -117,9 +137,10 @@ Run Python as `python3` (`python` where only that exists).
   X.Y]` prints how the branches differ.
 - `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_static_scan.py" --dpdk <target> <path>`: heuristic
   scan of C/C++ sources for hot-path anti-patterns, ownership hazards, and APIs the target branch
-  removed, deprecated or never had. Run it first in every review; then read the code around each
-  hit. Zero hits is not an acceptance criterion: it matches patterns in single files and does not
-  follow ownership through calls, C++ objects or early returns.
+  removed, deprecated or never had. Run it when its rules cover what you review ("Choose checks by
+  the question they answer"), then read the code around each hit. Zero hits is not an acceptance
+  criterion: it matches patterns in single files and does not follow ownership through calls, C++
+  objects or early returns.
 - `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_budget.py" budget|mempool|descriptors ...`: cycles
   per packet at a link speed and frame size; mempool demand with the target branch's cache rules
   (`--dpdk`, `--ring-pkts`, `--segs`; `--n` checks an existing pool and prints `status:` INVALID,
@@ -159,7 +180,8 @@ per-packet path:
    otherwise), no floating point, prefetch the next packets' data while processing the current
    ones, cold paths out of line.
 7. **Respect mbuf ownership.** `rte_eth_tx_burst()` takes ownership only of the packets it
-   reports sent; the remainder is still yours: free it or retry it. `rte_eth_tx_prepare()`
+   returns as accepted (placed in TX descriptors, which does not yet mean they left on the wire);
+   the remainder is still yours: free it or retry it. `rte_eth_tx_prepare()`
    stops at the first packet the device cannot send: only that prepared prefix goes to TX, and
    the rest is still yours. A successful ring enqueue hands the mbuf to the next stage, a failed
    one leaves it with you. After a successful TX or enqueue the mbuf is gone; touching it is a
@@ -177,7 +199,7 @@ per-packet path:
 | Flow or connection state keyed by `m->hash.rss` | Flows collide on the hash, and `rss_hf` may leave out ports or tunnel fields: their state merges | Key on the full tuple and compare it on lookup; the RSS hash at most picks the bucket, and only when `RTE_MBUF_F_RX_RSS_HASH` is set |
 | Mempool `cache_size = 0` | Every alloc/free hits the shared ring with a CAS | Cache 256-512 (sizing rules in memory-numa.md) |
 | Hardcoded `socket_id = 0`, or `SOCKET_ID_ANY` on a 2-socket box | Remote-socket mbufs and descriptors for every core on the other socket | `rte_eth_dev_socket_id(port)` / `rte_lcore_to_socket_id()`, one pool per socket |
-| `rte_eth_tx_burst` return value ignored | Every unsent mbuf leaks, and `rx_nombuf` climbs under load only | Free or retry `pkts[sent..n-1]` |
+| `rte_eth_tx_burst` return value ignored | Every mbuf it did not accept leaks, and `rx_nombuf` climbs under load only | Free or retry `pkts[sent..n-1]` |
 | `%` or `/` by a variable in the loop | 20-90 cycles per integer division | `& (n - 1)` when n is a power of two; a wrapping index otherwise (`& (n - 1)` with n = 3 skips a worker) |
 | printf / RTE_LOG per packet or "every N packets" | Syscall and formatting inside the budget | Counters plus a reporting thread |
 | `while (!stop)` on a plain `int` | Compiler may hoist the load; also a data race | C11 atomic flag, relaxed load |
@@ -193,12 +215,16 @@ per-packet path:
 
 Name each gate before claiming a task is done. A gate you cannot name is a finding.
 
-1. **Ownership gate.** Every mbuf from `rx_burst` ends in exactly one terminal outcome:
-   `tx_burst` (counted as sent) or `rte_pktmbuf_free` (counted as a drop), on every path
-   including errors and shutdown. A successful ring enqueue moves it to the next stage, which
-   owes the same; at shutdown every ring has been drained. The unsent remainder of every burst,
-   and the part `tx_prepare` rejected or never checked, is handled. Nothing is touched after
-   handoff. Clones and shared segments are never written through.
+1. **Ownership gate.** Every mbuf from `rx_burst` leaves each stage with exactly one outcome, on
+   every path including errors and shutdown: **accepted by TX** (`tx_burst` placed it in a
+   descriptor), **handed off** (a successful ring enqueue: final for this stage, while the next
+   stage owes an outcome of its own), **processed** (the work finished successfully, without TX)
+   or **dropped** (discarded on any other path: ring full, unsupported, malformed, an error;
+   counted with its reason). `rte_pktmbuf_free()` ends ownership and is not itself an outcome:
+   the reason for the free decides whether the packet was processed or dropped. At shutdown every
+   ring has been drained. The part of every burst that TX or a ring did not accept, and the part
+   `tx_prepare` rejected or never checked, is handled. Nothing is touched after handoff. Clones
+   and shared segments are never written through.
 2. **Topology gate.** A (port, queue) -> lcore -> socket -> mempool table exists. One RX queue
    per polling lcore is the default; more queues per lcore only when NIC-side counters show
    the RX path, not the core, is the limit. No queue is polled by two lcores. RSS spreads the
@@ -227,9 +253,12 @@ Name each gate before claiming a task is done. A gate you cannot name is a findi
    data order: RX first, publishing "done" after its last enqueue, and each consumer exits only
    after seeing "done" and then an empty ring. Then join; check every ring is empty, draining
    and counting anything left (a leftover is a bug, not cleanup); `rte_eth_dev_stop`/`close`;
-   free rings, then pools; `rte_eal_cleanup`. Prove the stop with an account: received = sent +
-   counted drops, per stage, and `rte_mempool_in_use_count()` back at its idle value. Device
-   removal and reset events are handled wherever a VF can be revoked (cloud, SR-IOV).
+   free rings, then pools; `rte_eal_cleanup`. Prove the stop with an account per stage: what the
+   stage received equals the sum of its outcomes (accepted by TX + handed off + processed +
+   dropped), compared after the drain and never on a snapshot taken while packets are in flight,
+   and `rte_mempool_in_use_count()` back at its idle value. Frees are not drops: a stage without
+   TX frees what it processed too (worked example in datapath-code.md, "Stopping a pipeline").
+   Device removal and reset events are handled wherever a VF can be revoked (cloud, SR-IOV).
 
 Do not claim correctness from a passing run, and do not claim a speedup without a before/after
 measurement on the same traffic.

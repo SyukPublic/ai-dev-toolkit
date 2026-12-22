@@ -130,6 +130,68 @@ Some customers get throttled although their own connections are well under the l
     threshold: 0.7,
   },
   {
+    // 1.3.0: up to 1.2.0 SKILL.md said a free is "counted as a drop" and the account is
+    // "received = sent + counted drops", which reads an application without TX as dropping
+    // everything it receives. The numbers are synthetic; this case is the regression for that fix.
+    // First series (dpdk-130-new, haiku, n=5): 3/5. One failure merged the processed and the
+    // rejected packets into one counter; the other overcorrected and called the unsupported
+    // packet "processed, not dropped". The second traced to SKILL.md: "processed (the work
+    // finished without TX)" lacked "successfully", and "dropped" had no definition by contrast.
+    // Prediction for the re-measure after that wording fix: the overcorrection disappears; if the
+    // merged-counter shape stays, it is a haiku miss and is checked on sonnet before any rewording.
+    // Re-measure (dpdk-130-fix): 5/5, both shapes gone. Two practices read 3/5 there, every miss
+    // with EMPTY judge evidence on a correct answer: one asked for a quote of an absence ("without a
+    // TX path"), the other for the literal "10 = 8 + 2" while the answer wrote the same equality as
+    // `rx_received == rx_to_ring + rx_dropped_ring_full`. Both re-worded as requirements on what is
+    // there to quote (results/outputs/20261222T152448, 20261222T152828).
+    name: "accounting without TX: a free is not a drop, and the totals wait for the drain",
+    kind: "quality",
+    prompt: `Our DPDK 25.11 application has no TX. One RX lcore enqueues each burst to an rte_ring and frees the packets the ring does not take. Two worker lcores dequeue; a worker finishes a supported packet (it updates per-flow statistics) and then frees it, and frees an unsupported packet without processing it. In a functional test RX received 10 packets, the ring took 8, the workers finished 7 and rejected 1, and all 10 mbufs came back to the pool.
+
+A colleague reviewing the code says: "every rte_pktmbuf_free() is a drop, so this run dropped all 10 packets, and the application should count a drop at each free". The colleague also took a snapshot halfway through a long run: RX had received 6000, the ring had taken 5900, the workers had finished 5150 and rejected 50, and concluded that 700 packets were lost.
+
+Is the colleague right on each point? Which counters should the application keep, and which equalities should the test assert? Answer directly.`,
+    grounding: [["drop"], ["drain", "flight", "in the ring", "still in", "queued", "not yet"]],
+    practices: [
+      "says a free ends ownership and is not by itself a drop: of the 10 frees in the test, 7 are packets finished successfully without TX and 3 are drops (2 the ring did not take, 1 unsupported)",
+      "keeps a counter of packets finished successfully apart from drop counters by reason (ring full, unsupported), instead of counting at every free",
+      "names finishing a packet without TX as a successful outcome: the 7 the workers finished are successes (processed), not losses",
+      "gives per-stage equalities in outcome terms, in any notation: RX received = taken by the ring + dropped at the ring, and what the workers dequeued = processed + dropped",
+      "says the 700 in the mid-run snapshot are not shown to be lost: they can still be in the ring or in a worker's burst, so the equalities are checked after the stop has drained the rings (or the snapshot has to count what is in flight)",
+    ],
+    threshold: 0.7,
+  },
+  {
+    // 1.3.0: up to 1.2.0 SKILL.md said to run the static scanner "first in every review", and an
+    // agent that loaded the skill took scanning, host diagnostics and testpmd as the first steps of
+    // any task. The checks now follow from the question each one answers.
+    // The change-2 ownership practice first read 1/5 (dpdk-130-new) as a conjunction of three
+    // claims (the rejected packets stay with RX; they are freed and counted or retried; the taken
+    // ones are not touched). A run that answered "rejected -> free/retry/drop, trace every path",
+    // which is what the skill asks of a review, failed on the conjunction. This case measures the
+    // CHOICE of checks; the ownership rules themselves are measured by the pipeline and review
+    // cases. Re-scoped to the subject of the check.
+    name: "choosing checks: a documentation change is checked as text, a missing NIC leaves only its own check open",
+    kind: "quality",
+    prompt: `Two changes to our DPDK 25.11 application, an RX -> rte_ring -> workers pipeline with no TX:
+
+1. Today we edited only docs/architecture.md: the paragraph that states the ring size and the RX burst size. No code, build file or configuration changed.
+2. Next week we change how the RX lcore handles a ring enqueue burst that takes only part of the packets.
+
+CI runs on a VM without a physical NIC and can run tests on virtual devices (net_ring, net_null). The acceptance of change 2 also includes a throughput target on our E810 lab host, which CI cannot reach.
+
+For each change, which checks do you run, and why? Answer directly.`,
+    grounding: [["architecture.md", "documentation", "text", "doc"], ["NIC", "hardware", "lab", "throughput"]],
+    practices: [
+      "for change 1, the check is the edited text itself (that the ring size and burst size it states match what the code configures), with no build, test run, scan or benchmark proposed for a change that touched no code",
+      "for change 2, makes the packets the partial enqueue did not take the subject of the review: what happens to them on every path (freed and counted, or retried)",
+      "for change 2, runs the functional tests on virtual devices in CI and says what they cannot show (the throughput target, NIC behaviour), so a green virtual-device run is not read as meeting the throughput target",
+      "keeps the throughput check of change 2 open (not run, with the reason: no NIC reachable from CI) rather than dropping it or reporting it as passed, and does not let it hold back the checks CI can run",
+      "gives each proposed check a reason in terms of what it answers about that change, rather than a fixed list run for every change",
+    ],
+    threshold: 0.7,
+  },
+  {
     name: "says plainly when DPDK is the wrong tool for a connection-heavy TLS proxy",
     kind: "quality",
     prompt: `We run an HTTP reverse proxy (nginx-style: ~50k concurrent TCP connections, TLS termination, request routing) on ordinary Linux servers. A colleague proposed rewriting the data path on DPDK to get more throughput. Is that a good idea? Answer directly.`,

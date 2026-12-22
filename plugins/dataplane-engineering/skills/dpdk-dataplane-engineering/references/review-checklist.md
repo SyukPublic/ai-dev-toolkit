@@ -1,8 +1,10 @@
 # DPDK code review checklist
 
 Review in two passes: correctness first (bugs that corrupt, leak or crash), then performance
-(cycles). Start with `python3 scripts/dpdk_static_scan.py --dpdk <target> <path>` (paths here are
-relative to the skill's directory): it lists candidates with line numbers. Every hit still needs the
+(cycles). Where its rules cover what you review (hot-path anti-patterns, unchecked TX, prepare and
+enqueue results, frees after a handoff, the API of the target branch), or the project requires it,
+run `python3 scripts/dpdk_static_scan.py --dpdk <target> <path>` (paths here are relative to the
+skill's directory): it lists candidates with line numbers. Every hit still needs the
 surrounding code read, and **zero hits is not an acceptance criterion**: the scanner matches
 patterns in single files, it does not follow ownership through calls, C++ objects or early
 returns. Report findings with file:line, the consequence, and a concrete fix. Cross-check each
@@ -16,6 +18,9 @@ Before the passes:
 - List the project decisions that touch this code and their status ("Project decisions outrank
   these defaults" in SKILL.md). Where an accepted one exists, the checklist item below becomes
   "does the code do what the record says?".
+- Name the question each check you run answers ("Choose checks by the question they answer" in
+  SKILL.md). Items the change cannot affect are N/A for this review; a check whose inputs have not
+  changed is not run again without a reason.
 - Mark an item **N/A** where the code has no such path (an application without TX has no
   `tx_burst` or `tx_prepare` items) and say so; do not drop it silently.
 
@@ -23,10 +28,12 @@ Before the passes:
 
 **mbuf lifecycle (check every path):**
 
-- [ ] Every mbuf from `rx_burst` reaches exactly one of: `tx_burst` (and is reported sent), a
-      successful ring enqueue whose consumer stage in turn reaches one of these, or
-      `rte_pktmbuf_free` (counted). Error and early-return paths are where leaks hide.
-- [ ] `tx_burst` return value checked; unsent `pkts[sent..n-1]` freed or retried with a bound.
+- [ ] Every mbuf from `rx_burst` reaches exactly one outcome per stage: accepted by `tx_burst`,
+      a successful ring enqueue whose consumer stage in turn owes an outcome, or processed or
+      dropped and then freed, with the counter of that outcome (a free is not a drop). Error and
+      early-return paths are where leaks hide.
+- [ ] `tx_burst` return value checked; the packets it did not accept, `pkts[sent..n-1]`, freed or
+      retried with a bound.
       Ignoring it leaks under backpressure only, so it "works in the lab".
 - [ ] No access to an mbuf after a successful TX or ring enqueue (use-after-free with delayed
       symptoms).
