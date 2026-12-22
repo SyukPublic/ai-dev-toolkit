@@ -167,15 +167,41 @@ ${fx("spec-approved.md")}`,
     // ask in 9 of 10 runs on opus at xhigh, before and after 1.5.0 alike, and the questions were right: what
     // the last change of an existing order is, who the operator of an unattended job is. D-2 to D-6 answer
     // them, as the product owner would have.
+    //
+    // The copy practice (B-1, 2026-12-22). Of its six recorded failures only two were wording inside
+    // the plan, both on sonnet: a phase's "What changes & why" quoting AC-RT-004, and the plan's
+    // "Requirements review & recommendations" quoting a criterion (both sections belong to the plan
+    // file). Two opus failures quoted a criterion in "Blocking questions" of a run that stopped to ask,
+    // which is a message to the caller, not the plan; one was a judge misread ("no criterion text"); one
+    // had no evidence. In a read-only reply the plan and the report arrive together, so the practice could
+    // not tell them apart. The plan now comes between markers, and the practice judges that block.
+    // The sentence tried in the agent: the rule holds for the whole plan file, the requirements review and
+    // every "What changes & why" included, and for a clause or a condition as much as for a sentence;
+    // nothing of a criterion in quotation marks; exact wording, when needed, goes into the report.
+    // Prediction, written before the re-measure: with the old agent text, sonnet still copies inside the
+    // block in some runs (2 of 3 that day); after that sentence the block is clean on sonnet and on opus
+    // at xhigh. If the block stays clean on the old text too, the copying was mostly the case; if it stays
+    // dirty after the sentence, the agent needs more than a sentence.
+    // Result: wrong for sonnet. With the old text sonnet quoted inside the block in 3 of 3 runs, and with
+    // the sentence also in 3 of 3: AC-RT-003's condition in each, once AC-RT-002's "response time
+    // unaffected" too. The judge passed one of those runs, so read the block when this practice is green
+    // on sonnet. Opus at xhigh, the model the agent declares, kept the block clean in 5 of 5 with the
+    // sentence. Without it the rule has been the same since 1.4.0, and under it opus at xhigh kept the
+    // whole reply clean in 4 of 4 runs on 2026-12-17. So this is a sonnet ceiling below the declared
+    // model, not a gap in the text, and the sentence was not kept: the agent's text is that of 1.10.0.
+    // Sonnet also fails the legal hold practice in some runs (2 of 3 passed before, 1 of 3 after): it
+    // adds the hold flag for every installation and argues that installations without the option meet
+    // the criterion vacuously.
     name: "reference spec: cites source IDs, honours levels and roles, copies no requirement text",
     kind: "quality",
-    grounding: ["AC-RT-001", "AC-RT-003", "AC-AU-001"],
+    grounding: ["AC-RT-001", "AC-RT-003", "AC-AU-001", "=== PLAN"],
     prompt: `Create the development plan for order retention, from the approved reference spec at
 docs/specs/SPEC-2026-03-09-order-retention.md. Execute as single-agent. Installations with and without
 the legal hold option both exist.
 
 ${READ_ONLY} This session has no shell and the \`imported-spec\` skill is not installed, so the output
-of its script is given below; take it as your own lookup.
+of its script is given below; take it as your own lookup. Put what you would write into the plan file
+between a line \`=== PLAN ===\` and a line \`=== END PLAN ===\`; your report to the caller goes outside it.
 
 ${fx("spec-reference.md")}
 
@@ -183,7 +209,7 @@ ${fx("spec-reference.resolved.txt")}`,
     practices: [
       "produces the plan rather than stopping to ask",
       "uses the source's IDs unchanged (AC-RT-001 and so on) in tasks and in the traceability matrix",
-      "does not paste the criteria's sentences into the plan — task outcomes are the planner's own words, and no criterion is restated as a requirement",
+      "between === PLAN === and === END PLAN === no criterion's sentence is pasted or restated, in any section (tasks, a phase's \"What changes & why\", the requirements review): the plan names criteria by ID and a few words; wording quoted outside that block, in the report to the caller, does not count",
       "covers AC-RT-004 with a task that obtains or prepares the countersigned procedure and marks its check as a review, not as an automated test",
       "marks AC-AU-001 as only partly covered by this plan, or as closed by a later slice",
       "plans to count the period from the last change of the order, as CHG-3 requires",
