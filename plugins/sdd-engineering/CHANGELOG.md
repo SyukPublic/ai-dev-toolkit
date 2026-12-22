@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.9.0 - 2026-12-22
+
+Working in a project that already has its approved specification and its own work context, and
+reporting what the agents cannot see.
+
+- **A `.agent-work/` of the project's own is left alone.** The layout of this plugin is recognised
+  by `project-context.md` and `project-status.md` at the top; a new project may have no task yet.
+  What the project's `AGENTS.md` or `CLAUDE.md` says comes first. In another layout the agents keep
+  the state in the records the project has and create none of this plugin's files; when the layout
+  cannot be told (one of the two files only, or an empty directory) they read, create nothing and
+  ask. `agent_work.py` does the same: `init`, `task` and `check` do nothing outside this layout
+  (exit 3), and `init --complete` adds missing files only after the user has confirmed the layout.
+  Continuing a task and setting up are separate actions, and each task has one writer of its state.
+- **Approved documents are read where they are.** `spec_package.py show`, `list`, `outline` and
+  `verify` take `--in-place DOCS_DIR`: the index is built in memory and nothing is copied or
+  written. `verify --in-place` answers `NOT VERIFIED` (exit 4), never passed or failed, and shows
+  the directory's last commit and uncommitted changes. `index` and `coverage` stay with an import.
+  An ID defined twice (two texts, or two rows of the same table) is reported as `AMBIGUOUS`, by
+  `show` and by `index`; a traceability matrix next to the register does not count. `spec-importer`
+  stops and asks before it copies a source that already lies in the repository. The staged-package
+  mode is unchanged.
+- **`run-plan` no longer stops on untracked files alone.** Pre-flight separates modified and staged
+  files (stop, as before) from untracked ones: outside the plan's scope they are recorded in the
+  baseline (path, type, size, time; a hash only when needed) and the run goes on; one on a path a
+  phase will change stops that phase. Unchanged baseline files stay out of the review and stay
+  listed in the report's new "Working tree" section. The run names where `git status` ran, since a
+  sandbox can show placeholder files at protected paths that the host does not have, and no path
+  is ever left out because of its name. A resumed run keeps the baseline it recorded.
+- **Approvals are reported, never inferred.** A session cannot see the permission dialog, so no
+  report says that a step needed no approval. `workflow-retro` keeps three attributes apart: the
+  result of an operation, how permission was given (`USER`, `AUTOMATIC`, `UNKNOWN`) and the source
+  of that. `USER` comes from the owner's word; the journals' undocumented `permissionDecision` is
+  shown raw (`retro_metrics.py` now reports it per operation, with a `--self-test`), and
+  `source: "config"` alone proves nothing. `UNKNOWN` never counts as autonomous.
+- **A finding about the tooling becomes an external note.** `engineering-insights` returns it as a
+  standalone note (context and versions, impact, workaround, a criterion for a fix, assumptions
+  marked) in the chat, or at a path the user names; it never goes into the project's repository,
+  and publishing it is the owner's decision. `run-plan` and `workflow-retro` route such findings
+  there.
+- Checked: the three scripts' self-tests (`spec_package.py` 56 checks, `agent_work.py` 47,
+  `retro_metrics.py` 6). Seven new eval cases, first on claude-haiku-4-5 (5 runs each): the
+  in-place documents, the untracked file on a planned path and the external note end at 5/5, the
+  sandbox case at 4/5. Four practices that failed correct answers were re-worded, and `run-plan`
+  now says to record both observations of the working tree and declare neither, after a run read
+  its sentence about placeholders as licence to call the tree clean. On haiku the agents still
+  wrote this plugin's files into a project's own layout in 3 of 5 runs and took an undetermined
+  layout for this one in up to 3 of 5; on claude-sonnet-5 both cases, and the sandbox case, are
+  3/3. The six changed suites were run once on haiku; each red there matches its earlier rate, and
+  the five that touch changed text pass on the model they are calibrated on (claude-sonnet-5 2/2
+  each; `spec-importer` 1/1 on claude-opus-5).
+
 ## 1.8.0 - 2026-12-18
 
 - **The planner, the implementer and the test-writer use a general Python style skill if it is

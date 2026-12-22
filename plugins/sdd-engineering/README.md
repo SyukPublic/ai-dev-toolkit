@@ -45,7 +45,7 @@ With this plugin and its three dependencies installed:
 
    `implementation-planner` writes `docs/plans/csv-export.md` — phased, with disjoint scopes and a traceability matrix.
 
-3. **Run.** Start from a clean working tree (the skill stops on a dirty one), then:
+3. **Run.** Start with no uncommitted changes to tracked files (the skill stops on them; untracked files outside the plan are recorded and listed in the report instead), then:
 
    ```
    /sdd-engineering:run-plan docs/plans/csv-export.md
@@ -87,6 +87,8 @@ Good to know:
 - A source with requirements but no acceptance criteria is divided the same way; `spec-creator` then writes the criteria slice by slice and cites the source.
 - The package is meant to be committed. Make sure its text may live in your repository. Files that look like secrets are refused, and scripts, archives and very large files need your decision.
 - Markdown and text are indexed. PDF and Word files are kept but not parsed: provide an export if normative text lives only there.
+- **Already keep the approved specification in your repository** (say `docs/specification/v1.0/`)? Then nothing needs importing: the readers resolve its IDs where it is (`--in-place`), and nothing is copied or written. The limit: without an import there is nothing to compare with, so whether the documents are still the approved version is answered `NOT VERIFIED`, with what Git knows; your tag or commit of the approved version settles it. `spec-importer` stops and asks before it copies a source that is already in the repository.
+- An ID defined twice in the source (two texts, or two rows of one table) is reported as ambiguous, and the agents ask instead of choosing.
 
 ## Languages
 
@@ -124,6 +126,8 @@ Optional. By default the state of a run lives in the session, and it is gone whe
 ```
 
 Once it exists, the pipeline uses it on its own: the planner writes the plan there, and `run-plan` reads the policies, records every phase as it happens, and leaves a handoff. If a session breaks off, start `run-plan` with the same plan again: it continues with the first unfinished phase.
+
+**Already have a `.agent-work/` of your own?** The layout above is recognised by `project-context.md` and `project-status.md` at its top. A directory in another layout is yours: what your `AGENTS.md` or `CLAUDE.md` says about it comes first, the agents keep the state in the records it already has, and they create none of the files above. When the layout cannot be told (one of the two files only, or an empty directory) they read, create nothing and ask.
 
 What to expect:
 
@@ -195,9 +199,9 @@ These are conventions of the skills, not hard requirements: pass an explicit pat
 ## What this plugin executes
 
 - `run-plan` spawns subagents (write access within the plan's scope) and runs the host project's test/typecheck commands. It never commits, pushes, publishes, or runs database migrations — migrations are only ever flagged for the user.
-- `workflow-retro` runs a bundled read-only Python script (`skills/workflow-retro/scripts/retro_metrics.py`, stdlib only) that parses Claude Code session journals under `~/.claude/projects/` and prints JSON metrics; it writes reports only under the retro directory.
-- `imported-spec` ships a Python script (`skills/imported-spec/scripts/spec_package.py`, Python 3.10+, stdlib only, no network). Its reading commands (`show`, `list`, `outline`, `verify`, `coverage`) change nothing. Two commands write, and only inside `docs/specs/sources/<source-id>/`: `stage` copies the package you name and never overwrites or deletes, `index` writes `index.json`. `stage` calls `git check-ignore` to warn about ignored files. `--self-test` runs built-in checks in a temporary directory.
-- `agent-work` ships a Python script (`skills/agent-work/scripts/agent_work.py`, Python 3.10+, stdlib only, no network). `init` and `task` create files below `.agent-work/` and never change an existing one; `check` only reads, and calls `git` to look at commits and status. `--self-test` runs built-in checks in a temporary directory.
+- `workflow-retro` runs a bundled read-only Python script (`skills/workflow-retro/scripts/retro_metrics.py`, stdlib only) that parses Claude Code session journals under `~/.claude/projects/` and prints JSON metrics, including the journals' undocumented permission records as they are; `--self-test` checks the parser on a synthetic journal. The skill writes reports only under the retro directory.
+- `imported-spec` ships a Python script (`skills/imported-spec/scripts/spec_package.py`, Python 3.10+, stdlib only, no network). Its reading commands (`show`, `list`, `outline`, `verify`, `coverage`) change nothing, also with `--in-place`, where they read approved documents where they are and `verify` calls `git log` and `git status` on that directory. Two commands write, and only inside `docs/specs/sources/<source-id>/`: `stage` copies the package you name and never overwrites or deletes, `index` writes `index.json`. `stage` calls `git check-ignore` to warn about ignored files. `--self-test` runs built-in checks in a temporary directory.
+- `agent-work` ships a Python script (`skills/agent-work/scripts/agent_work.py`, Python 3.10+, stdlib only, no network). `init` and `task` create files below `.agent-work/` and never change an existing one, and do nothing in a layout of the project's own; `check` only reads, and calls `git` to look at commits and status. `--self-test` runs built-in checks in a temporary directory.
 - `engineering-insights` writes only to the host project's insights file.
 - `mermaid-diagram` executes nothing; it optionally suggests the `mmdc` CLI if you have it.
 

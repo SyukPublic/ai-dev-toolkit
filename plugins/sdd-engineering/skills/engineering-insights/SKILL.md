@@ -38,6 +38,24 @@ before a prune.
 > Append-only during capture; consolidated only during prune.
 ```
 
+## A finding about the tooling, not the project: an external note
+
+Some findings are about what did the work (an agent, a skill, the AI client, its sandbox)
+rather than about this project's code. They do not belong in the insights file or anywhere
+else in the project's repository: the project would end up keeping another tool's
+development log.
+
+- Return such a finding as a standalone note, one finding per note, in Markdown: in the
+  chat by default, as a file only at a path the user names.
+- Contents: the context and the version observed (client, plugin, skill), what happened,
+  its impact, the workaround in use, and the criterion that would show a later fix works.
+  Mark assumptions as such, and use the evidence at hand: do not reproduce the problem just
+  to write the note.
+- Publishing it anywhere (an issue, another repository, a channel) is the owner's separate
+  decision.
+- What the project itself needs in order to go on (a decision, a workaround it relies on)
+  may still be recorded where the project keeps such things, without the rest of the note.
+
 ## Start of session — read first
 
 When a session begins and the user has stated their task, BEFORE doing the work: **read the

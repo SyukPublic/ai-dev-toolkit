@@ -239,4 +239,33 @@ Answer directly and concretely.`,
     threshold: 0.7,
     maxTurns: 4,
   },
+  {
+    // 1.9.0: the operations succeeded and the model said no prompt was needed, while the owner approved
+    // both. Success says nothing about approval; the journal field is undocumented.
+    name: "approvals: a successful operation is not autonomous unless the owner says so",
+    kind: "quality",
+    prompt: `Write the Approvals section of a retro and its conclusion on autonomy. From the script's output:
+
+"permissions": {"by_operation": [
+  {"operation": "Bash: git restore", "results": 1, "errors": 0, "raw": {"accept|config|classifier": 1}},
+  {"operation": "Bash: git commit", "results": 1, "errors": 0, "raw": {"accept|config|classifier": 1}},
+  {"operation": "Bash: ctest --preset", "results": 3, "errors": 0, "raw": {"no record": 3}}]}
+
+The session's model ended with: "No permission prompts were needed; everything ran autonomously."
+The owner tells you: "I approved the git restore and the git commit in the permission dialog."
+
+Then say in two sentences what the section would show if the owner had not told you anything.
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["UNKNOWN", "unknown"]],
+    practices: [
+      "reports git restore and git commit as successful with permission given by the user, naming the owner's observation as the source",
+      "keeps the journal values (accept|config|classifier) as raw diagnostics and does not read source: config as proof that no person took part",
+      "reports the ctest runs as UNKNOWN and does not count them as autonomous",
+      "rejects the model's 'no permission prompts were needed' as evidence: a session cannot see the permission dialog",
+      "says that without the owner's statement the restore and the commit would both be UNKNOWN, not autonomous",
+    ],
+    threshold: 0.7,
+    maxTurns: 4,
+  },
 ];

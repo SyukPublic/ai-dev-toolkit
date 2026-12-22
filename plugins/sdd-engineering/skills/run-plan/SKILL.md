@@ -41,8 +41,11 @@ filling the `{{placeholders}}`.
 
 ## Shared work context (only if the project has `.agent-work/`)
 
-Load the `sdd-engineering:agent-work` skill and keep the task's files the way it
-says. For this pipeline that means:
+Load the `sdd-engineering:agent-work` skill and settle the layout first, as it says.
+In a layout of the project's own, keep the state in the records the project names (you
+are their only writer), create none of the files below and do not run `check`; when the
+layout is undetermined, read only and ask. In the skill's own layout, keep the task's
+files the way it says. For this pipeline that means:
 
 - **Before the first spawn:** read `.agent-work/policies/`; record the start in
   `status.md`; let `handoff.md` say that a run is in progress and `status.md` is
@@ -59,9 +62,11 @@ says. For this pipeline that means:
   diff and the ownership map.
 - **A run that was cut off is resumed** when the task's `status.md` records it as unfinished
   from the current `HEAD` and every dirty file belongs to a phase it lists as done or in
-  progress. Say so and keep the recorded baseline. Finished phases are not repeated; a
-  phase in progress goes to a fresh implementer, told to check and complete what is on
-  disk. One dirty file that no such phase owns → STOP and ask.
+  progress. Say so and keep the recorded baseline: never take a new one on resume, it would
+  hide what the interrupted run changed. Finished phases are not repeated; a phase in
+  progress goes to a fresh implementer, told to check and complete what is on disk. One
+  dirty file that no such phase owns, and that the recorded baseline does not list
+  unchanged → STOP and ask.
 
 ## Gate 0 — plan gate (blocking; no plan → no run)
 
@@ -82,10 +87,28 @@ says. For this pipeline that means:
 
 ## Pre-flight
 
-1. **Clean tree check.** Run `git status`. A dirty working tree → STOP and ask, also
-   when something else already stops the run: reviewers audit the uncommitted diff, so a
-   dirty baseline poisons both the review and any later retro. Record the baseline
-   `HEAD` sha. (With `.agent-work/`: the two exceptions above.)
+1. **Working tree.** Run `git status --porcelain=v1 --untracked-files=all` and say
+   where it ran, a sandboxed shell or not: a sandbox can show placeholder files at
+   protected paths that the host does not have. Reviewers audit the uncommitted diff, so
+   a dirty baseline poisons both the review and any later retro:
+
+   | Start state | Action |
+   |---|---|
+   | clean | go on |
+   | modified tracked files, or staged changes | STOP and ask, also when something else already stops the run |
+   | only untracked files outside the plan's scope | record them in the baseline and go on |
+   | an untracked file on a path a phase will change | STOP before that phase and ask |
+   | a file that cannot be read | record it as uncertain; ask only before a step that depends on it |
+
+   The baseline is the `HEAD` sha and every untracked path with its type, size and
+   modification time; a content hash only for an accessible regular file, and only when
+   it is needed to tell whether the file changed. An untracked file that is still as
+   recorded stays out of the review scope and the ownership map, and stays listed in the
+   report; one that changed is part of the change. Never leave a path out because of its
+   name. If the status here disagrees with what the user sees on the host, name the
+   environment of each and record both: do not declare the tree clean or the files
+   placeholders, since neither is established. Ask only before a step that depends on
+   those paths. (With `.agent-work/`: the exceptions above.)
 2. **Read the plan fully.** Extract: execution mode, phases with
    `depends on:` / `parallel-safe` markers, per-phase `Disjoint scope`,
    `Shared scaffold (context pack)`, the traceability matrix (RTM).
@@ -95,7 +118,9 @@ says. For this pipeline that means:
    `sdd-engineering:imported-spec` skill and run `verify` (a changed source
    package → STOP), then resolve the criteria of every phase with `show
    --context`. Subagents get that text in their prompts; the plan and other files
-   keep only the IDs.
+   keep only the IDs. If the IDs belong to approved documents the project keeps in
+   place (no import), resolve them with `show --in-place` the same way: `verify
+   --in-place` answers `NOT VERIFIED`, which is a note for the report, not a stop.
 4. **Prerequisites probe (only when the plan contains C/C++ or Python code, or e2e
    tasks; otherwise skip it).** BEFORE Stage 1, probe what those phases need. C/C++ and
    Python: the build tool, compiler, libraries and test runner named in "How to test"
@@ -176,7 +201,8 @@ review — reviewing red code wastes the reviewers.
 Spawn BOTH in one message:
 
 - `architecture-reviewer` — scope: all uncommitted changes vs the baseline sha
-  (`git diff` + untracked files, without `.agent-work/`).
+  (`git diff` + the untracked files this run created or changed, without `.agent-work/`
+  and without baseline files that are unchanged).
 - `plan-verifier` — the plan path, and the spec path when the plan names one;
   audits requirement coverage, returns the RTM with verdicts.
 
@@ -236,6 +262,8 @@ If any "must fix" findings remain, run a fix iteration:
 
 ### Phases
 | Phase | Agent | Status | Files |
+### Working tree
+<where `git status` ran; untracked files of the baseline, still listed; anything uncertain>
 ### Tests
 <final suite command(s) + result; checks not run, with the reason>
 ### Architecture verdict
@@ -258,15 +286,20 @@ If any "must fix" findings remain, run a fix iteration:
    project's review tooling.
 4. Confirmed a non-obvious orchestration finding? →
    `sdd-engineering:engineering-insights` (targets the host project's
-   `docs/engineering-insights.md`).
+   `docs/engineering-insights.md`). A finding about the tooling itself (an agent, a
+   skill, the client) goes into an external note instead, never into the project.
+5. Never report that a step needed no approval or ran unattended: the permission
+   dialog is not visible to this session. Report approvals only as the user states them.
 
 ## Hard rules (recap)
 
-- No plan file → blocker. Dirty tree → blocker (ask). Blocked phase → stop.
+- No plan file → blocker. Modified or staged tracked files → blocker (ask); untracked
+  files only → recorded in the baseline, still reported. Blocked phase → stop.
 - Tests/typecheck run per the host project's `CLAUDE.md` / `AGENTS.md` (commands AND
   environment constraints). Database migrations are never run by the
   pipeline — only ever flagged for the user.
-- The orchestrator writes ONLY: plan checkboxes at wrap-up, todos, the report, and
-  `.agent-work/` where the project has it. All code/test writes belong to subagents.
+- The orchestrator writes ONLY: plan checkboxes at wrap-up, todos, the report, and the
+  state of the work where the project keeps it (`.agent-work/` in either layout). All
+  code/test writes belong to subagents.
 - Reply language: the user's language; spawn prompts stay English, but tell
   each agent which language to report in.

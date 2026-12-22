@@ -46,9 +46,10 @@ ledger go to `docs/retros/` unless the invocation names another retro directory.
 3. The JSON gives you per journal (orchestrator + each agent): usage (input / output /
    cache-read / cache-creation, deduped by `message.id`), `cache_hit_pct`, `api_turns`,
    `tool_calls_by_tool`, `tool_errors`, `skills_loaded`, `writes_paths`, start/end/duration,
-   `parent` + `spawn_depth` (nesting tree); plus `totals`, `parallelism` (wall-clock,
-   Σ agent time, parallel factor, max concurrent, timeline) and `duplicate_reads`
-   (same file Read by several journals — context-duplication leads).
+   `parent` + `spawn_depth` (nesting tree), `permissions` (the journal's undocumented
+   `permissionDecision` per operation, raw — see "Approvals" below); plus `totals`,
+   `parallelism` (wall-clock, Σ agent time, parallel factor, max concurrent, timeline)
+   and `duplicate_reads` (same file Read by several journals — context-duplication leads).
 
 ## Step 2 — analyze (qualitative)
 
@@ -67,6 +68,26 @@ The script gives leads; verify them by opening journals **selectively** (Grep/of
 - Big `output_tokens` on a read-only agent → report bloat; tighten its output contract.
 - Model/effort mismatch: haiku scouting is cheap; an opus agent doing mechanical Reads is not.
 
+## Approvals — reported, never inferred
+
+When the retro speaks about autonomy, keep three attributes of each operation that matters
+(a commit, a restore, an install, a push) apart:
+
+| Attribute | Values |
+|---|---|
+| result of the operation | `SUCCESS`, `FAILED`, `BLOCKED` |
+| how permission was given | `USER`, `AUTOMATIC`, `UNKNOWN` |
+| source of that | the owner's observation, the client's journal, none |
+
+- `USER` and `AUTOMATIC` come from the owner's observation ("I approved the commit"). A
+  session cannot see the permission dialog, so a model's or an agent's statement that no
+  approval was asked is not evidence.
+- `permissions` reports the journal's values raw, for diagnosis, and keeps them in the report
+  as they are. `source: "config"` alone does not prove that no person took part: how an
+  interactive approval is recorded there has not been observed. A value you do not know,
+  and a call with no record, are `UNKNOWN`.
+- `UNKNOWN` is never counted as autonomous, and a successful result says nothing about it.
+
 ## Step 3 — report + ledger
 
 1. Write the full retro to `<retro dir>/<YYYY-MM-DD>-<short-slug>.md` (default
@@ -75,6 +96,8 @@ The script gives leads; verify them by opening journals **selectively** (Grep/of
    - **Metrics** — table: agent | type (model) | depth→parent | in | out | cache-read |
      hit % | tool calls | errors | duration; then totals row, orchestrator row, and the
      parallelism block. Note that orchestrator numbers cover the whole session.
+   - **Approvals** — only when the run's autonomy is in question: the operations that
+     matter, each with its result, how permission was given and the source of that.
    - **Insights → actions** — every insight MUST end in one concrete action:
      refine an agent brief (the project's `.claude/agents/<agent>.md` or the owning plugin's
      agent definition), pre-fetch a shared file into the spawn-prompt context pack,
@@ -87,7 +110,8 @@ The script gives leads; verify them by opening journals **selectively** (Grep/of
 3. In chat: TL;DR verdict, the metrics table, top-3 actions. Reply in the user's language.
 4. If a NON-OBVIOUS orchestration finding was confirmed, run the
    `sdd-engineering:engineering-insights` skill to append it to the host project's
-   `docs/engineering-insights.md`.
+   `docs/engineering-insights.md`. A finding about the tooling itself (an agent, a skill,
+   the client) becomes an external note instead, not an entry in the project.
 
 Ledger header (first line of a fresh ledger file):
 

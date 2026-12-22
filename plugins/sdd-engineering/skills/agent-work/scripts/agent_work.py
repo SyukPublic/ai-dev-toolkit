@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create and check the shared work context of a project, .agent-work/.
 
-    python agent_work.py init                [--root PROJECT]
+    python agent_work.py init                [--root PROJECT] [--complete]
     python agent_work.py task  TASK_ID       [--root PROJECT]
     python agent_work.py check [TASK_ID ...] [--root PROJECT] [--specs docs/specs] [--accept]
     python agent_work.py --self-test
@@ -17,7 +17,14 @@
 
 With --accept every applicable MUST has to be PASSED at a commit, with no code change since.
 
-Exit codes: 0 ok, 1 a check failed, 2 usage error or self-test failure.
+All three commands work only on this layout: `project-context.md` and `project-status.md` at the
+top of .agent-work/ (a new project may have no task yet). A directory that holds other files keeps
+the project's own layout, and one with only one of the two files is undetermined: then nothing is
+created or checked (exit 3), so that no second set of state files appears next to the project's.
+`init --complete` adds the missing files once the user has confirmed that the layout is this one.
+
+Exit codes: 0 ok, 1 a check failed, 2 usage error or self-test failure, 3 another or an
+undetermined layout: nothing was done.
 Standard library only, Python 3.10+, no network access. Calls `git` to read history and status.
 """
 
@@ -63,6 +70,42 @@ LOCAL_PATH = re.compile(r"(?i:\b[a-z]:[\\/]users[\\/])|/home/[^/\s]+/|/Users/[^/
 
 class Fail(Exception):
     """A usage problem."""
+
+
+class OtherLayout(Exception):
+    """.agent-work/ does not follow this layout, or cannot be told apart: nothing is done."""
+
+
+MARKERS = ("project-context.md", "project-status.md")
+
+
+def layout(root: Path) -> tuple[str, str]:
+    """("none" | "toolkit" | "other" | "undetermined", why) for the project's .agent-work/."""
+    work = root / WORK
+    if not work.is_dir():
+        return "none", f"{WORK}/ does not exist"
+    have = [m for m in MARKERS if (work / m).is_file()]
+    if len(have) == len(MARKERS):
+        return "toolkit", "it has " + " and ".join(MARKERS)
+    files = sorted(p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file())
+    if have:
+        missing = [m for m in MARKERS if m not in have]
+        return "undetermined", f"it has {have[0]} but not {missing[0]}: a damaged layout of this kind, or another one"
+    if not files:
+        return "undetermined", "it is empty"
+    shown = ", ".join(files[:4]) + (" ..." if len(files) > 4 else "")
+    return "other", f"it has neither {' nor '.join(MARKERS)}, but holds {shown}"
+
+
+def require_layout(root: Path, complete: bool = False) -> None:
+    kind, why = layout(root)
+    if kind == "other":
+        raise OtherLayout(f"{WORK}/ follows the project's own layout ({why}). Nothing was done: follow the "
+                          "project's instructions for where its state is kept, and write only there.")
+    if kind == "undetermined" and not complete:
+        raise OtherLayout(f"the layout of {WORK}/ is undetermined ({why}). Nothing was done: read it, say what "
+                          "is missing, and create files only after the user confirms the layout "
+                          "(then `init --complete`).")
 
 
 class Report:
@@ -117,7 +160,8 @@ def place(src: Path, dest: Path, values: dict[str, str]) -> str:
     return f"created  {dest.as_posix()}"
 
 
-def cmd_init(root: Path) -> int:
+def cmd_init(root: Path, complete: bool = False) -> int:
+    require_layout(root, complete)
     today = datetime.date.today().isoformat()
     base = TEMPLATES / "project"
     for src in sorted(base.rglob("*.md")):
@@ -132,6 +176,7 @@ def cmd_task(root: Path, task: str) -> int:
         raise Fail(f"not a usable task ID: {task!r} (letters, digits, '.', '_', '-')")
     if not (root / WORK).is_dir():
         raise Fail(f"{root / WORK} does not exist - run `init` first")
+    require_layout(root)
     today = datetime.date.today().isoformat()
     for src in sorted((TEMPLATES / "task").glob("*.md")):
         print(place(src, root / WORK / "tasks" / task / src.name, {"task": task, "date": today}))
@@ -376,6 +421,7 @@ def cmd_check(root: Path, wanted: list[str], specs_dir: str, accept: bool) -> in
     work = root / WORK
     if not work.is_dir():
         raise Fail(f"{work} does not exist")
+    require_layout(root)
     r, specs = Report(), Specs(root, specs_dir)
     tasks = sorted(p for p in (work / "tasks").glob("*") if p.is_dir())
     if wanted:
@@ -456,6 +502,28 @@ def self_test() -> int:
               "- AC-2: The controller SHALL log every closing with the pressure that caused it.\n")
         first = commit("base")
 
+        other = Path(tmp) / "q"
+        for rel, text in {"project/context.md": "# Context\n", "project/status.md": "# Status\n",
+                          "tasks/T-7/task.md": "# T-7\nNext: AC-3 on the lab host.\n"}.items():
+            (other / WORK / rel).parent.mkdir(parents=True, exist_ok=True)
+            (other / WORK / rel).write_text(text, encoding="utf-8")
+        before = sorted(x.relative_to(other).as_posix() for x in other.rglob("*"))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            codes = [main([*cmd, "--root", str(other)]) for cmd in (["check"], ["init"], ["task", "T-8"])]
+        check("another layout: check, init and task do nothing (exit 3)",
+              codes == [3, 3, 3] and "own layout" in err.getvalue())
+        check("another layout: no file is created next to the project's",
+              sorted(x.relative_to(other).as_posix() for x in other.rglob("*")) == before)
+        run("init")
+        code, out = run("check")
+        check("a new project without tasks is this layout", code == 0)
+        (root / WORK / "project-status.md").unlink()
+        code, out = run("check")
+        check("one of the two files missing: undetermined, nothing checked", code == 3 and "undetermined" in out)
+        check("init does not repair an undetermined layout on its own", run("init")[0] == 3
+              and not (root / WORK / "project-status.md").exists())
+        check("init --complete adds what is missing once confirmed", run("init", "--complete")[0] == 0
+              and (root / WORK / "project-status.md").is_file())
         code, out = run("init")
         check("init creates the project files", code == 0 and all(
             (root / WORK / f).is_file() for f in ("README.md", "project-context.md", "project-status.md",
@@ -593,6 +661,9 @@ def main(argv: list[str]) -> int:
                        ("check", "check the recorded state; changes nothing")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--root", type=Path, default=Path("."), help="project root (default: here)")
+        if name == "init":
+            p.add_argument("--complete", action="store_true",
+                           help="the user has confirmed this layout: add the files that are missing")
         if name == "task":
             p.add_argument("task")
         if name == "check":
@@ -606,13 +677,16 @@ def main(argv: list[str]) -> int:
         parser.error("give a command, or --self-test")
     try:
         if args.command == "init":
-            return cmd_init(args.root)
+            return cmd_init(args.root, args.complete)
         if args.command == "task":
             return cmd_task(args.root, args.task)
         return cmd_check(args.root, args.tasks, args.specs, args.accept)
     except Fail as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    except OtherLayout as e:
+        print(f"not done: {e}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":
