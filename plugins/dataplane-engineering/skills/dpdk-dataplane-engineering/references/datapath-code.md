@@ -89,9 +89,9 @@ worker_main(void *arg)
 }
 ```
 
-Properties to preserve: one mbuf array reused every iteration; zero allocation and zero copies
-per packet; a per-lcore context nothing else writes; counters with one writer that the stats
-thread may read while the loop runs; the unsent remainder freed and counted; shutdown through an
+Properties to preserve: one mbuf array reused every iteration; zero allocation and zero copies per
+packet; a per-lcore context nothing else writes; counters with one writer that the stats thread may
+read while the loop runs; the remainder TX did not accept freed and counted; shutdown through an
 atomic flag. If `handle_pkt()` can consume or drop a packet, compact the array with a write index
 before TX: never leave a freed pointer in the TX burst.
 
@@ -604,9 +604,20 @@ Stop the stages in data order, each one only after the one before it is finished
 3. The main lcore joins every lcore (`rte_eal_mp_wait_lcore()`), checks that every ring is
    empty (`rte_ring_count() == 0`; drain and count anything left, it is a bug), then stops and
    closes the ports, frees the rings, then the pools, then calls `rte_eal_cleanup()`.
-4. Account for every packet: received = transmitted + every counted drop, per stage, and the
-   pool's `rte_mempool_in_use_count()` back to its idle value. Count segments separately from
-   packets when chains are possible.
+4. Account for every packet, per stage, after the drain: what the stage received = accepted by
+   TX + handed off + processed + dropped, each outcome counted where the code decides it, and the
+   pool's `rte_mempool_in_use_count()` back to its idle value. A free ends ownership and is not an
+   outcome: a stage without TX frees the packets it processed as well as the ones it dropped, so
+   the number of frees says nothing about losses. Count outcomes per packet, and check the
+   returned segments through the pool when chains are possible. A snapshot taken while packets are
+   in flight does not satisfy these equalities yet: compare the totals after the drain. A free on
+   an abort or emergency path is counted the way the project decides, apart from the normal
+   outcomes.
+
+   Example, an application without TX. RX receives 10 packets; the ring takes 8 and is full for 2,
+   which RX frees and counts as dropped: RX 10 = 8 handed off + 2 dropped. The workers process 7
+   and drop 1 they do not support: workers 8 = 7 processed + 1 dropped. Three packets were lost,
+   seven succeeded, and all ten were freed.
 
 ```c pipeline_stop
 #include <stdatomic.h>

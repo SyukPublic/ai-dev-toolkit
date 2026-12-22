@@ -455,11 +455,11 @@ def scan_source(path: Path, text: str, target: str = dv.BASELINE) -> list[Issue]
     for m in re.finditer(r"\brte_eth_tx_burst\s*\(", code):
         if result_ignored(code, m.start()):
             add("error", m.start(), "tx-burst-return-ignored",
-                "rte_eth_tx_burst() return value ignored: the driver owns only the packets it reports sent; every unsent mbuf leaks until rx_nombuf climbs under load")
+                "rte_eth_tx_burst() return value ignored: the driver owns only the packets it returns as accepted; every mbuf it did not accept leaks until rx_nombuf climbs under load")
         after = code[m.end() : block_end(code, m.end())]
         if not re.search(r"\brte_pktmbuf_free(?:_bulk|_seg)?\s*\(|\brte_eth_tx_buffer|\brte_mempool_put", after):
             add("info", m.start(), "tx-unsent-not-freed",
-                "no rte_pktmbuf_free() after this rte_eth_tx_burst() in the same block: confirm the unsent remainder (pkts[sent..n-1]) is freed or retried")
+                "no rte_pktmbuf_free() after this rte_eth_tx_burst() in the same block: confirm the packets it did not accept (pkts[sent..n-1]) are freed or retried")
     for m in re.finditer(r"\brte_eth_tx_prepare\s*\(", code):
         if result_ignored(code, m.start()):
             add("warning", m.start(), "tx-prepare-return-ignored",

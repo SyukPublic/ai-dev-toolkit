@@ -67,8 +67,15 @@ every task:
   system pins, the DPDK installed where the code is built, and finally the 25.11 baseline. If
   these sources disagree, or the target is neither 25.11 nor 26.11, the skill reports the
   evidence and stops until you settle it, rather than write code for a version you are not on;
+- **checks chosen by the question they answer**: a documentation change is checked as text, a
+  packet-path review traces ownership and runs the scanner where its rules apply, a run on virtual
+  devices says what it cannot show, and a missing NIC leaves its own checks open without blocking
+  the others. Host changes (driver binding, hugepages, kernel parameters) stay with you unless your
+  project's policy delegates them;
 - **five verification gates** (ownership, topology, budget, evidence, lifecycle) that a task
-  must name before it is called done.
+  must name before it is called done. Ownership separates the end of ownership from the outcome:
+  a packet is accepted by TX, handed off, processed or dropped, and a free is not a drop, which
+  matters for an application without TX.
 
 The `references/` files are read only when the task needs them:
 
