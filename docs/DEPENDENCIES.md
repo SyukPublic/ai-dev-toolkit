@@ -15,7 +15,7 @@ flowchart TD
   EPP["engineering-paved-path<br/>8 stack skills"]
   RT["research-tools<br/>agents: researcher, brainstormer"]
   AR["architecture-review<br/>agent: architecture-reviewer"]
-  DPE["dataplane-engineering<br/>skill: dpdk-dataplane-engineering<br/><i>standalone - no declared edges</i>"]
+  DPE["dataplane-engineering<br/>skill: dpdk-dataplane-engineering<br/>agent: dataplane-reviewer<br/><i>standalone - no declared edges</i>"]
   CPP["cpp-engineering<br/>skill: cpp-style<br/><i>standalone - no declared edges</i>"]
   PY["python-engineering<br/>skill: python-style<br/><i>standalone - no declared edges</i>"]
 
@@ -44,7 +44,7 @@ flowchart TD
 `dataplane-engineering` (C/C++ packet processing with DPDK) are deliberately disconnected: they serve
 other stacks, preload nothing from `engineering-paved-path`, and no plugin declares them. Install them
 by name. Once they are there, three `sdd-engineering` agents use their skills for Python, C++ and DPDK
-code; see the runtime graph.
+code, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; see the runtime graph.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -106,6 +106,8 @@ flowchart LR
   end
 
   subgraph DPEP["dataplane-engineering"]
+    direction TB
+    DPR["dataplane-reviewer<br/><i>agent - read-only</i>"]
     DPDK["dpdk-dataplane-engineering<br/><i>skill - optional, installed separately</i>"]
   end
 
@@ -126,7 +128,9 @@ flowchart LR
   RUNPLAN -->|"waves"| IMPL
   RUNPLAN -->|"gap pass"| TW
   RUNPLAN -->|"review (parallel)"| PV
-  RUNPLAN -->|"review (parallel)"| ARV
+  RUNPLAN -->|"review: layered app code"| ARV
+  RUNPLAN -.->|"review: packet-path code, if installed"| DPR
+  DPR -->|"preload"| DPDK
   RUNPLAN -.->|"revision request"| IP
   RUNPLAN -.->|"after the run"| RETRO
 
@@ -180,7 +184,7 @@ flowchart LR
   classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
   classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
-  class DPDK dpe
+  class DPDK,DPR dpe
   class CSTYLE cpp
   class PSTYLE py
   class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,AW,INS,MMD sdd
@@ -193,7 +197,11 @@ Reading the graph:
 
 - **`run-plan` is the orchestration hub** — it drives the implementation waves,
   the test gap pass, and the parallel review stage, and can send the plan back
-  to `implementation-planner` for a split when a phase is oversized.
+  to `implementation-planner` for a split when a phase is oversized. The
+  reviewers follow the change: `plan-verifier` always, `architecture-reviewer`
+  for layered application code, `dataplane-reviewer` for packet-path code. The
+  last one is best-effort like the skills below: when its plugin is missing, that
+  review is reported as not run and nothing replaces it.
 - **There are two ways into the pipeline.** `spec-creator` writes a spec from a
   request. `spec-importer` takes a specification that already exists, keeps it
   unchanged, and writes reference specs that cite its requirement IDs. Whoever
@@ -245,7 +253,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [research-tools](../plugins/research-tools/README.md) | `researcher` agent (read-only: code, config, git, web); `brainstormer` agent (pre-decision option exploration, writes one summary on request) | — |
 | [architecture-review](../plugins/architecture-review/README.md) | `architecture-reviewer` agent (read-only layering/boundary audit, honours accepted decision records) | engineering-paved-path `^1.0.0` |
 | [sdd-engineering](../plugins/sdd-engineering/README.md) | agents: spec-importer, spec-creator, implementation-planner, implementer, test-writer, plan-verifier; skills: run-plan, imported-spec, agent-work, workflow-retro, engineering-insights, mermaid-diagram | the three above, `^1.0.0` each |
-| [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering for DPDK 25.11 and 26.11, with four read-only helper scripts) | — |
+| [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering for DPDK 25.11 and 26.11, with four read-only helper scripts); `dataplane-reviewer` agent (read-only review of packet-path changes) | — |
 | [cpp-engineering](../plugins/cpp-engineering/README.md) | 1 skill: cpp-style (general style for modern C++, targeting C++20) | — |
 | [python-engineering](../plugins/python-engineering/README.md) | 1 skill: python-style (general Python style, targeting Python 3.12 and newer) | — |
 

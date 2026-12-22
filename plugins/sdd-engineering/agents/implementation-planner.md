@@ -263,6 +263,14 @@ wave balancing).
   cites ≥1 AC (a pure enabler task cites the AC(s) it enables). An AC you
   cannot cover, or work you cannot tie to any AC, is a spec gap → stop-and-ask
   or a recommendation, never a silent orphan.
+- **Evidence beyond a passing test.** When a criterion is proven by more than a test
+  that passes (a run in a named environment such as virtual devices, hardware or a
+  performance run; artifacts such as a capture, with the check that validates them;
+  several results that must come from one run), add an `Evidence` column to the matrix
+  and fill it from the spec or the project's rules, never by invention:
+  `env: hardware; artifacts: capture.pcap (complete, decoded independently); one run`.
+  A criterion with an environment of its own gets a task that produces that evidence,
+  and a performance criterion a run without test instrumentation.
 - The **Traceability matrix** (AC → task → test → commit) is the shared map for
   the whole multi-agent SDD loop: `test-writer` takes the Test column,
   `implementer` executes tasks, and `plan-verifier` audits spec↔code coverage

@@ -3,8 +3,9 @@ name: run-plan
 description: >-
   Executes an APPROVED Development Plan through the SDD implementation
   pipeline: implementer wave(s) → test-writer gap pass → green barrier
-  (tests + typecheck) → architecture-reviewer ∥ plan-verifier → bounded fix
-  loop (max 2 iterations) → final report. HARD GATE: an existing plan file is
+  (tests, typecheck, the evidence each criterion names) → plan-verifier ∥ the
+  specialist reviewers the change needs → bounded fix loop (max 2
+  iterations) → final report. HARD GATE: an existing plan file is
   a required input — no plan, no run. Unlike implementer (ships ONE slice) —
   this skill orchestrates the WHOLE plan across agents; unlike workflow-retro
   (measures a PAST run) — this skill performs the run; unlike a pre-publish
@@ -20,7 +21,7 @@ Drive one approved Development Plan end-to-end with subagents:
 
 ```
 Gate → Pre-flight → implementer wave(s) → test-writer gap pass
-     → green barrier → architecture-reviewer ∥ plan-verifier
+     → green barrier + evidence → plan-verifier ∥ specialist reviewer(s)
      → triage → fix loop (≤2 iterations) → wrap-up report
 ```
 
@@ -111,7 +112,8 @@ files the way it says. For this pipeline that means:
    those paths. (With `.agent-work/`: the exceptions above.)
 2. **Read the plan fully.** Extract: execution mode, phases with
    `depends on:` / `parallel-safe` markers, per-phase `Disjoint scope`,
-   `Shared scaffold (context pack)`, the traceability matrix (RTM).
+   `Shared scaffold (context pack)`, the traceability matrix (RTM) with its `Evidence`
+   cells where the plan has them (environment, artifacts, one run).
 3. **Resolve the spec.** Take the spec path from the plan's header; the reviewer
    needs it (a plan that names no spec carries its own criteria — go on with the
    plan alone). If the spec says `Kind: reference`, load the
@@ -192,19 +194,59 @@ column: a runner that found no tests, or never compiled a test file, also exits 
 success. A test missing from the output is red. A check that cannot run on this machine
 is neither: list it in the final report as not run, with the reason.
 
+**Evidence is what the criterion names, not what ran green.** Where the RTM's `Evidence`
+cell or the spec names an environment, artifacts or one run, the barrier checks exactly that:
+
+- A criterion closes only with evidence from the environment it names. A run on virtual
+  devices never closes a hardware criterion: that row stays `NOT RUN`, or `BLOCKED` when the
+  hardware is unavailable for a named reason, and the phases that do not depend on it go on.
+- Every required artifact (a capture, a log, a report) exists, is complete and passes the
+  check the criterion names for it; evidence the criterion wants from one run comes from the
+  same run:
+
+  | What the barrier found | Status |
+  |---|---|
+  | assertions passed, artifacts valid, from one run where one run is required | `PASSED` |
+  | an artifact missing or incomplete in the run that had to produce it | `FAILED`, with the evidence |
+  | the environment could not produce the artifact | `BLOCKED`, with the reason |
+  | the artifacts come from different runs | `NOT RUN`: the combined check has not run as specified |
+  | an assertion failed | `FAILED` |
+
+- A performance criterion is measured in a run of its own, without test instrumentation, with
+  the environment and the configuration stated. A functional run says nothing about it.
+- After a fix, re-run only the checks that depend on what changed. A retry without a change to
+  the cause of the failure is not a fix: stop and report it.
+
 Red → `SendMessage` the failure output to the implementer that owns the failing
 files (ownership map); re-run; repeat until green. Only a green suite proceeds to
 review — reviewing red code wastes the reviewers.
 
 ## Stage 4 — review (parallel, read-only)
 
-Spawn BOTH in one message:
+Choose the reviewers by what the change touches and spawn them all in ONE message. The
+review scope is the same for each: all uncommitted changes vs the baseline sha (`git diff` +
+the untracked files this run created or changed, without `.agent-work/` and without baseline
+files that are unchanged).
 
-- `architecture-reviewer` — scope: all uncommitted changes vs the baseline sha
-  (`git diff` + the untracked files this run created or changed, without `.agent-work/`
-  and without baseline files that are unchanged).
-- `plan-verifier` — the plan path, and the spec path when the plan names one;
-  audits requirement coverage, returns the RTM with verdicts.
+| The change | plan-verifier | architecture-reviewer | dataplane-reviewer |
+|---|:-:|:-:|:-:|
+| documentation within the plan | yes | — | — |
+| application code the project layers (services, routes, UI, shared contracts) | yes | yes | — |
+| packet-processing code (DPDK: bursts, rings, mbufs, lcores) | yes | — | yes |
+| both | yes | yes | yes |
+
+- `plan-verifier` — always: the plan path, and the spec path when the plan names one;
+  audits requirement coverage, returns the RTM with verdicts (template 4).
+- `architecture-reviewer` — layering and dependency direction of application code
+  (template 3).
+- `dataplane-engineering:dataplane-reviewer` — packet-path behaviour of DPDK code, against
+  the criteria of the phases that changed it (template 8). It ships in the optional
+  `dataplane-engineering` plugin.
+- A change outside every row (build files, a script, configuration) gets plan-verifier and
+  the specialist whose code it affects, if any.
+- **A reviewer the change needs that is not installed is not replaced by another one.** Its
+  review is `NOT RUN` (name the plugin it needs), the criteria it would judge stay open, and
+  the rest of the run goes on.
 
 ## Stage 5 — triage & fix loop (max 2 iterations)
 
@@ -212,11 +254,13 @@ Aggregate both reports and triage each finding:
 
 | Finding | Action |
 |---|---|
-| Arch CRITICAL / HIGH | must fix → implementer |
+| Reviewer CRITICAL / HIGH (architecture or dataplane) | must fix → implementer |
 | RTM MISSING / DIVERGENT (Critical/Major) | must fix → implementer |
 | RTM PARTIAL — Major | must fix → implementer |
 | RTM PARTIAL — Minor | follow-up in the final report |
-| Arch MEDIUM / LOW | follow-up (tech-debt candidate); do NOT iterate on these |
+| Reviewer MEDIUM / LOW | follow-up (tech-debt candidate); do NOT iterate on these |
+| A required review `NOT RUN` | its criteria stay open; follow-up in the final report. The outcome is never `clean` |
+| Evidence `FAILED` (Stage 3) | must fix → the owner of what produces it; `BLOCKED` / `NOT RUN` → follow-up with the reason |
 | AMBIGUOUS-IN-SPEC | never "fix" code — surface to the user / spec-creator |
 | Test gap (RTM Test column uncovered) | → test-writer |
 
@@ -246,7 +290,8 @@ If any "must fix" findings remain, run a fix iteration:
    `IMPLEMENTED` (map via RTM), flip `- [ ]` → `- [x]` in the plan file. Leave
    the Commit column untouched (commits do not exist yet).
    **With `.agent-work/`:** write one row of `verification.md` for every RTM row. The
-   status comes from what ran in the barrier, corrected by what the reviewers found;
+   status comes from what ran in the barrier and the evidence rules of Stage 3, corrected
+   by what the reviewers found;
    `IMPLEMENTED` alone is `NOT RUN`. The commit is `worktree@<baseline sha>`. Save what
    matters of each agent's report under `agents/<role>/`, with IDs instead of quoted
    requirements. Write `handoff.md`, `status.md` and the `project-status.md` row, then
@@ -264,10 +309,12 @@ If any "must fix" findings remain, run a fix iteration:
 | Phase | Agent | Status | Files |
 ### Working tree
 <where `git status` ran; untracked files of the baseline, still listed; anything uncertain>
-### Tests
-<final suite command(s) + result; checks not run, with the reason>
-### Architecture verdict
-<executive summary + counts by severity; unresolved findings verbatim>
+### Tests and evidence
+<final suite command(s) + result; for each criterion with an Evidence cell: environment,
+artifacts, one run, status; checks not run, with the reason>
+### Reviews
+<per reviewer that ran: summary + counts by severity, unresolved findings verbatim; a
+required review NOT RUN, with the plugin it needs>
 ### Requirement coverage
 <coverage summary; unresolved MISSING/PARTIAL/DIVERGENT/AMBIGUOUS verbatim>
 ### Fix iterations
@@ -295,6 +342,9 @@ If any "must fix" findings remain, run a fix iteration:
 
 - No plan file → blocker. Modified or staged tracked files → blocker (ask); untracked
   files only → recorded in the baseline, still reported. Blocked phase → stop.
+- A criterion closes only with the evidence it names (environment, artifacts, one run); a
+  virtual run never closes a hardware criterion.
+- Reviewers follow the change; a required one that is missing is `NOT RUN`, never replaced.
 - Tests/typecheck run per the host project's `CLAUDE.md` / `AGENTS.md` (commands AND
   environment constraints). Database migrations are never run by the
   pipeline — only ever flagged for the user.

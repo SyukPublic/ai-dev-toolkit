@@ -1,8 +1,8 @@
 {
   "name": "dataplane-engineering",
   "displayName": "Dataplane Engineering",
-  "version": "1.3.0",
-  "description": "DPDK dataplane C/C++ engineering skill for DPDK 25.11 and 26.11 LTS: hot-path packet-processing code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning of systems that miss their packets-per-second target, and porting between the two",
+  "version": "1.4.0",
+  "description": "DPDK dataplane C/C++ engineering skill for DPDK 25.11 and 26.11 LTS: hot-path packet-processing code, mbuf-ownership and performance review, mempool/queue sizing, evidence-first tuning of systems that miss their packets-per-second target, and porting between the two; plus a read-only reviewer agent for packet-path changes",
   "author": { "name": "Roman Halas" },
   "license": "MIT",
   "keywords": [

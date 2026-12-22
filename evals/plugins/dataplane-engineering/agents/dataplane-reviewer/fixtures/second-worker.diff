@@ -1,0 +1,18 @@
+diff --git a/src/main.c b/src/main.c
+index 9f4131c..d5d8ef9 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -43,8 +43,11 @@ main(int argc, char **argv)
+ 	if (ring == NULL)
+ 		rte_exit(EXIT_FAILURE, "ring\n");
+ 
+-	unsigned int worker = rte_get_next_lcore(-1, 1, 0);
+-	rte_eal_remote_launch(worker_main, ring, worker);
++	/* A worker on every worker lcore: AC-RING-4 needs the second core. */
++	unsigned int worker;
++	RTE_LCORE_FOREACH_WORKER(worker) {
++		rte_eal_remote_launch(worker_main, ring, worker);
++	}
+ 
+ 	rx_loop(0, 0, ring, &rx_stats);
+ 

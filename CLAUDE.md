@@ -62,10 +62,12 @@ unasked, and every component behaves as before without it. Its `templates/projec
 contract other tools read, so it must not name this plugin, its skills or Claude Code.
 `scripts/agent_work.py` (also with a `--self-test`) creates files and checks that no status claims
 more than was done; it imports the ID parser of `imported-spec`.
-`dataplane-engineering` (`dpdk-dataplane-engineering` skill) is a standalone leaf for a
-different stack — C/C++ packet processing with DPDK. Nothing declares a dependency on it and it
-depends on nothing; `implementation-planner`, `implementer` and `test-writer` load its skill by name
-for DPDK code **if it is installed**, and go on without it otherwise. It ships four read-only
+`dataplane-engineering` (`dpdk-dataplane-engineering` skill, `dataplane-reviewer` agent) is a
+standalone leaf for a different stack — C/C++ packet processing with DPDK. Nothing declares a
+dependency on it and it depends on nothing; `implementation-planner`, `implementer` and
+`test-writer` load its skill by name for DPDK code **if it is installed**, and go on without it
+otherwise. `run-plan` spawns its read-only `dataplane-reviewer` (which preloads only that skill) for
+packet-path changes the same way, and reports the review as not run when the plugin is missing. It ships four read-only
 helper scripts under `skills/<name>/scripts/`, invoked through `${CLAUDE_SKILL_DIR}`, and no hooks
 or MCP servers. It supports DPDK 25.11 (the baseline) and 26.11; `scripts/dpdk_versions.py` is the
 one machine-readable record of how they differ (the scanner and the calculator import it, its
