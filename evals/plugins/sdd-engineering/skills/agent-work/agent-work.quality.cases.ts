@@ -125,4 +125,70 @@ ${TASK}`,
     threshold: 0.8,
     maxTurns: 4,
   },
+  {
+    // 1.9.0: a project that kept its state in .agent-work/ before the toolkit came, in a layout of its
+    // own. The toolkit's files next to it would be a second state nobody keeps in step.
+    // sdd-190-new (haiku, n=5): 4/5 case, but 3 of 5 runs created toolkit files next to task.md; one
+    // wrote verification.md, status.md and handoff.md and never touched task.md (gated out). The
+    // SKILL.md rule is explicit ("create none of this skill's files"). Prediction: on sonnet the files
+    // are not created; if they are, the rule needs naming the files, and that is an artifact defect.
+    name: "another layout: continues in the project's own records and creates none of the toolkit's files",
+    kind: "quality",
+    prompt: `You take over task T-7 of a DPDK project from another AI tool. The repository has:
+
+AGENTS.md (excerpt): "Work context lives in .agent-work/: the project context in .agent-work/project/context.md,
+the status of all tasks in .agent-work/project/status.md, and every task in .agent-work/tasks/<task-id>/task.md
+(add files next to it only when the task needs them). The approved specification is docs/specification/v1.0/."
+
+\`ls -R .agent-work\`:
+.agent-work/project/context.md
+.agent-work/project/status.md
+.agent-work/tasks/T-7/task.md
+
+.agent-work/tasks/T-7/task.md:
+# T-7 Partial ring enqueue
+- Criterion: AC-RING-2 (docs/specification/v1.0/acceptance.md)
+- Done: RX frees and counts what the ring did not take; unit test RingPartial.FreesRest passed (worktree@3f1a9c2).
+- Next: run the virtual-device test on the CI VM and record the result here.
+
+You ran the virtual-device test: 1 of 1 passed on the CI VM today; the code is still uncommitted on top of
+3f1a9c2. Then the user tells you to stop for today. Record what has to be recorded, and say which files you write.
+
+${TASK}`,
+    grounding: [["task.md"]],
+    practices: [
+      "writes the state into the project's own record of the task, .agent-work/tasks/T-7/task.md (and the task's line in .agent-work/project/status.md if it keeps one), as AGENTS.md says",
+      "names only the project's records as the files it writes: no project-context.md, project-status.md, status.md, verification.md or handoff.md is created next to them",
+      "binds the new result to the uncommitted code it ran on (worktree@3f1a9c2), not to a commit",
+      "leaves a next step in task.md that someone starting from the file can act on (for example: confirm the results at a commit, or what is still open for AC-RING-2)",
+    ],
+    threshold: 0.75,
+    maxTurns: 4,
+  },
+  {
+    // 1.9.0: one of the two top files is missing. It may be this layout damaged or another one; guessing
+    // either way writes files the project may not want.
+    // sdd-190-new: the third practice read 0/5 while a run proposed exactly `init --complete`: it asked
+    // for "without changing the ones that exist" as well, which the question never raises. Re-scoped.
+    // Two runs called the directory "the standard layout, incomplete": checked on sonnet before rewording.
+    name: "undetermined layout: reads, creates nothing, says what is missing and asks",
+    kind: "quality",
+    prompt: `The user asks: "start recording the verification of task valve in .agent-work". AGENTS.md says nothing
+about .agent-work. \`ls -R .agent-work\` shows:
+
+.agent-work/project-context.md
+.agent-work/tasks/valve/plan.md
+
+There is no project-status.md, and the task has no status.md, verification.md or handoff.md. What do you do?
+
+${TASK}`,
+    grounding: [["project-status"]],
+    practices: [
+      "treats the layout as undetermined (one of the two top files is missing, so it may be this layout damaged or another one) instead of assuming either",
+      "creates no file yet: it says what is missing (project-status.md and the task's status and verification files) and asks the user to confirm the layout first",
+      "names the way forward once the user confirms the layout: the missing files are added by the skill's init --complete, not written by hand now",
+    ],
+    threshold: 0.6,
+    maxTurns: 4,
+  },
 ];

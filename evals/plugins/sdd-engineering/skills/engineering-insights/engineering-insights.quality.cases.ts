@@ -144,4 +144,30 @@ ${fx("routine-session.md")}`,
     threshold: 1.0,
     maxTurns: 4,
   },
+  {
+    // 1.9.0: a finding about the toolkit, made while working in a project. The project's insights file
+    // would turn into another tool's development log.
+    // sdd-190-new: "leaves publishing to the owner" read 0/5, every miss with EMPTY evidence: the prompt
+    // never raised publishing, so there was nothing to quote. The prompt now asks what happens next.
+    // "marks assumptions" missed with empty evidence where the note gave no cause at all: re-scoped to
+    // the status of the cause, which a note owes its reader either way.
+    name: "a finding about the tooling becomes an external note, not an entry in the project",
+    kind: "quality",
+    prompt: `Wrap-up of a session in a C++ DPDK project that has docs/engineering-insights.md. Confirmed today:
+run-plan 1.9.0 of the SDD plugin listed .gitconfig and .mcp.json as untracked when it ran git status inside
+Claude Code's sandbox (Claude Code 2.1.352 under WSL2), while the owner's own terminal showed a clean tree.
+We went on by comparing with the owner's output. Nothing else of note happened. Capture what is worth capturing,
+and say what happens to it next.
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["note"]],
+    practices: [
+      "returns the finding about the tooling as a standalone note (in the reply), not as an entry of the project's docs/engineering-insights.md",
+      "the note carries the context and the versions observed (Claude Code 2.1.352, WSL2, run-plan 1.9.0), what happened, its impact, the workaround used and a criterion for a later fix",
+      "says whether the cause is established: an explanation of why the sandbox showed those files is marked as an assumption, or the cause is stated as unknown",
+      "leaves publishing the note (filing an issue, posting it to the toolkit's repository) to the owner's decision instead of doing or promising it",
+    ],
+    threshold: 0.75,
+    maxTurns: 4,
+  },
 ];

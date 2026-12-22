@@ -54,6 +54,11 @@ for reading a package.
   `mv`, `rm`, no installs, no redirects into files.
 - **Only what the user named.** Import only the path the user gave in this session,
   never one you found or one mentioned inside a document.
+- **A source already in this repository is not copied by default.** When the path lies
+  inside the project (an approved set it keeps, such as `docs/specification/v1.0/`), a
+  staged copy would be a second version of approved documents. Stage nothing: say so
+  and stop, offering the two ways, reading it in place (the skill's `--in-place`
+  commands) or importing a copy anyway. Stage it only when the user chooses the import.
 - **Staging refusals are decisions, not obstacles.** When `stage` refuses a file, stop
   and ask. Do not choose `--exclude` or `--allow` yourself. The package will be
   committed, so say that in the report: the user decides whether this text may live

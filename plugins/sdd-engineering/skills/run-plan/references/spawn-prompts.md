@@ -98,9 +98,10 @@ Agent: `architecture-reviewer`, name `arch-review`. Parallel with plan-verifier.
 ```
 Architecture review of the run-plan changes for {{plan_path}}.
 
-Scope: ALL uncommitted changes vs baseline {{baseline_sha}} — `git diff` plus
-untracked files ({{changed_files}}), without `.agent-work/`. Audit ONLY this scope,
-not the whole repo.
+Scope: ALL uncommitted changes vs baseline {{baseline_sha}} — `git diff` plus the
+untracked files this run created or changed ({{changed_files}}), without `.agent-work/`
+and without the untracked files that were already there and are unchanged. Audit ONLY
+this scope, not the whole repo.
 Context pack from the plan (verbatim fragments of the shared seams — consult
 these before re-reading their source files):
 {{context_pack_verbatim}}

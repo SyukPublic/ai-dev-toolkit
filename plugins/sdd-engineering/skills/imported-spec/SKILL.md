@@ -4,8 +4,9 @@ description: >-
   Reads and checks an external specification that was imported into the project
   under `<specs-dir>/sources/<source-id>/`, and the reference specs built on it.
   Use when a spec carries `Kind: reference`, when a plan, task or review cites
-  requirement IDs that a source package defines (FR / NFR / AC / SDR / ADR / CR
-  or the source's own prefixes), or when importing such a package: resolve IDs
+  requirement IDs that a source package or a set of approved documents in the
+  repository defines (FR / NFR / AC / SDR / ADR / CR or the source's own
+  prefixes), or when importing such a package: resolve IDs
   to their exact source text, verify the package is unchanged, check that a
   slicing covers every criterion. Not for writing a new spec from a feature
   request (spec-creator) and not for specs whose criteria are written in the
@@ -34,6 +35,17 @@ wording of a requirement exists in one place: the package.
 A spec is a **reference spec** when its header says
 `Kind: reference | Source: <source-id> | Slice: <slice-id>`. Its acceptance
 criteria are a list of IDs; their text, level and conditions are in the package.
+
+### Approved documents that stay where they are
+
+A project may already keep its approved specification in the repository, say
+`docs/specification/v1.0/`. Read it there with `--in-place`: the commands that read
+take the directory itself, build the index in memory and write nothing. No copy, no
+`index.json`: a second copy of an approved set is made only when the user asks for an
+import. The limit, which you state when it matters: `verify --in-place` cannot compare
+with an import and answers `NOT VERIFIED` (exit 4) with what Git knows about the
+directory. Neither passed nor failed: compare it with the project's record of the
+approved version (a tag, a commit) when the question is whether the text changed.
 
 ## Rules for every reader
 
@@ -75,6 +87,8 @@ python "${CLAUDE_SKILL_DIR}/scripts/spec_package.py" <command> <specs-dir>/sourc
 | Command | What it does | Writes |
 |---|---|---|
 | `show DIR ID... [--context]` | source text of IDs or ranges (`AC-L2-001..AC-L2-005`), with file and line | no |
+| `show --in-place DOCS ID...`, `list --in-place DOCS`, `outline --in-place DOCS` | the same for documents read where they are (`--id-pattern` for an unusual ID style) | no |
+| `verify --in-place DOCS` | `NOT VERIFIED` (exit 4), with the last commit and any uncommitted change in it | no |
 | `list DIR [--family AC-] [--parent SDR-001] [--level SHOULD]` | IDs with level, parent and title | no |
 | `outline DIR` | headings with line numbers, likely roadmap sections marked | no |
 | `verify DIR` | is the package still exactly what was imported | no |
@@ -83,7 +97,8 @@ python "${CLAUDE_SKILL_DIR}/scripts/spec_package.py" <command> <specs-dir>/sourc
 | `stage SRC DIR [--dry-run] [--exclude REL] [--allow REL]` | copies a package, create-only | new `DIR` |
 
 Only the importing agent runs `stage` and `index`. Everyone else uses the reading
-commands. Exit code 0 means ok, 1 a failed check, 2 a usage error, 3 staging refused.
+commands. Exit code 0 means ok, 1 a failed check, 2 a usage error, 3 staging refused,
+4 not verifiable (in place).
 
 If Python is not available, read `index.json` for the file and line of an ID and
 open `package/<file>` there with `Read`. The rules above do not change.
@@ -97,6 +112,10 @@ open `package/<file>` there with `Read`. The rules above do not change.
   none, cite `<file>#<heading>`.
 - **`not indexed`** - PDF, Word and other binary files are kept but not parsed. Ask for
   a Markdown or text export when normative text lives only there.
+- **`AMBIGUOUS: <ID>`** - two texts, or two rows of the same table, define the ID. A row in
+  another table (a traceability matrix next to the register) is not counted. If the
+  definitions differ, the source contradicts itself: ask its owner which one holds,
+  never pick one.
 
 The `slicing.json` format, with every check `coverage` makes, is in
 [references/slicing-format.md](${CLAUDE_SKILL_DIR}/references/slicing-format.md).

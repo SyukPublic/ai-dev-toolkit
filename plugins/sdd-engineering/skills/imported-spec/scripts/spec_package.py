@@ -10,6 +10,11 @@
     python spec_package.py coverage SOURCE_DIR [--root REPO_ROOT]
     python spec_package.py --self-test
 
+`verify`, `outline`, `list` and `show` also read a set of documents where it already is, without
+an import: `--in-place DOCS_DIR [--id-pattern REGEX]`. The index is built in memory on every call
+and nothing is written; `verify` then answers NOT VERIFIED (exit 4), because there is no record
+of what was approved to compare with.
+
 SOURCE_DIR is <specs-dir>/sources/<source-id>. Its layout:
 
     package/        the external specification, byte for byte - never edited
@@ -21,7 +26,8 @@ SOURCE_DIR is <specs-dir>/sources/<source-id>. Its layout:
 Only `stage` and `index` write, and only inside SOURCE_DIR. `stage` is create-only: it never
 overwrites or deletes anything, and it copies nothing at all while one file is still refused.
 
-Exit codes: 0 ok, 1 a check failed, 2 usage error or self-test failure, 3 staging refused.
+Exit codes: 0 ok, 1 a check failed, 2 usage error or self-test failure, 3 staging refused,
+4 not verifiable (a source read in place).
 Standard library only, Python 3.10+, no network access.
 """
 
@@ -315,6 +321,33 @@ def drift(source: Path, manifest: dict) -> list[str]:
     return out
 
 
+def verify_in_place(docs: Path) -> int:
+    """No manifest, so no verdict: say so, and give what Git knows about the directory."""
+    if not docs.is_dir():
+        raise Fail(f"{docs} is not a directory", 2)
+    print(f"NOT VERIFIED: {docs.as_posix()} is read in place. There is no record of an import to compare "
+          "with; compare it with the project's record of the approved version (a tag or a commit).")
+
+    def git(*args: str) -> tuple[int, str]:
+        try:
+            r = subprocess.run(["git", "-C", str(docs), *args], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return 127, ""
+        return r.returncode, r.stdout.strip()
+
+    code, last = git("log", "-1", "--format=%h %cs %s", "--", ".")
+    if code != 0:
+        print("git: not available here, or the directory is not in a repository")
+        return 4
+    print(f"git: last commit that changed it: {last or 'none (never committed)'}")
+    _, dirty = git("status", "--porcelain", "--untracked-files=all", "--", ".")
+    print(f"git: uncommitted changes in it: {len(dirty.splitlines()) if dirty else 'none'}")
+    for line in dirty.splitlines()[:20]:
+        print(f"  {line}")
+    return 4
+
+
 def cmd_verify(source: Path) -> int:
     manifest = load_manifest(source)
     problems = drift(source, manifest)
@@ -559,12 +592,13 @@ def parse_file(rel: str, text: str, ids: Ids) -> tuple[list[dict], list[dict]]:
     return defs, heads
 
 
-def build_index(source: Path, manifest: dict, ids: Ids) -> dict:
+def build_index(source: Path, manifest: dict, ids: Ids, root: Path | None = None) -> dict:
+    """The index of a staged package, or of `root` when the documents are read in place."""
     entries: dict[str, list[dict]] = {}
     tables: list[list[str]] = []
     outline, unindexed = {}, []
     for f in manifest["files"]:
-        path = source / "package" / f["path"]
+        path = (root or source / "package") / f["path"]
         if path.suffix.lower() not in TEXT_SUFFIXES:
             if not is_checksum_manifest(f["path"]):
                 unindexed.append(f["path"])
@@ -598,12 +632,52 @@ class Index:
 
     def __init__(self, source: Path):
         self.source = source
+        self.root, self.label, self.in_place = source / "package", "package", False
         self.manifest = load_manifest(source)
         self.data = load_json(source / "index.json", "run `index` first")
         if self.data["package_digest"] != package_digest(self.manifest):
             raise Fail("index.json was built from a different package - run `index` again", 2)
         self.ids: dict[str, list[dict]] = self.data["ids"]
         self.parser = Ids(self.data["id_pattern"])
+
+    @classmethod
+    def read_in_place(cls, docs: Path, pattern: str | None) -> "Index":
+        """An index of documents where they are, built in memory: nothing is copied or written."""
+        if not docs.is_dir():
+            raise Fail(f"{docs} is not a directory", 2)
+        try:
+            ids = Ids(pattern or DEFAULT_ID)
+        except re.error as e:
+            raise Fail(f"--id-pattern is not a valid regular expression: {e}", 2) from e
+        files = [rel for rel in rel_files(docs)
+                 if not (docs / rel).is_symlink()
+                 and not any(part.lower() in {".git", ".hg", ".svn"} for part in PurePosixPath(rel).parts)]
+        manifest = {"files": [{"path": rel, "sha256": ""} for rel in files]}
+        ix = cls.__new__(cls)
+        ix.source, ix.root, ix.label, ix.in_place = docs, docs, docs.as_posix(), True
+        ix.manifest, ix.data = manifest, build_index(docs, manifest, ids, root=docs)
+        ix.ids, ix.parser = ix.data["ids"], ids
+        return ix
+
+    def ambiguous(self, rid: str) -> list[dict]:
+        """Definitions of one ID that compete: two texts, or two rows of the same table.
+
+        A row in another table (a traceability matrix next to the register) and a heading with no
+        title of its own (one that only groups criteria) are views of the definition, not rivals.
+        """
+        locs = self.ids.get(rid, [])
+        heads = [d for d in locs if d["kind"] == "heading"]
+
+        def nested(d: dict) -> bool:
+            return any(h["file"] == d["file"] and h["line"] <= d["line"] <= h["end"] for h in heads)
+
+        texts = [d for d in locs if d["kind"] == "heading" and d.get("title")
+                 or d["kind"] == "text" and not nested(d)]
+        rows: dict[object, list[dict]] = {}
+        for d in locs:
+            if d["kind"] == "row":
+                rows.setdefault(d.get("table"), []).append(d)
+        return (texts if len(texts) > 1 else []) + [d for same in rows.values() if len(same) > 1 for d in same]
 
     def attr(self, rid: str, key: str) -> str | None:
         # A value stated in its own table cell beats a keyword found in running text.
@@ -675,6 +749,9 @@ def cmd_index(source: Path, pattern: str | None) -> int:
             print(f"{fam:<12}{len(members):>6}  {span:<26}{stated or '-'}")
     for rid in ix.dangling():
         print(f"WARNING: {rid} is referenced but defined nowhere in the package")
+    for rid in ix.ids:
+        if clash := ix.ambiguous(rid):
+            print(f"WARNING: {rid} is defined in {len(clash)} places: {where(clash)}")
     for f in ix.data["unindexed"]:
         print(f"WARNING: not indexed, read it separately: {f}")
     roadmap = ix.roadmap()
@@ -685,8 +762,8 @@ def cmd_index(source: Path, pattern: str | None) -> int:
     return 0
 
 
-def cmd_outline(source: Path) -> int:
-    ix = Index(source)
+def cmd_outline(source: Path, ix: Index | None = None) -> int:
+    ix = ix or Index(source)
     for f, heads in ix.data["outline"].items():
         print(f"\n{f}")
         for h in heads:
@@ -695,8 +772,9 @@ def cmd_outline(source: Path) -> int:
     return 0
 
 
-def cmd_list(source: Path, family: str | None, parent: str | None, level: str | None) -> int:
-    ix = Index(source)
+def cmd_list(source: Path, family: str | None, parent: str | None, level: str | None,
+             ix: Index | None = None) -> int:
+    ix = ix or Index(source)
     n = 0
     for rid in ix.ids:
         if family and not rid.startswith(family):
@@ -722,9 +800,9 @@ def print_entry(ix: Index, rid: str, cache: dict[str, list[str]]) -> None:
     print(f"\n=== {rid}" + (f"  ({', '.join(facts)})" if facts else ""))
     for d in ix.ids[rid]:
         if d["file"] not in cache:
-            cache[d["file"]] = read_text(ix.source / "package" / d["file"]).splitlines()
+            cache[d["file"]] = read_text(ix.root / d["file"]).splitlines()
         lines = cache[d["file"]][d["line"] - 1:d["end"]]
-        print(f"--- package/{d['file']}:{d['line']}")
+        print(f"--- {ix.label}/{d['file']}:{d['line']}")
         if d["kind"] == "row":
             names = ix.data["tables"][d["table"]] if "table" in d else []
             for n, cell in enumerate(cells_of(lines[0])):
@@ -739,11 +817,20 @@ def print_entry(ix: Index, rid: str, cache: dict[str, list[str]]) -> None:
                 print(line)
         if hidden:
             print(f"[{hidden} child row(s) not shown - list them with: list ... --parent {rid}]")
+    if clash := ix.ambiguous(rid):
+        print(f"AMBIGUOUS: {rid} is defined in {len(clash)} places ({where(clash)}). If they differ, "
+              "the source contradicts itself: ask its owner which one holds, do not choose.")
 
 
-def cmd_show(source: Path, wanted: list[str], context: bool) -> int:
-    ix = Index(source)
-    if problems := drift(source, ix.manifest):
+def where(locs: list[dict]) -> str:
+    return ", ".join(f"{d['file']}:{d['line']}" for d in locs)
+
+
+def cmd_show(source: Path, wanted: list[str], context: bool, ix: Index | None = None) -> int:
+    ix = ix or Index(source)
+    if ix.in_place:
+        print(f"read in place from {ix.label}: NOT VERIFIED against an approved import")
+    elif problems := drift(source, ix.manifest):
         raise Fail("the package differs from its import, its text is not authoritative: "
                    + "; ".join(problems))
     order: dict[str, None] = {}
@@ -830,7 +917,7 @@ def check_spec(s: Slicing, path: Path, closes: list[str], label: str) -> None:
             if d["kind"] == "heading":
                 continue
             if d["file"] not in cache:
-                cache[d["file"]] = read_text(ix.source / "package" / d["file"]).splitlines()
+                cache[d["file"]] = read_text(ix.root / d["file"]).splitlines()
             block = cache[d["file"]][d["line"] - 1:d["end"]]
             parts = cells_of(block[0]) if d["kind"] == "row" else [" ".join(block)]
             if any(len(p) >= 40 and p in haystack for p in map(squash, parts)):
@@ -1107,6 +1194,7 @@ def self_test() -> int:
         check("show resolves text, parent and linked records",
               code == 0 and "без зміни значення" in out and "Values 0–100" in out and "Read together" in out)
         check("show hides sibling criteria", "AC-IN-002" not in out)
+        check("an import shows package paths", "--- package/register.md:" in out)
         check("an escaped pipe stays in its cell",
               "повторів | спроб" in quiet(cmd_show, dest, ["AC-OUT-001"], False)[1])
         check("an unknown ID is reported", quiet(cmd_show, dest, ["AC-IN-009"], False)[0] == 1)
@@ -1163,6 +1251,45 @@ def self_test() -> int:
         check("unassigned sections are listed",
               "UNASSIGNED: notes.md#Export" in quiet(cmd_coverage, home, Path(tmp))[1])
 
+        # Documents read where they are: nothing is copied, nothing is written.
+        docs = Path(tmp) / "project" / "docs" / "specification" / "v1.0"
+        docs.mkdir(parents=True)
+        (docs / "Spec.md").write_bytes(SAMPLE_SPEC.encode())
+        (docs / "register.md").write_bytes(SAMPLE_REGISTER.encode())
+        (docs / "matrix.md").write_text("| AC | Test |\n|---|---|\n| AC-IN-001 | T-1 |\n", encoding="utf-8")
+        (docs / "diagram.png").write_bytes(b"\x89PNG")
+        before = sorted(rel_files(docs.parent.parent))
+
+        def cli(*args: str) -> tuple[int, str]:
+            import contextlib
+            import io
+            with contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    return quiet(main, list(args))
+                except SystemExit as e:  # argparse refuses an option the command does not take
+                    return int(e.code or 0), ""
+
+        code, out = cli("show", "--in-place", str(docs), "AC-IN-001", "--context")
+        check("show --in-place resolves text, parent and linked records",
+              code == 0 and "без зміни значення" in out and "Values 0–100" in out and "Read together" in out)
+        check("show --in-place says the text is not verified", "NOT VERIFIED" in out)
+        check("a matrix row and a grouping heading are not rivals", "AMBIGUOUS" not in out)
+        check("list and outline --in-place",
+              cli("list", "--in-place", str(docs), "--family", "AC-IN")[0] == 0
+              and "Implementation gates" in cli("outline", "--in-place", str(docs))[1])
+        code, out = cli("verify", "--in-place", str(docs))
+        check("verify --in-place is NOT VERIFIED, exit 4", code == 4 and "NOT VERIFIED" in out)
+        check("index and coverage refuse --in-place: no persistent index",
+              cli("index", "--in-place", str(docs))[0] == 2 and cli("coverage", "--in-place", str(docs))[0] == 2)
+        check("--id-pattern without --in-place is a usage error",
+              cli("show", str(dest), "AC-IN-001", "--id-pattern", "AC-[0-9]+")[0] == 2)
+        check("reading in place writes nothing", sorted(rel_files(docs.parent.parent)) == before)
+
+        (docs / "extra.md").write_text("**DR-002 — Delivery.** Retries are unbounded.\n", encoding="utf-8")
+        code, out = cli("show", "--in-place", str(docs), "DR-002")
+        check("two definitions of one ID are reported as ambiguous",
+              "AMBIGUOUS: DR-002 is defined in 2 places" in out and "extra.md:1" in out)
+
     print("self-test PASS" if not failures else f"self-test FAIL ({len(failures)})")
     return 2 if failures else 0
 
@@ -1189,7 +1316,11 @@ def main(argv: list[str]) -> int:
                        ("show", "print the source text of IDs"), ("coverage", "check slicing.json")):
         p = sub.add_parser(name, help=text)
         p.add_argument("source", type=Path, metavar="SOURCE_DIR")
-        if name == "index":
+        if name in ("verify", "outline", "list", "show"):
+            p.add_argument("--in-place", action="store_true",
+                           help="SOURCE_DIR is the documents themselves, read without an import; "
+                                "nothing is written")
+        if name in ("index", "outline", "list", "show"):
             p.add_argument("--id-pattern", help="regular expression for an unusual ID style")
         if name == "list":
             p.add_argument("--family", help="ID prefix, e.g. AC- or AC-L2-")
@@ -1206,19 +1337,23 @@ def main(argv: list[str]) -> int:
     if a.self_test:
         return self_test()
     try:
+        in_place = getattr(a, "in_place", False)
+        if not in_place and getattr(a, "id_pattern", None) and a.cmd != "index":
+            raise Fail("--id-pattern goes with --in-place; an import keeps its pattern in index.json", 2)
+        ix = Index.read_in_place(a.source, a.id_pattern) if in_place and a.cmd != "verify" else None
         match a.cmd:
             case "stage":
                 return cmd_stage(a.src, a.source, a.exclude, a.allow, a.dry_run)
             case "verify":
-                return cmd_verify(a.source)
+                return verify_in_place(a.source) if in_place else cmd_verify(a.source)
             case "index":
                 return cmd_index(a.source, a.id_pattern)
             case "outline":
-                return cmd_outline(a.source)
+                return cmd_outline(a.source, ix)
             case "list":
-                return cmd_list(a.source, a.family, a.parent, a.level)
+                return cmd_list(a.source, a.family, a.parent, a.level, ix)
             case "show":
-                return cmd_show(a.source, a.ids, a.context)
+                return cmd_show(a.source, a.ids, a.context, ix)
             case "coverage":
                 return cmd_coverage(a.source, a.root)
     except Fail as e:

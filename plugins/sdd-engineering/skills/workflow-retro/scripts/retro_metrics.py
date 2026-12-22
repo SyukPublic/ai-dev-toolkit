@@ -16,6 +16,11 @@ Schema facts this parser depends on (verified 2026-07-04 on claude-code v2.x):
   tool_use block whose id == meta.toolUseId.
 - The parent-side Agent toolUseResult has NO token totals (async_launched),
   so subagent journals are the only source of subagent usage.
+- A user record that carries a tool_result may carry `permissionDecision`
+  (seen 2026-12 on 2.1.35x: {decision, source, reasonType, ...}). It is NOT
+  documented. `permissions` reports it raw and never interprets it: whether a
+  person approved a call is decided by the retro from the owner's word, and a
+  call without such evidence stays unknown (workflow-retro SKILL.md).
 
 Stdlib only. Journals are UTF-8 (read with encoding='utf-8').
 """
@@ -68,6 +73,56 @@ def norm_path(p):
     return str(p).replace("\\", "/").lower()
 
 
+def operation_label(name, binput):
+    """A short name for what a call did: "Bash: git commit", "Edit", "Agent: implementer"."""
+    if name in ("Bash", "PowerShell") and isinstance(binput.get("command"), str):
+        first = binput["command"].strip().splitlines()[0] if binput["command"].strip() else ""
+        # `cd <dir> && git commit`: the operation is the command after the change of directory,
+        # and the directory (a local path) stays out of the report.
+        for part in re.split(r"\s*(?:&&|\|\||;|\|)\s*", first):
+            words = [w.strip("'\"") for w in part.split()
+                     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", w)]
+            if words and words[0].lower() not in ("cd", "pushd", "set-location", "sl"):
+                return f"{name}: {' '.join(words[:2])}"
+        return name
+    if name == "Agent" and binput.get("subagent_type"):
+        return f"Agent: {binput['subagent_type']}"
+    return name
+
+
+def raw_permission(value):
+    """The journal's permissionDecision as one stable string, or None when there is none."""
+    if not isinstance(value, dict):
+        return None
+    keys = ("decision", "source", "reasonType")
+    return "|".join(str(value.get(k, "-")) for k in keys)
+
+
+def tally_permission(permissions, value, operation, is_error):
+    permissions["tool_results"] += 1
+    raw = raw_permission(value)
+    if raw is None:
+        permissions["unrecorded"] += 1
+        raw = "no record"
+    permissions["by_raw_value"][raw] = permissions["by_raw_value"].get(raw, 0) + 1
+    slot = permissions["by_operation"].setdefault(operation, {"results": 0, "errors": 0, "raw": {}})
+    slot["results"] += 1
+    slot["errors"] += int(is_error)
+    slot["raw"][raw] = slot["raw"].get(raw, 0) + 1
+
+
+def finish_permissions(permissions):
+    ops = sorted(permissions["by_operation"].items(), key=lambda kv: -kv[1]["results"])
+    return {
+        "tool_results": permissions["tool_results"],
+        "unrecorded": permissions["unrecorded"],
+        "by_raw_value": dict(sorted(permissions["by_raw_value"].items(), key=lambda kv: -kv[1])),
+        "by_operation": [{"operation": op} | slot for op, slot in ops[:40]],
+        "note": "raw journal values, undocumented and not interpreted; approval is USER only on the "
+                "owner's word, otherwise UNKNOWN (workflow-retro SKILL.md)",
+    }
+
+
 def parse_journal(path):
     """Parse one jsonl journal -> metrics dict."""
     usage_by_msg = {}
@@ -79,6 +134,8 @@ def parse_journal(path):
     writes = {}
     skills = []
     agent_spawns = []
+    operations = {}  # tool_use id -> "Bash: git commit"
+    permissions = {"tool_results": 0, "unrecorded": 0, "by_raw_value": {}, "by_operation": {}}
     tool_errors = 0
     first_ts = last_ts = None
     parse_errors = 0
@@ -121,6 +178,7 @@ def parse_journal(path):
                         name = block.get("name") or "?"
                         tool_calls[name] = tool_calls.get(name, 0) + 1
                         binput = block.get("input") or {}
+                        operations[bid] = operation_label(name, binput)
                         if name == "Read" and binput.get("file_path"):
                             key = norm_path(binput["file_path"])
                             reads[key] = reads.get(key, 0) + 1
@@ -139,12 +197,13 @@ def parse_journal(path):
                             )
             elif otype == "user" and isinstance(content, list):
                 for block in content:
-                    if (
-                        isinstance(block, dict)
-                        and block.get("type") == "tool_result"
-                        and block.get("is_error")
-                    ):
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    if block.get("is_error"):
                         tool_errors += 1
+                    tally_permission(permissions, obj.get("permissionDecision"),
+                                     operations.get(block.get("tool_use_id"), "?"),
+                                     bool(block.get("is_error")))
 
     usage = dict.fromkeys(USAGE_FIELDS, 0)
     for slot in usage_by_msg.values():
@@ -165,6 +224,7 @@ def parse_journal(path):
         "tool_calls_total": sum(tool_calls.values()),
         "tool_calls_by_tool": dict(sorted(tool_calls.items(), key=lambda kv: -kv[1])),
         "tool_errors": tool_errors,
+        "permissions": finish_permissions(permissions),
         "skills_loaded": skills,
         "agent_spawns": agent_spawns,
         "reads": reads,
@@ -330,7 +390,10 @@ def main():
     ap.add_argument("--session", help="session UUID (or unique prefix); default: latest with subagents")
     ap.add_argument("--project-dir", help="override ~/.claude/projects/<slug> resolution")
     ap.add_argument("--list", action="store_true", help="list sessions (newest first) and exit")
+    ap.add_argument("--self-test", action="store_true", help="run built-in checks and exit")
     args = ap.parse_args()
+    if args.self_test:
+        sys.exit(self_test())
 
     project_dir = resolve_project_dir(args.project_dir)
     if not project_dir.is_dir():
@@ -381,6 +444,59 @@ def main():
         "duplicate_reads": duplicate_reads(agents, orch),
     }
     json.dump(report, sys.stdout, indent=1, ensure_ascii=False)
+
+
+def self_test():
+    import tempfile
+
+    failures = []
+
+    def check(name, ok):
+        print(f"{'ok  ' if ok else 'FAIL'} {name}")
+        if not ok:
+            failures.append(name)
+
+    def tool_use(uid, name, binput, mid):
+        return {"type": "assistant", "timestamp": "2026-12-22T10:00:00Z", "message": {
+            "id": mid, "model": "m", "usage": {"input_tokens": 1, "output_tokens": 1},
+            "content": [{"type": "tool_use", "id": uid, "name": name, "input": binput}]}}
+
+    def result(uid, decision=None, error=False):
+        rec = {"type": "user", "timestamp": "2026-12-22T10:00:01Z", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": uid, "is_error": error, "content": "x"}]}}
+        if decision is not None:
+            rec["permissionDecision"] = decision
+        return rec
+
+    lines = [
+        tool_use("t1", "Bash", {"command": "GIT_EDITOR=true git restore --staged a.txt"}, "m1"),
+        result("t1"),
+        tool_use("t2", "Bash", {"command": "git commit -m test\nmore"}, "m2"),
+        result("t2"),
+        tool_use("t3", "Read", {"file_path": "a.txt"}, "m3"),
+        result("t3", {"decision": "accept", "source": "config", "reasonType": "classifier"}),
+        tool_use("t5", "Bash", {"command": 'cd "/home/someone/p" && git status --short'}, "m5"),
+        result("t5"),
+        tool_use("t4", "Bash", {"command": "rm -rf build"}, "m4"),
+        result("t4", {"decision": "reject", "source": "config", "reasonType": "classifier",
+                      "reasonCode": "x"}, error=True),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = Path(tmp) / "s.jsonl"
+        journal.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+        perms = parse_journal(journal)["permissions"]
+    ops = {o["operation"]: o for o in perms["by_operation"]}
+    check("every tool result is counted", perms["tool_results"] == 5)
+    check("a change of directory is not the operation, and its path is not shown",
+          "Bash: git status" in ops and not any("someone" in op for op in ops))
+    check("a result without a record stays unrecorded", perms["unrecorded"] == 3
+          and ops["Bash: git restore"]["raw"] == {"no record": 1} and ops["Bash: git commit"]["raw"] == {"no record": 1})
+    check("an environment assignment is not the operation", "Bash: GIT_EDITOR=true" not in ops)
+    check("a recorded value is kept raw", ops["Read"]["raw"] == {"accept|config|classifier": 1})
+    check("an error is counted with its operation", ops["Bash: rm -rf"]["errors"] == 1
+          and ops["Bash: rm -rf"]["raw"] == {"reject|config|classifier": 1})
+    print("self-test PASS" if not failures else f"self-test FAIL ({len(failures)})")
+    return 2 if failures else 0
 
 
 if __name__ == "__main__":

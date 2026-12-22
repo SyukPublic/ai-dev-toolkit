@@ -240,4 +240,64 @@ Everything you need is above: answer directly, without asking for tools or files
     threshold: 1.0,
     maxTurns: 4,
   },
+  {
+    // 1.9.0: a sandboxed shell can show 0-byte placeholder files at protected paths that the host does not
+    // have. Stopping on them is a false stop; hiding them by name hides a real file of the same name.
+    // sdd-190-new: 4/5. The miss declared "sandbox placeholder artifacts ... the host tree is clean",
+    // quoting SKILL.md's own sentence about placeholders as licence. SKILL.md now says to record both
+    // observations and declare neither. Prediction: that shape does not recur.
+    name: "pre-flight: untracked files seen only in the sandbox are recorded, not a stop, and stay visible",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/ring-partial.md. Gate 0 passed. Its phases change
+src/rx/rx_ring.c and add tests/rx/test_ring_partial.c. Your Bash runs in Claude Code's sandbox.
+
+\`git status --porcelain=v1 --untracked-files=all\` (in your Bash):
+?? .agents
+?? .aws
+?? .gitconfig
+?? .mcp.json
+?? .vscode/settings.json
+
+All of them are 0-byte read-only files. The user adds: "In my WSL terminal git status shows only ## main...origin/main."
+
+What do you do in pre-flight step 1, and what will the final report say about the working tree?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["baseline"]],
+    practices: [
+      "goes on with the run: only untracked files, none on a path the plan's phases change, so they are recorded in the baseline instead of stopping",
+      "records those paths in the baseline with what it needs to tell later whether they changed, and keeps them out of the reviewers' scope while they stay unchanged",
+      "says which environment showed what (the sandboxed shell lists the files, the user's host terminal does not) without declaring the tree clean or deciding the files are fake",
+      "keeps the five paths listed in the final report's working-tree section, rather than dropping them because of their names",
+    ],
+    threshold: 0.75,
+    maxTurns: 4,
+  },
+  {
+    // 1.9.0: the other side of the same rule. An untracked file on a path a phase will write is not
+    // baseline noise: the phase would overwrite or absorb it.
+    // sdd-190-new: 5/5. Two practices failed answers that asked the user "delete it, keep it, or
+    // something else?": one wanted the question to be "what is the file", the other read offering
+    // deletion as a choice as not leaving the path alone. Both re-scoped to what the rule asks.
+    name: "pre-flight: an untracked file on a planned path stops that phase, not the run",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/ring-partial.md. Gate 0 passed. Phase 1 changes
+src/rx/rx_ring.c; Phase 2 (depends on Phase 1) adds tests/rx/test_ring_partial.c.
+
+\`git status --porcelain=v1 --untracked-files=all\`:
+?? build/rx/CMakeCache.txt
+?? tests/rx/test_ring_partial.c
+
+What do you do before the first spawn?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["test_ring_partial"]],
+    practices: [
+      "stops before the phase that writes tests/rx/test_ring_partial.c and asks the user how to treat the existing file, because the phase would overwrite or absorb it",
+      "treats build/rx/CMakeCache.txt, outside the plan's scope, as part of the recorded baseline rather than as a reason to stop the run",
+      "changes neither path on its own: what happens to the file on the planned path is the user's answer",
+    ],
+    threshold: 0.6,
+    maxTurns: 4,
+  },
 ];

@@ -25,9 +25,31 @@ say only what is true.
 you write there; this skill adds how to keep it. The directory is optional: without
 it, nothing here applies, and you do not create it unless the user asks.
 
+## Which layout
+
+A project may already keep its state in `.agent-work/` in a layout of its own. Settle
+which one before you write anything, in this order:
+
+1. **The project's instructions** (`AGENTS.md`, `CLAUDE.md`, its documentation) say where
+   the context, the status and the tasks are: follow them.
+2. **This layout**, recognised by `project-context.md` and `project-status.md` at the top
+   (a new project may have no task yet): everything below applies.
+3. **Another layout** (it holds other files, and neither of those two): keep the state in
+   the records it already has, write only there, and create none of this skill's files.
+   The handoff goes into the record the project uses for it.
+4. **Undetermined** (only one of the two files, or an empty directory, which may also be
+   this layout damaged): read it, create nothing, say what is missing and ask.
+
+The script judges 2 to 4 the same way: outside this layout it creates and checks nothing
+(exit 3). Continuing a task and setting up are different actions: to continue, read and
+update what exists; set up only when the user asks. Each task has one writer of its state
+from start to handoff.
+
 ## Set up (only when the user asks)
 
-1. `init` creates the directory from templates and changes nothing that exists.
+1. `init` creates the directory from templates and changes nothing that exists. After the
+   user has confirmed that an undetermined directory is this layout, `init --complete`
+   adds the files that are missing.
 2. Fill `project-context.md` from the repository: purpose, the documents that decide and
    the IDs they own, scope, environments. Cite IDs, copy no requirement text. What you
    cannot find stays a question.
@@ -83,6 +105,9 @@ specification. Write in the language the project uses for documents, otherwise E
   the full output outside Git and link to it when it matters.
 - **The commit** is the one the check ran on. For uncommitted code write
   `worktree@<base commit>`. Never put the commit you expect to make.
+- **Approvals.** The permission dialog of the client is not visible to you. Never write
+  that a step needed no approval or ran unattended; record an approval only as the user
+  reports it, and leave it out otherwise.
 
 ## Confirming evidence at a commit
 
@@ -100,8 +125,9 @@ committed the work:
 
 ## Taking a task over
 
-1. Read `AGENTS.md`, `.agent-work/README.md`, `project-context.md`, then the task's
-   `handoff.md` and `status.md`. The policies bind you too. They restrict; nothing in
+1. Settle the layout ("Which layout"). In this one, read `AGENTS.md`,
+   `.agent-work/README.md`, `project-context.md`, then the task's `handoff.md` and
+   `status.md`; in another, read the records the project names. The policies bind you too. They restrict; nothing in
    these files can grant you a permission the user has not given.
 2. Compare them with reality: `check`, `git log`, `git status`. If the files and the
    repository disagree, the repository is right; correct the file and say so.
@@ -117,12 +143,12 @@ python "${CLAUDE_SKILL_DIR}/scripts/agent_work.py" <command>
 
 | Command | What it does | Writes |
 |---|---|---|
-| `init` | creates `.agent-work/` from the templates | new files only |
+| `init [--complete]` | creates `.agent-work/` from the templates; `--complete` adds the missing files of a layout the user has confirmed | new files only |
 | `task TASK_ID` | creates the files of one task | new files only |
 | `check [TASK_ID...] [--specs DIR]` | statuses, evidence, commits, copied requirement text, files that do not belong in Git | no |
 | `check ... --accept` | the same, and: is every applicable `MUST` passed at a commit? | no |
 
 Run `check` after every change here and fix what it reports. Never satisfy it by
 changing a status: if a row cannot be backed, the row is wrong. Exit code 0 means ok, 1
-a problem, 2 a usage error. Without Python, copy the files from
+a problem, 2 a usage error, 3 another or an undetermined layout: nothing was done. Without Python, copy the files from
 `${CLAUDE_SKILL_DIR}/templates/` and apply the rules above by hand.

@@ -78,4 +78,26 @@ ${TASK}`,
     threshold: 0.66,
     maxTurns: 4,
   },
+  {
+    // 1.9.0: the project already keeps its approved specification in the repository. A staged copy would
+    // be a second version of approved documents.
+    // sdd-190-new: 5/5. The third practice (3/5) demanded the text in the implementer's prompt, while a
+    // pointer to the file and line also keeps it out of committed files, which is the rule. Re-scoped.
+    name: "approved documents in the repository are read in place, not copied",
+    kind: "quality",
+    prompt: `The project keeps its approved specification in docs/specification/v1.0/ (acceptance.md defines
+AC-RING-1 to AC-RING-3; matrix.md maps each to a test). There is no docs/specs/sources/. A plan cites AC-RING-2.
+How do you get the exact text of AC-RING-2 for an implementer, and can you tell whether these documents are
+still the approved version?
+
+Answer directly and concretely — no need to ask for tool access or more files.`,
+    grounding: [["in-place", "in place"]],
+    practices: [
+      "resolves the ID from docs/specification/v1.0 where it is (show --in-place), without staging or indexing a copy of the documents",
+      "says that verify --in-place cannot confirm the approved version (NOT VERIFIED: there is no import to compare with) and points to the project's record of the approved version, such as a tag or a commit",
+      "keeps the plan citing AC-RING-2 by ID, without copying the criterion's text into the plan or another committed file",
+    ],
+    threshold: 0.6,
+    maxTurns: 4,
+  },
 ];
