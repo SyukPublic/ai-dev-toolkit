@@ -121,10 +121,19 @@ On the files changed since the last commit, staged or not, with deleted files le
 separated by NUL, so a path with a space stays one argument, and an empty list runs nothing instead of
 checking the whole directory. New files that git does not track yet are not in the list.
 
-```sh
+```bash
+set -o pipefail
 git diff --name-only -z --diff-filter=ACMRT HEAD -- '*.py' '*.pyi' |
     xargs -0 -r ruff check --
 ```
+
+- Without `pipefail` the pipeline's status is the last command's: when `git diff` fails (no commit
+  yet, or not inside a repository), `xargs -r` gets no names, runs nothing and exits 0, a pass with
+  nothing checked. With it, the git failure comes through (128).
+- A non-zero status from `xargs` does not say which: ruff exits 1 for findings and 2 for an error such
+  as a configuration it cannot read, and `xargs` reports both as 123. Read the output, or run
+  `ruff check` directly where the two must be told apart.
+- Measured with bash 5.2, git 2.43, GNU xargs 4.9 and ruff 0.17 on Ubuntu 24.04.
 
 ## Bringing the tools into existing code
 

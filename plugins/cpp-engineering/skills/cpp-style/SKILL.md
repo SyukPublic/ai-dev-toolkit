@@ -45,7 +45,7 @@ and locks. Only there: the configuration, tests and tools of the same project fo
 | Ownership, views and lifetime, exceptions, result types | [references/ownership-and-errors.md](${CLAUDE_SKILL_DIR}/references/ownership-and-errors.md) |
 | Concepts, ranges, `format`, `<=>`, threads, coroutines, modules; what each library supports | [references/cpp20-features.md](${CLAUDE_SKILL_DIR}/references/cpp20-features.md) |
 | Review C++ code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md) |
-| Set up, change or run `.clang-format`, `.clang-tidy`, warnings, sanitizers | [references/tooling.md](${CLAUDE_SKILL_DIR}/references/tooling.md) |
+| Set up, change or run `.clang-format`, `.clang-tidy`, warnings, sanitizers, or a script that runs them | [references/tooling.md](${CLAUDE_SKILL_DIR}/references/tooling.md) |
 
 For a small edit the defaults below are enough.
 
@@ -227,7 +227,9 @@ Before you say it is done:
 
 - Built with the project's warnings and without new ones; tests passed.
 - `clang-format` ran on the changed lines and `clang-tidy` on the changed files, if the project
-  has a configuration for them. Run clang-tidy through `python3
+  has a configuration for them. If the project has a `.clang-format-ignore`, read
+  references/tooling.md, "Running clang-format", before `git clang-format`: version 18 empties a
+  changed file listed there. Run clang-tidy through `python3
   "${CLAUDE_SKILL_DIR}/scripts/tidy_check.py" -p <build-dir> --source-dir <dir> --file <changed.cpp>`
   (one `--source-dir` per own source directory): exit 2 means it did not run, not that it passed
   (references/tooling.md, "Running clang-tidy").

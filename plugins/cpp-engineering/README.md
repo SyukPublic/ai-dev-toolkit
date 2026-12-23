@@ -83,7 +83,7 @@ points (it bans exceptions, range views and modules); if your project follows it
 | `ownership-and-errors.md` | choosing an owner, wrapping C resources, lifetime of views, lambda captures, choosing an error mechanism, exceptions, projects without exceptions |
 | `cpp20-features.md` | concepts, ranges, `span`, `std::format`, threads, coroutines, modules, what breaks when you move from C++17, what is really C++23, which library version has what |
 | `review-checklist.md` | a review in three passes with a report format |
-| `tooling.md` | the reference version (LLVM 18) and how to confirm a configuration on it, starting points for `.clang-format` and a targeted `.clang-tidy`, running clang-tidy on the project's own files without a false pass, warnings, sanitizers, bringing them into existing code |
+| `tooling.md` | the reference version (LLVM 18) and how to confirm a configuration on it, starting points for `.clang-format` and a targeted `.clang-tidy`, running clang-tidy on the project's own files without a false pass (a database it can load, a CMake tree not yet built, compiler warnings), running clang-format (`.clang-format-ignore` and `git clang-format`, scripts that write formatted text), a project's own wrapper script, warnings, sanitizers, bringing them into existing code |
 
 ## Older standards
 
@@ -97,7 +97,7 @@ script, which Claude invokes through `${CLAUDE_SKILL_DIR}/scripts/` when it runs
 
 | Script | What it does | Runtime |
 | ------ | ------------ | ------- |
-| `tidy_check.py` | Runs clang-tidy on the project's own translation units from `compile_commands.json` (or on the ones named with `--file`, which must be among them), after verifying the configuration and listing the enabled checks, and sorts each diagnostic by its real path into the project's files and the rest. Exit 0 passed, 1 violations, 2 the check could not be run (no database, a file it cannot analyse, an empty selection, no configuration or an invalid one, a compiler error, no clang-tidy); 2 is never a pass. `--self-test` tests it; `--self-test --e2e` also runs a real clang-tidy on a small project in a temporary directory. | Python 3.10+, standard library only; runs the clang-tidy you name |
+| `tidy_check.py` | Runs clang-tidy on the project's own translation units from `compile_commands.json` (or on the ones named with `--file`, which must be among them), after checking every entry of the database, verifying the configuration and listing the enabled checks, and sorts each diagnostic by its real path into the project's files and the rest. Exit 0 passed, 1 violations, 2 the check could not be run (no database or one clang-tidy cannot load, a response file not built yet, a file it cannot analyse, an empty selection, no configuration or an invalid one, a compiler error, an output line it cannot place, no clang-tidy, an internal error); 2 is never a pass, and it wins over 1. `--self-test` tests it; `--self-test --e2e` also runs a real clang-tidy on a small project in a temporary directory. | Python 3.10+, standard library only; runs the clang-tidy you name |
 
 It never passes clang-tidy an option that writes files (`--fix`, `--export-fixes`), runs no shell,
 writes nothing outside the temporary directory of its self-test, and installs nothing. Claude may
@@ -112,9 +112,13 @@ them all except `[[assume]]`, and GCC also lets the `uz` suffix through. The `.c
 `.clang-tidy` samples pass `clang-format --dump-config` and `clang-tidy --verify-config` of LLVM
 18.1.3. The `.clang-tidy` sample reports nothing in the examples of the references except the two
 marked `BAD` that it is meant to catch (a view of a dying string, a view of a local), and the
-statements in `tooling.md` about how clang-tidy 18 names headers, exits and treats a configuration
-that does not parse were measured with it. `tidy_check.py --self-test --e2e` passes with
-clang-tidy 18.1.3 on Linux, and its other checks on Python 3.12 (Linux) and 3.13 (Windows).
+statements in `tooling.md` about how clang-tidy 18 names headers, exits, treats a configuration
+that does not parse or a database it cannot load, and names static members were measured with it, as
+were those about clang-format 18 and `.clang-format-ignore`. The CMake statements were measured with
+CMake 3.28.3, Ninja 1.11.1, Clang 18 and GCC 14, and the shell examples ran with bash 5.2 and GNU
+grep, findutils and xargs on Ubuntu 24.04. `tidy_check.py --self-test --e2e` passes with
+clang-tidy 18.1.3 on Linux, and its other checks on Python 3.12 (Linux) and 3.13 (Windows); undoing
+any of its 1.2.0 fixes makes a check of the self-test fail.
 The examples about lifetime and threads also ran: `Join` over a view that makes its strings and the
 dangling loop over a temporary owner under AddressSanitizer, and `Heartbeat` with a `send` that throws,
 an empty `send` and a stop while it waits, under AddressSanitizer and ThreadSanitizer.

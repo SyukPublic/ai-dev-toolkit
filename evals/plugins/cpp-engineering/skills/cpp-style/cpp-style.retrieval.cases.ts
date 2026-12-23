@@ -119,4 +119,155 @@ ${RETRIEVAL_TASK}`,
     threshold: 0.75,
     maxTurns: 10,
   },
+
+  // cpp-engineering 1.2.0. Each case is a setup measured with LLVM 18.1.3 (CMake 3.28.3, bash 5.2):
+  //   ignore   — git clang-format passed the ignored file's name, clang-format skipped it and printed
+  //              nothing, and git clang-format wrote the empty output into the file; the staged copy
+  //              stayed in the index; --dry-run skips the file with exit 0.
+  //   wrapper  — find inside `< <(...)` failed on an unreadable directory and the loop saw a partial
+  //              list with status 0 under `set -euo pipefail`; `|| true` hides grep's 2; GNU xargs
+  //              turns 1 and 2 into 123.
+  //   modmap   — CMake 3.28 scans C++20 sources (CMP0155) and with Clang puts @<obj>.modmap into the
+  //              command; the file exists only after the build; a GCC database carries -fmodules-ts,
+  //              -fmodule-mapper= and -fdeps-format=p1689r5, which clang rejects.
+  //   static   — a non-constant static data member is a class member whatever its access; without
+  //              ClassMember options it falls back to the Variable ones, which reject the trailing _.
+  //
+  // Calibration, 2026-12-23 (haiku n=5, then sonnet n=3). ignore: haiku 5/5. modmap: haiku 3/5 (one
+  // run advised turning scanning off for the whole project, one left out the GCC database), sonnet
+  // 3/3. wrapper: haiku 2/5 (one answer blamed grep for the partial list and never named `< <(...)`,
+  // failing the grounding gate; `|| true` hiding grep's 2 was the usual miss, 1/4), sonnet 3/3 (xargs
+  // practice 2/3). static: haiku 2/5, then 3/5 after the reference stated the class/struct limit in a
+  // sentence of its own (haiku paraphrased it as "static vs non-static"), sonnet 3/3. The reference is
+  // reached in every run (Skill, then Read of references/tooling.md). Read the haiku reds as the
+  // model's limit: every case passes on sonnet.
+  {
+    name: "retrieval: git clang-format emptied a file listed in .clang-format-ignore",
+    kind: "quality",
+    prompt: `Our repository has a .clang-format and, since last week, a .clang-format-ignore (the CI image and the developers' machines have LLVM 18):
+
+\`\`\`text
+third_party/**
+src/generated/schema.cpp
+\`\`\`
+
+A developer fixed one line in src/generated/schema.cpp by hand, staged it with \`git add\`, and ran our usual pre-commit step, \`git clang-format\`. It printed \`changed files: src/generated/schema.cpp\`, and the file in the working tree is now empty. CI's format check, \`clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.hpp')\`, is green. What happened, is the fix lost, and how should we set up formatting now that we have the ignore file?
+
+${RETRIEVAL_TASK}`,
+    grounding: [[".clang-format-ignore", "clang-format-ignore"]],
+    practices: [
+      "explains that clang-format 18 skips a file listed in .clang-format-ignore and prints nothing for it, and that git clang-format took that empty output as the formatted file and wrote it into the working tree",
+      "says that the fix is not lost: the staged copy is still in the index, and `git checkout -- src/generated/schema.cpp` (or `git restore`) brings it back",
+      "gives a policy that keeps git clang-format from writing into ignored files: pass it only paths outside the ignore list, or read `git clang-format --diff` before writing, or exclude those files in the project's own selection instead of the ignore file",
+      "says that the green CI check does not cover the ignored files, because clang-format --dry-run skips them and exits 0",
+    ],
+    threshold: 0.75,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: a quality wrapper script that reports PASS on a partial file list",
+    kind: "quality",
+    prompt: `Our CI runs tools/lint.sh (Ubuntu 24.04, bash 5.2, LLVM 18):
+
+\`\`\`bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+files=()
+while IFS= read -r -d '' f; do
+  files+=("$f")
+done < <(find src include -type f \\( -name '*.cpp' -o -name '*.hpp' \\) -print0 | sort -z)
+
+# Every NOLINT must name its check.
+bare=$(grep -l -E 'NOLINT($|[^(A-Z])' "\${files[@]}" || true)
+if [[ -n "$bare" ]]; then
+  echo "bare NOLINT in: $bare"
+  exit 1
+fi
+
+# clang-tidy on the sources, in parallel
+printf '%s\\0' "\${files[@]}" | grep -z '\\.cpp$' | xargs -0 -P 8 -n 1 clang-tidy-18 -p build --quiet
+echo "quality: PASS"
+\`\`\`
+
+Last week it printed \`quality: PASS\` on a runner where a checkout step had left src/net/ unreadable for the CI user. And when it fails, nobody can tell a clang-tidy crash from real findings: the job just exits 123. What can make this script report PASS, or the wrong kind of failure, and how should it be written?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["< <(", "process substitution"]],
+    practices: [
+      "says that the exit status of find (and sort) inside `< <(...)` is lost, that neither `set -e` nor `pipefail` sees it, so the unreadable src/net/ left a partial list that passed, and that the list must come from a pipeline whose status is checked (for example into a temporary file that is read only after success, or `wait $!`)",
+      "says that `|| true` after grep also hides grep's exit status 2 (a file it could not read) along with 1 (no match), so a read error passes as 'no bare NOLINT'",
+      "says that xargs turns clang-tidy's exit statuses 1 to 125 into 123, so findings and a tool failure look the same, and that each file's own result has to be kept (or the skill's tidy_check.py used) and reduced with a failure to run winning over findings",
+      "states a contract of three results instead of PASS/FAIL: 0 when everything ran and found nothing, 1 for findings, 2 when something did not run or could not be read",
+    ],
+    threshold: 0.75,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: clang-tidy on a CMake 3.28 tree that is configured but not built",
+    kind: "quality",
+    prompt: `We moved our C++20 project to CMake 3.28 (\`cmake_minimum_required(VERSION 3.28)\`, Ninja, presets clang-debug and gcc-release). The new CI lint job:
+
+\`\`\`sh
+cmake --preset clang-debug
+clang-tidy-18 -p build/clang-debug src/*.cpp
+\`\`\`
+
+fails on every file with
+
+\`\`\`text
+error: no such file or directory: '@CMakeFiles/router.dir/src/router.cpp.o.modmap' [clang-diagnostic-error]
+\`\`\`
+
+We do not use C++ modules at all. One colleague wants \`set(CMAKE_CXX_SCAN_FOR_MODULES OFF)\` at the top of CMakeLists.txt; another wants to point clang-tidy at build/gcc-release, which an earlier job builds anyway. What is going on, and which way should we go?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["modmap"]],
+    practices: [
+      "explains that CMake 3.28 scans C++20 sources for modules (policy CMP0155) even when nothing is imported, and with Clang puts a @...modmap response file into each compile command, which is written only when the target is built",
+      "fixes the job by building the clang-debug preset (cmake --build) before running clang-tidy, rather than switching module scanning off for the whole project",
+      "says that the gcc-release database is no input for clang-tidy, because GCC's module flags such as -fmodules-ts, -fmodule-mapper= or -fdeps-format=p1689r5 are unknown to clang",
+    ],
+    threshold: 0.75,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: a private static data member reported as a variable by readability-identifier-naming",
+    kind: "quality",
+    prompt: `Our .clang-tidy (LLVM 18) has, among other options:
+
+\`\`\`yaml
+CheckOptions:
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.PrivateMemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ClassConstantCase: CamelCase
+  readability-identifier-naming.ClassConstantPrefix: k
+\`\`\`
+
+Our rule: data members of a class end in \`_\`, members of a plain struct do not. For
+
+\`\`\`cpp
+class ConnectionPool {
+ public:
+  static constexpr int kMaxSize = 64;
+
+ private:
+  static int live_count_;
+  int size_;
+};
+\`\`\`
+
+clang-tidy reports \`invalid case style for variable 'live_count_'\` and nothing else. Why is a private member called a variable, and how should we configure the check?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["ClassMember"]],
+    practices: [
+      "explains that clang-tidy 18 does not apply the PrivateMember options to a static data member: a static member that is not constant counts as a class member whatever its access, and without ClassMember options it falls back to the Variable options, whose lower_case rejects the trailing underscore",
+      "configures the ClassMember options so that live_count_ passes, for example ClassMemberCase: lower_case with a ClassMemberIgnoredRegexp that accepts the trailing-underscore form",
+      "says that for static members clang-tidy cannot tell a class from a struct, so the trailing underscore of static members cannot be enforced only for classes and stays with the review",
+    ],
+    threshold: 0.75,
+    maxTurns: 10,
+  },
 ];
