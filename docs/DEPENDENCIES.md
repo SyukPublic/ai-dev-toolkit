@@ -18,6 +18,7 @@ flowchart TD
   DPE["dataplane-engineering<br/>skill: dpdk-dataplane-engineering<br/>agent: dataplane-reviewer<br/><i>standalone - no declared edges</i>"]
   CPP["cpp-engineering<br/>skill: cpp-style<br/><i>standalone - no declared edges</i>"]
   PY["python-engineering<br/>skill: python-style<br/><i>standalone - no declared edges</i>"]
+  BLD["build-engineering<br/>skill: build-dependencies<br/><i>standalone - no declared edges</i>"]
 
   SDD -->|"^1.0.0"| EPP
   SDD -->|"^1.0.0"| RT
@@ -31,6 +32,7 @@ flowchart TD
   classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
   classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
+  classDef bld fill:#ececec,stroke:#6b6b6b,color:#202020,stroke-width:1.5px;
   class SDD sdd
   class EPP epp
   class RT rt
@@ -38,6 +40,7 @@ flowchart TD
   class DPE dpe
   class CPP cpp
   class PY py
+  class BLD bld
 ```
 
 `python-engineering` (general Python style), `cpp-engineering` (general C++ style) and
@@ -45,6 +48,9 @@ flowchart TD
 other stacks, preload nothing from `engineering-paved-path`, and no plugin declares them. Install them
 by name. Once they are there, three `sdd-engineering` agents use their skills for Python, C++ and DPDK
 code, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; see the runtime graph.
+`build-engineering` (third-party dependencies and build environments for CMake and Python) is
+disconnected in the same way, and no agent uses it yet: it has no edge in either graph until a later
+release wires it in.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -257,6 +263,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [dataplane-engineering](../plugins/dataplane-engineering/README.md) | 1 skill: dpdk-dataplane-engineering (DPDK dataplane C/C++ engineering for DPDK 25.11 and 26.11, with four read-only helper scripts); `dataplane-reviewer` agent (read-only review of packet-path changes) | — |
 | [cpp-engineering](../plugins/cpp-engineering/README.md) | 1 skill: cpp-style (general style for modern C++, targeting C++20) | — |
 | [python-engineering](../plugins/python-engineering/README.md) | 1 skill: python-style (general Python style, targeting Python 3.12 and newer) | — |
+| [build-engineering](../plugins/build-engineering/README.md) | 1 skill: build-dependencies (reproducible third-party dependencies and build environments for CMake 3.28+ and Python 3.12+) | — |
 
 Related conventions:
 
