@@ -10,8 +10,8 @@ It supports the **25.11 LTS** (the baseline) and the **26.11 LTS**.
 
 | Component | Type | Description |
 | --------- | ---- | ----------- |
-| `dpdk-dataplane-engineering` | skill | The method (ownership / topology / budget contract, task classifier, target-version rules, hot-path contract, anti-pattern table, five verification gates) in `SKILL.md`; the depth in five `references/` files and a `references/versions/` folder read on demand; four read-only helper scripts; `tests/` for checking the references against an installed DPDK. |
-| `dataplane-reviewer` | agent | A read-only reviewer of packet-path changes. It follows every packet the change touches to one outcome and checks the code against the DPDK API, the target version and your acceptance criteria and decision records. Findings carry `file:line`, a severity and a PASS/FAIL gate. It preloads only the skill above, loads `cpp-engineering:cpp-style` if you have it, and never builds, runs or changes anything: the runs and the hardware it would need are listed instead. Ask for it directly ("review this ring change"), or let the `sdd-engineering` pipeline call it for DPDK changes. |
+| `dpdk-dataplane-engineering` | skill | The method (ownership / topology / budget contract, task classifier, target-version rules, hot-path contract, anti-pattern table, five verification gates) in `SKILL.md`; the depth in six `references/` files and a `references/versions/` folder read on demand; four read-only helper scripts; `tests/` for checking the references against an installed DPDK. |
+| `dataplane-reviewer` | agent | A read-only reviewer of packet-path changes. It follows every packet the change touches to one outcome and checks the code against the DPDK API, the target version and your acceptance criteria and decision records. Each finding carries `file:line`, a severity, its observable consequence, whether it is a fact or a risk, the source of the rule (DPDK API, language, or your contract) and the smallest check that would settle it. Code the change does not touch is not graded unless the change makes it wrong; what it noticed there is listed without a severity. The report ends with a PASS/FAIL gate. It preloads only the skill above, loads `cpp-engineering:cpp-style` if you have it, and never builds, runs or changes anything: the runs and the hardware it would need are listed instead, with the reason. Ask for it directly ("review this ring change"), or let the `sdd-engineering` pipeline call it for DPDK changes. |
 
 ## Installation
 
@@ -56,9 +56,11 @@ every task:
 - the **hot-path contract** with the numbers behind it (67 ns per packet at 10G line rate,
   6.7 ns at 100G, what a cache miss or a syscall costs);
 - an **anti-pattern table** (burst of 1, per-packet alloc + memcpy, locks on stats, false
-  sharing, mempool cache 0, hardcoded socket 0, ignored `tx_burst` return, division in the
-  loop, printf in the loop, non-atomic stop flag, sleeps, shared queues, hardcoded offloads,
-  removed APIs);
+  sharing, counters a live reader reads without atomics, `++` on an `RTE_ATOMIC` field, a C++
+  cast of a burst for a ring, ring code built by clang against 25.11 without
+  `-fno-strict-aliasing`, mempool cache 0, hardcoded socket 0, ignored `tx_burst` return,
+  division in the loop, printf in the loop, non-atomic stop flag, sleeps, shared queues,
+  hardcoded offloads, removed APIs);
 - **project decisions first**: an accepted requirement or decision record of your project
   outranks the skill's defaults. If you decided on an adaptive pause in the poll loop, the review
   checks the code against that record instead of asking you to remove it. What the DPDK API
@@ -82,7 +84,8 @@ The `references/` files are read only when the task needs them:
 
 | File | Covers |
 | ---- | ------ |
-| `datapath-code.md` | the canonical forwarding loop, mbuf ownership rules, prefetching, per-lcore state and false sharing, rings and their modes, RCU, the C11 memory model, codegen, offload contracts, multi-queue scaling, init order, shutdown and device events, power |
+| `datapath-code.md` | the canonical forwarding loop and its C++20 form (mbuf owners, a ring of `rte_mbuf*` without a cast), mbuf ownership rules and header reads in C and C++, prefetching, per-lcore state, two counter models and publication, rings and their modes, RCU, the C11 memory model and what `RTE_ATOMIC(T)` expands to, codegen, offload contracts, multi-queue scaling, init order, shutdown and device events, power |
+| `static-analysis.md` | clang-tidy and clang-format on C++ code that uses DPDK (LLVM 18): DPDK's headers as system headers, union fields, `misc-include-cleaner` against DPDK's public headers, `RTE_ATOMIC` and clang-format's `Macros`, callbacks that must not throw, compiler flags DPDK's headers need. The general method lives in `cpp-engineering:cpp-style`, not required |
 | `memory-numa.md` | hugepages, EAL memory modes, mempool sizing and the per-version cache constraints, mbuf anatomy, the NUMA checklist, `rte_malloc`, VFIO/IOVA and binding, multi-process |
 | `tuning-methodology.md` | the seven-rung ladder: target, platform health check, testpmd/l3fwd baseline, loss localisation by counter, system layer, application layer, microarchitecture, cloud paths; and how to report |
 | `review-checklist.md` | two-pass review (correctness, then performance), red flags, reporting format |
@@ -93,7 +96,10 @@ The `references/` files are read only when the task needs them:
 
 Every C and C++ example in `references/` is compiled against DPDK 25.11 and 26.11, and the claims
 the examples make (ownership at shutdown, `tx_prepare`'s partial result, RCU reclamation, headers
-split across segments, the version differences) are exercised by the tests in `tests/`.
+split across segments, counters a live reader reads, what `RTE_ATOMIC(T)` is, a ring handoff
+without a cast, the version differences) are exercised by the tests in `tests/`. The tests also run
+against a 25.11 build with `enable_stdatomic=true`, where C++ cannot compile against DPDK's headers
+with g++, and say so instead of passing.
 
 ## What the plugin executes
 
@@ -104,7 +110,7 @@ for them, and all four are read-only:
 | Script | What it does | Runtime |
 | ------ | ------------ | ------- |
 | `dpdk_versions.py` | Resolves the target DPDK version from the priority order (a named target, decision records and specifications, build-system pins, the installed DPDK, the baseline) and prints the evidence; exit 3 means a conflict or an unsupported version. Also the record of how 25.11 and 26.11 differ, which the other two Python scripts use. | Python 3.10+, standard library only; runs `pkg-config --modversion libdpdk` when present |
-| `dpdk_static_scan.py` | Scans C/C++ sources for hot-path anti-patterns, ownership hazards (ignored TX, prepare and enqueue results, frees after a handoff) and APIs the target branch removed, deprecated or never had; prints candidates with line numbers (`--self-test` runs built-in samples and regressions). | Python 3.10+, standard library only |
+| `dpdk_static_scan.py` | Scans C/C++ sources for hot-path anti-patterns, ownership hazards (ignored TX, prepare and enqueue results, frees after a handoff), plain operations on `RTE_ATOMIC` fields declared in any scanned file, and APIs the target branch removed, deprecated or never had; prints candidates with line numbers (`--self-test` runs built-in samples and regressions). | Python 3.10+, standard library only |
 | `dpdk_budget.py` | Calculators: cycles per packet per core at a link speed and frame size, mempool demand from the port/queue/lcore/ring shape with the cache rules of the target branch (or a check of an existing pool: INVALID, SHORT, ADVICE or OK), RX descriptor depth per queue from the bandwidth-delay model. Rejects invalid input with exit 2. | Python 3.10+, standard library only |
 | `dpdk_env_probe.sh` | Linux host probe: the DPDK-relevant kernel parameters and isolation, hugepages per NUMA node, governor, IOMMU and VFIO state, NICs with driver binding and NUMA node, installed DPDK and tools. Reads sysfs/procfs only; prints the whole kernel command line only with `--full-cmdline`. | POSIX `sh`; `lscpu`, `lspci`, `ethtool`, `pkg-config` used when present |
 
@@ -115,9 +121,10 @@ limit `Bash` to reading commands and these scripts.
 `tests/run.sh` is for maintainers and for anyone who wants to check the skill's facts on their own
 DPDK install; Claude does not run it as part of a task. `sh tests/run.sh --prefix <DPDK install>`
 compiles every example of `references/` and the test programs in `tests/` with the system's C and
-C++ compilers, runs them on virtual devices (no NIC, no hugepages, no root), and checks that the
-APIs each branch removed fail to compile there. It writes only to a temporary directory, which it
-removes.
+C++ compilers, runs them on virtual devices (no NIC, no hugepages, no root), checks that the APIs
+each branch removed fail to compile there, and runs the counter tests under ThreadSanitizer, where
+the racy variant must report exactly the expected data race and the atomic one nothing. It writes
+only to a temporary directory, which it removes.
 
 ## Sources the content is built from
 

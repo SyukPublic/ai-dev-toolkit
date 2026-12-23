@@ -111,6 +111,7 @@ after giving it away.
 ```cpp cxx_ownership
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -173,20 +174,142 @@ private:
     std::uint16_t n_ = 0;
 };
 
+// The ring's element is an rte_mbuf*. One constant gives its size on every enqueue and every
+// dequeue, and it must equal the size the ring was created with: the ring does not record it, and
+// a different size copies wrong bytes.
+inline constexpr unsigned int kMbufElem = sizeof(rte_mbuf*);
+static_assert(kMbufElem % 4 == 0, "the _elem API takes element sizes that are multiples of 4");
+static_assert(kMbufElem == sizeof(void*), "rte_ring_create() makes pointer-sized elements");
+
+// rte_ring_create() is rte_ring_create_elem() with sizeof(void*). Not the _elem form itself: in
+// 25.11.4 and 26.11.0 rte_ring_elem.h declares it outside extern "C", and a C++ call fails to link.
+inline rte_ring* create_mbuf_ring(const char* name, unsigned int count, int socket,
+                                  unsigned int flags) noexcept
+{
+    return rte_ring_create(name, count, socket, flags);
+}
+
 // A partial burst handoff moves only the accepted prefix; the rest stays owned (retry or free it).
+// The burst's own array goes to the ring: no cast, no copy into a void* array.
 template <std::size_t N>
 std::uint16_t hand_off_burst(rte_ring* ring, MbufBurst<N>& burst) noexcept
 {
-    auto k = static_cast<std::uint16_t>(rte_ring_sp_enqueue_burst(
-        ring, reinterpret_cast<void* const*>(burst.pending()), burst.count(), nullptr));
+    auto k = static_cast<std::uint16_t>(rte_ring_sp_enqueue_burst_elem(
+        ring, burst.pending(), kMbufElem, burst.count(), nullptr));
     burst.release_prefix(k);
     return k;
+}
+
+// Dequeue straight into an empty burst owner; what it still held would be overwritten.
+template <std::size_t N>
+std::uint16_t take_burst(rte_ring* ring, MbufBurst<N>& burst) noexcept
+{
+    assert(burst.count() == 0);
+    auto n = static_cast<std::uint16_t>(rte_ring_sc_dequeue_burst_elem(
+        ring, burst.slots(), kMbufElem, static_cast<unsigned int>(N), nullptr));
+    burst.filled(n);
+    return n;
 }
 ```
 
 Neither adds memory or an allocation: `MbufPtr` is the size of a raw pointer, `MbufBurst` the size of
 its array plus two indices. A C++ style guide (the host project's, or `cpp-engineering:cpp-style` if
 installed) governs the rest of the code; on the packet path this file's rules win.
+
+#### A ring of `rte_mbuf*` without a cast
+
+`rte_ring_sp_enqueue_burst()` takes `void * const *` and `rte_ring_sc_dequeue_burst()` writes into
+`void **`, so an `rte_mbuf *` array reaches them only through a cast. In C, `(void **)pkts` is the
+idiom DPDK's own examples use, and the C blocks in this file keep it. In C++ it is a
+`reinterpret_cast`, and converting one `rte_mbuf *` to `void *` does not give the right to access an
+array of `rte_mbuf *` objects through `void *` lvalues (C++ [basic.lval]); a local `NOLINT` only hides
+the diagnostic. Two forms need no cast:
+
+- **The `_elem` API for an `rte_mbuf *` array.** `rte_ring_sp_enqueue_burst_elem()` and
+  `rte_ring_sc_dequeue_burst_elem()` take the table as `const void *` / `void *` plus an element size,
+  so the burst's own array converts implicitly: `hand_off_burst()` and `take_burst()` above, with no
+  intermediate array. Pass the same size at creation, enqueue and dequeue: `kMbufElem`, which the
+  `static_assert` pins to `sizeof(void *)`, the size `rte_ring_create()` gives, so a C stage can use the
+  plain API on the same ring. `rte_ring_create_elem()` would state the size at creation too, but C++
+  cannot link it on 25.11.4 or 26.11.0: `rte_ring_elem.h` declares it outside `extern "C"`, and
+  `rte_ring.h` includes that header before opening its own `extern "C"` block (undefined reference to
+  `rte_ring_create_elem(char const*, unsigned int, ...)`). The inline enqueue and dequeue functions
+  are not affected.
+- **A `void *` array for a batch built one packet at a time** (a classifier choosing a ring per
+  packet): the plain API takes it without a cast, and the consumer turns each element back with
+  `static_cast<rte_mbuf *>`.
+
+```cpp cxx_obj_batch
+#include <array>
+#include <cstddef>
+
+#include <rte_mbuf.h>
+#include <rte_ring.h>
+
+// Packets pushed one at a time into a void* array, for a ring whose element is a pointer
+// (rte_ring_create, or create_mbuf_ring of cxx_ownership).
+template <std::size_t N>
+class ObjBatch {
+public:
+    ObjBatch() = default;
+    ObjBatch(const ObjBatch&) = delete;
+    ObjBatch& operator=(const ObjBatch&) = delete;
+    ~ObjBatch() { (void)drop_rest(); }
+
+    bool push(rte_mbuf* m) noexcept
+    {
+        if (n_ == N)
+            return false;
+        objs_[n_++] = m;  // rte_mbuf* -> void*: an implicit conversion
+        return true;
+    }
+    unsigned int size() const noexcept { return n_; }
+    // The ring takes a prefix; the refused packets stay here, in order, for a retry or drop_rest().
+    unsigned int flush(rte_ring* ring) noexcept
+    {
+        unsigned int k = rte_ring_sp_enqueue_burst(ring, objs_.data(), n_, nullptr);
+        for (unsigned int i = k; i < n_; i++)
+            objs_[i - k] = objs_[i];
+        n_ -= k;
+        return k;
+    }
+    // Frees what is left and returns how many, for the drop counter.
+    unsigned int drop_rest() noexcept
+    {
+        unsigned int n = n_;
+        for (unsigned int i = 0; i < n; i++)
+            rte_pktmbuf_free(static_cast<rte_mbuf*>(objs_[i]));
+        n_ = 0;
+        return n;
+    }
+
+private:
+    std::array<void*, N> objs_{};
+    unsigned int n_ = 0;
+};
+
+// The consumer side of a void* ring: each element turned back on its own. Built by clang against
+// 25.11.x, this needs -fno-strict-aliasing ("Cross-core communication: rte_ring").
+template <std::size_t N>
+unsigned int free_dequeued(rte_ring* ring) noexcept
+{
+    std::array<void*, N> objs{};
+    unsigned int n = rte_ring_sc_dequeue_burst(ring, objs.data(), static_cast<unsigned int>(N), nullptr);
+    for (unsigned int i = 0; i < n; i++)
+        rte_pktmbuf_free(static_cast<rte_mbuf*>(objs[i]));  // work, then TX or a counted free
+    return n;
+}
+```
+
+On a partial enqueue both forms keep the same ownership: the ring owns the prefix it accepted, the
+producer the rest (`release_prefix(k)`, `flush()`), to retry within a bound the project allows or to
+free and count. What neither form claims: that it is free, or faster than the cast (both copy
+pointer values into the ring, as the plain API does; measure a form on your traffic before preferring
+it for speed), and anything about DPDK's own inline copy, which reads and writes the table through
+`unaligned_uint64_t` pointers in every form. The cast leaves your code; what DPDK's headers do inside
+is DPDK's, and on 25.11.x with clang that copy was measured to break a read of the array after a
+dequeue unless the code is built with `-fno-strict-aliasing` ("Cross-core communication: rte_ring"
+below).
 
 ## mbuf ownership rules (the #1 source of bugs)
 
@@ -291,6 +414,52 @@ set_outer_vid(struct rte_mbuf *m, uint16_t vid)
 	return pkt_write(m, sizeof(*eth) + offsetof(struct rte_vlan_hdr, vlan_tci), &tci, sizeof(tci));
 }
 ```
+
+The same read in C++, for a two-byte field: check that both bytes exist (`rte_pktmbuf_read()`
+returns `nullptr` otherwise), copy them with `std::memcpy` into a local of the field's type, which is
+valid for a pointer into the segment and for the copy alike and at any alignment, then convert the
+byte order. `std::memcpy` makes the access well defined; it is not a promise of one load instruction,
+which is the compiler's choice (look at the generated code when it matters). Writes go back into the
+segments as `pkt_write()` does (compile that block as C and declare it `extern "C"`, or port it),
+never through the pointer the read returned.
+
+```cpp cxx_header_read
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+
+#include <rte_byteorder.h>
+#include <rte_ether.h>
+#include <rte_mbuf.h>
+
+// A big-endian 16-bit field at offset off, wherever its two bytes sit: rte_pktmbuf_read() returns
+// a pointer into the segment when they are contiguous and a pointer to buf, a copy, when they
+// straddle a segment boundary.
+inline std::optional<std::uint16_t> read_be16(const rte_mbuf* m, std::uint32_t off) noexcept
+{
+    std::array<unsigned char, sizeof(rte_be16_t)> buf{};
+    const void* p = rte_pktmbuf_read(m, off, sizeof(rte_be16_t), buf.data());
+    if (p == nullptr)
+        return std::nullopt;                          // shorter than off + 2
+    rte_be16_t raw = 0;
+    std::memcpy(&raw, p, sizeof(raw));
+    return rte_be_to_cpu_16(raw);
+}
+
+// The VLAN ID of an 802.1Q-tagged frame, read only.
+inline std::optional<std::uint16_t> outer_vid(const rte_mbuf* m) noexcept
+{
+    const auto type = read_be16(m, offsetof(rte_ether_hdr, ether_type));
+    if (!type || *type != RTE_ETHER_TYPE_VLAN)
+        return std::nullopt;
+    const auto tci = read_be16(m, sizeof(rte_ether_hdr) + offsetof(rte_vlan_hdr, vlan_tci));
+    if (!tci)
+        return std::nullopt;
+    return static_cast<std::uint16_t>(*tci & 0x0fffU);
+}
+```
 - `rte_pktmbuf_free(NULL)` is a no-op and `rte_pktmbuf_free_bulk()` tolerates NULL entries;
   `rte_pktmbuf_alloc_bulk()` is all-or-nothing (`-ENOENT`, nothing retrieved).
 - When using checksum or TSO offloads call `rte_eth_tx_prepare()` before `tx_burst` for PMDs
@@ -370,23 +539,115 @@ Rules that go with them:
   bypass the per-lcore cache, `rte_timer_manage()` is not allowed. Register control threads
   with `rte_thread_register()` or give them a user-owned cache
   (`rte_mempool_cache_create()`).
-- Counters: one writer per counter, the owning lcore. **One writer does not make a live reader
-  safe.** If anything reads them while the workers run (a stats thread, telemetry), a plain
-  `uint64_t` is a data race: undefined behaviour in C11 and C++, and torn reads on 32-bit targets.
-  Alignment does not change that. Declare `RTE_ATOMIC(uint64_t)`; the owner does a relaxed load
-  plus a relaxed store (`stat_add()` in the canonical loop), the reader a relaxed load. On x86 and
-  arm64 that is the same instructions as a plain increment. Plain fields are right for private
-  accumulation that nobody reads until the workers have joined (the sample apps' plain counters
-  rely on the platform, not on the language). What must never be in the loop is a `fetch_add` on a
-  counter other lcores write too.
-- A reader that needs several counters to agree (rx = tx + drops) cannot get that from
-  independent relaxed loads. Give it a snapshot: a sequence lock per lcore (`rte_seqlock_t`), or a
-  copy the owner publishes every N iterations; otherwise state that the fields are read at
-  slightly different moments.
+- Counters: one writer per counter, the owning lcore, and **one writer does not make a live reader
+  safe** (the two correct models are in the next section). What must never be in the loop is a
+  `fetch_add` on a counter other lcores write too.
 - Object creation (`rte_mempool_create`, `rte_ring_create`, hash and LPM tables, memzones) is
   not thread-safe: create everything on the main lcore at init, then use from workers.
 - Two cores writing the same 64-byte line, even different fields, serialise on it. A
   `struct stats[RTE_MAX_LCORE]` with 24-byte elements packs 2-3 lcores per line: pad or align.
+
+### Counters: two models
+
+If anything reads a counter while the workers run (a stats thread, telemetry), a plain field is a
+data race: undefined behaviour in C11 and C++, and torn reads on 32-bit targets. Alignment does not
+change that, and neither does a single writer: the writer and the reader still share the field. Two
+models are correct; choose by how fresh the reader needs the values.
+
+- **A. One relaxed atomic per counter.** `RTE_ATOMIC(uint64_t)` with `stat_add()` in C (the canonical
+  loop), `std::atomic<std::uint64_t>` with the same relaxed load and relaxed store in C++
+  (`cxx_ownership`). On x86 and arm64 that is the instructions of a plain increment, and the reader
+  sees each update.
+- **B. Private plain counters, published.** The owner counts in plain fields nobody else reads, and
+  copies them with relaxed stores into separate atomic fields at an interval the application chooses
+  (every N bursts, or when the TSC passes a deadline), and once more after its loop ends. The reader
+  loads only the published fields, at most one interval old. The last periodic copy can miss the last
+  bursts: the final values come from that final publication, or from the private fields read after
+  the join. `rte_eal_wait_lcore()` and `rte_eal_mp_wait_lcore()` load the lcore's state with acquire,
+  which the lcore stores with release after its function returns (25.11.4 and 26.11.0 sources), so
+  everything the worker wrote is visible once they return.
+
+For both:
+
+- Relaxed fields are not one moment: received, handed off and dropped read one after another can come
+  from different updates. A reader that needs them to agree (received = handed off + dropped) gets a
+  snapshot, a sequence lock per lcore (`rte_seqlock_t`) or the totals after the join; otherwise it
+  says that the fields are read at slightly different moments.
+- Relaxed is enough because nothing else depends on the value. A counter the reader uses to decide
+  that other data is ready (filled slots, a "done" count) needs a release store and an acquire load,
+  like any guard.
+- Keep the owner's hot fields and the published fields on different cache lines, and each lcore's
+  block on lines of its own: in an array, neighbouring elements share a line unless the element type
+  is aligned and sized to whole lines. In C++:
+
+```cpp cxx_counters
+#include <atomic>
+#include <cstdint>
+
+#include <rte_common.h>
+
+// Model B. The owning lcore counts in plain fields nobody else reads, copies them into atomic
+// fields for the reporter at the interval the application chooses, and once more after its loop.
+struct alignas(RTE_CACHE_LINE_SIZE) RxCounts {      // owner only: written per burst
+    std::uint64_t received = 0;
+    std::uint64_t handed_off = 0;
+    std::uint64_t dropped = 0;
+};
+
+struct alignas(RTE_CACHE_LINE_SIZE) RxPublished {   // owner writes, reporter reads
+    std::atomic<std::uint64_t> received{0};
+    std::atomic<std::uint64_t> handed_off{0};
+    std::atomic<std::uint64_t> dropped{0};
+};
+
+struct RxStats {                                    // one per lcore, in an array
+    RxCounts own;
+    RxPublished shown;
+    RTE_CACHE_GUARD;
+};
+
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+static_assert(sizeof(RxCounts) == RTE_CACHE_LINE_SIZE && sizeof(RxPublished) == RTE_CACHE_LINE_SIZE,
+              "the owner's line and the reporter's line are different lines");
+static_assert(alignof(RxStats) == RTE_CACHE_LINE_SIZE && sizeof(RxStats) % RTE_CACHE_LINE_SIZE == 0,
+              "neighbouring elements of an RxStats array never share a line");
+
+// Owner. Each store is relaxed: every field is right on its own, and the reporter gets no single
+// moment across fields.
+inline void publish(RxStats& s) noexcept
+{
+    s.shown.received.store(s.own.received, std::memory_order_relaxed);
+    s.shown.handed_off.store(s.own.handed_off, std::memory_order_relaxed);
+    s.shown.dropped.store(s.own.dropped, std::memory_order_relaxed);
+}
+
+struct RxSnapshot {
+    std::uint64_t received, handed_off, dropped;
+};
+
+// Reporter, while the workers run: values at most one publication old, read at slightly
+// different moments. After the final publish() or the join they are the final counts.
+inline RxSnapshot read_published(const RxStats& s) noexcept
+{
+    return {s.shown.received.load(std::memory_order_relaxed),
+            s.shown.handed_off.load(std::memory_order_relaxed),
+            s.shown.dropped.load(std::memory_order_relaxed)};
+}
+```
+
+The alignment holds for a static array, for `new` (C++17 honours `alignas`) and for
+`rte_zmalloc_socket(..., RTE_CACHE_LINE_SIZE, socket)`; not for memory from `malloc` or a byte buffer.
+
+Publishing costs cache-line traffic, not a lock: each time the reader loads a published line, the
+owner's next store to it has to fetch the line back. Publishing on every packet (a published field
+updated in the per-packet loop, or on the owner's hot line) is therefore a **potential performance
+risk** that grows with how often the reader looks. It is a defect only where the project's contract
+fixes the interval or a measurement shows the cost: cycles per packet or throughput before and after
+on the same traffic, `perf c2c` for the line. The interval itself is the application's choice.
+
+What a review asks of every counter: who writes it, who reads it and when (live, or after the join),
+how often each side touches it, and what else the reader expects to see when it sees a value. The
+number of writers alone answers none of these.
 
 ## Cross-core communication: rte_ring
 
@@ -410,6 +671,20 @@ Rules that go with them:
   producer: free it or retry it, never both and never neither.
 - Rings move pointers. For ordered multi-stage pipelines look at `rte_soring` (staged ring; its
   peek API arrived in 26.07) or eventdev; both are heavier, so measure.
+- C passes the burst as `(void **)pkts`, as DPDK's examples do. C++ code passes an `rte_mbuf *` array
+  through the `_elem` API with one element size, or builds a `void *` batch, and needs no cast ("A ring
+  of `rte_mbuf*` without a cast" above).
+- **On 25.11.x, build ring code with `-fno-strict-aliasing` when the compiler is clang.** The enqueue
+  and dequeue functions are inline, so their copy is compiled into your translation unit, and on
+  25.11.x x86-64 it writes the slots through `unaligned_uint64_t`, a plain `uint64_t` there. Measured
+  with clang 18.1.3 at `-O1` to `-O3` against 25.11.4, in C and C++: a slot of a `void *` array that
+  the code had set to NULL read back NULL after `rte_ring_sc_dequeue_burst()` had filled it, so the
+  dequeued packet is lost and leaked, or handled twice where the old value was an earlier packet.
+  Type-based alias analysis took the `uint64_t` stores as unable to change a `void *` and reused the
+  NULL (visible in the LLVM IR); with `-fno-strict-aliasing` every case was right. GCC 14, the 26.11.0
+  headers and a 25.11.4 build with `enable_stdatomic=true` did not show it in the same tests, which
+  does not prove they cannot. A cast-free caller changes nothing here: the copy is DPDK's
+  (`tests/common/ring_dequeue_alias_test.c`).
 
 ## Read-mostly tables: RCU
 
@@ -480,6 +755,39 @@ DPDK moved to the C11 memory model. The programmer's guide's rules:
   works on the platforms it is tested on; the correct form is an atomic flag.
 - On x86 the cost of a locked instruction is the whole story; on Arm a missing acquire or
   release is a real reordering bug, not a theoretical one.
+
+### What `RTE_ATOMIC(T)` is
+
+The macro does not make a field atomic by itself. What it expands to depends on the language, on
+DPDK's `enable_stdatomic` build option (`RTE_ENABLE_STDATOMIC` is `#define`d or `#undef`ined in the
+install's `rte_build_config.h`) and on the release:
+
+| DPDK build | C | C++ |
+| --- | --- | --- |
+| 25.11.4 or 26.11.0, `enable_stdatomic=false`, the default (both built and tested) | `T`; `rte_atomic_*_explicit` are `__atomic` builtins; `++x` is a plain add | the same |
+| 25.11.4, `enable_stdatomic=true` (built and tested separately) | `_Atomic(T)`; `++x` is a seq_cst atomic read-modify-write (`lock add` on x86-64) | `rte_stdatomic.h` has no C++ branch: g++ 14 does not compile it (C++20 or C++23); clang++ 18 does not in C++23, and in C++20 takes `_Atomic(T)` as a C11 extension (an error under `-pedantic-errors`) but then rejects an `<atomic>` included after any DPDK header that pulls it in |
+| 26.11.0, `enable_stdatomic=true` (headers read, not built) | `_Atomic(T)` | `T` with `__atomic` builtins: 26.11 adds a C++ branch |
+
+Not checked: later 25.11 point releases. The online 25.11 API pages, generated from 25.11.5-rc1, show
+the C++ branch that 26.11 has; whether a final 25.11.5 keeps it is for the header of the release you
+build against to say, not for this table.
+
+In every configuration:
+
+- Touch an `RTE_ATOMIC` field only through `rte_atomic_*_explicit` with an explicit order: a load and a
+  store for a single writer, `rte_atomic_fetch_add_explicit` where several lcores write. `++`, `+=`, a
+  plain assignment or a plain read is a plain access where the macro gives `T` (a data race with a
+  live reader), and a seq_cst atomic operation where it gives `_Atomic(T)` (for `++` and `+=` a locked
+  read-modify-write per update); neither is the single-writer counter. The scanner reports `++`,
+  `--`, a compound or a plain assignment as a candidate
+  (`rte-atomic-plain-op`): judge it with the language, the build's configuration, the DPDK version and
+  who else touches the field.
+- Your own fields in C++ are `std::atomic<std::uint64_t>` (with `is_always_lock_free` checked where it
+  matters), not `RTE_ATOMIC`: its expansion changes with the configuration, and in one of them the
+  code does not compile.
+- Fields of DPDK's structures are reached through DPDK's API (`rte_mbuf_refcnt_read()`,
+  `rte_ring_count()`), the types they have: do not change them, and do not wrap them in
+  `std::atomic_ref` on your own. The macro's name promises nothing about what your access does.
 
 ## Branches, arithmetic and codegen
 
@@ -769,6 +1077,9 @@ a sink), `net_pcap` (`rx_pcap=` / `tx_pcap=` files), and EAL options
 
 Sources: DPDK Programmer's Guide (Writing Efficient Code, Mbuf, Ring, RCU, Hash, EAL, Ethernet
 Device and Power Management chapters), the `rte_ethdev.h` / `rte_mbuf.h` / `rte_mempool.h` /
-`rte_ring.h` / `rte_ether.h` doc comments of 25.11 and 26.11, the l3fwd, l3fwd-power, l2fwd and
-skeleton sample applications, `prctl(2)` on timer slack, the C11 and C++ memory models (data races,
-signal handlers).
+`rte_ring.h` / `rte_ring_elem.h` / `rte_ether.h` / `rte_stdatomic.h` headers of 25.11 and 26.11,
+`eal_common_launch.c` and `eal_common_thread.c` of both (the lcore wait), the l3fwd, l3fwd-power, l2fwd
+and skeleton sample applications, `prctl(2)` on timer slack, the C11 and C++ memory models (data
+races, signal handlers, [atomics.order]), C++ [basic.lval] (access through a glvalue of another type).
+The `RTE_ATOMIC` table was measured on 2026-12-23 with gcc 14 and clang 18 against 25.11.4 and 26.11.0
+as installed and against a separate 25.11.4 build with `enable_stdatomic=true`.

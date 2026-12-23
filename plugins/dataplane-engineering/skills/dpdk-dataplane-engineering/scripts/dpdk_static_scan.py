@@ -416,9 +416,74 @@ def version_rules(target: str) -> list[tuple[str, str, re.Pattern[str], str]]:
 RING_ENQUEUE_RE = re.compile(r"\brte_ring_(?:(?:mp|sp|mp_rts|mp_hts)_)?enqueue(_bulk|_burst)?(?:_elem)?\s*\(")
 FREE_CALL = r"\brte_pktmbuf_free(?:_bulk|_seg)?\s*\(\s*(?:\([^()]*\)\s*)?&?\s*{ident}\b"
 BRANCH_TOKEN_RE = re.compile(r"\b(?:if|else|switch|return|goto|break|continue)\b|\?")
+# RTE_ATOMIC(type) followed by its declarators, up to the end of the declaration or parameter.
+RTE_ATOMIC_DECL_RE = re.compile(r"\bRTE_ATOMIC\s*\((?:[^()]|\([^()]*\))*\)\s*([^;{}()]*)")
+ASSIGN_OP = r"(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))"
+RTE_ATOMIC_MESSAGE = (
+    "plain {op} on '{name}', declared RTE_ATOMIC: where RTE_ATOMIC(T) is plain T (DPDK built with "
+    "enable_stdatomic=false, the default, and C++ on 25.11 and 26.11) this is a plain access, a data race "
+    "if another thread reads the field while this one writes it; where it is _Atomic(T) (C with "
+    "enable_stdatomic=true) a seq_cst atomic read-modify-write, a locked instruction per update. Use "
+    "rte_atomic_load/store_explicit (one writer) or rte_atomic_fetch_add_explicit (several writers). A "
+    "candidate: judge it with the language, the build's enable_stdatomic, the DPDK version and who else "
+    "touches the field")
 
 
-def scan_source(path: Path, text: str, target: str = dv.BASELINE) -> list[Issue]:
+def rte_atomic_names(code: str) -> tuple[set[str], set[str]]:
+    """Names declared with RTE_ATOMIC(type): (objects, pointers to such objects).
+
+    In a declaration every declarator counts (`RTE_ATOMIC(uint64_t) rx, tx;`); in a parameter list
+    only the first one does, because the next comma starts another parameter.
+    """
+    objects: set[str] = set()
+    pointers: set[str] = set()
+    for m in RTE_ATOMIC_DECL_RE.finditer(code):
+        rest = m.group(1)
+        after = code[m.end(1) : m.end(1) + 1]
+        declarators = rest.split(",") if after == ";" else rest.split(",")[:1]
+        for d in declarators:
+            d = d.split("=")[0].split("[")[0].strip()
+            name = re.match(r"(\*\s*)?(?:const\s+)?([A-Za-z_]\w*)$", d)
+            if name:
+                (pointers if name.group(1) else objects).add(name.group(2))
+    return objects, pointers
+
+
+PLAIN_SCALAR = (r"\b(?:u?int(?:8|16|32|64)_t|unsigned(?:\s+(?:int|long))*|int|long(?:\s+long)?|size_t|bool|_Bool|"
+                r"std::u?int(?:8|16|32|64)_t)\s+(?:\**\s*\w+\s*(?:=[^,;]*)?,\s*)*\**\s*{name}\b")
+
+
+def declared_plain(code: str, names: set[str]) -> set[str]:
+    """The names this file declares with a plain integer or bool type: a field of the same name
+    declared RTE_ATOMIC in another file is not the one this file touches."""
+    return {n for n in names if re.search(PLAIN_SCALAR.format(name=re.escape(n)), code)}
+
+
+def rte_atomic_plain_ops(code: str, objects: set[str], pointers: set[str]):
+    """Yield (offset, operator, name) for ++, --, a compound or a plain assignment on such a name."""
+    for name in sorted(objects):
+        n = re.escape(name)
+        # a member (s->rx, s.rx) or a plain variable, not a designated initialiser (.rx = 0)
+        access = r"(?:(?:->|(?<=[\w\])])\s*\.)\s*|(?<![\w.>]))"
+        for m in re.finditer(r"(\+\+|--)\s*(?:[\w\]\[)(]+\s*(?:->|\.)\s*)*" + n + r"\b", code):
+            yield m.start(), m.group(1), name
+        for m in re.finditer(access + n + r"\s*(" + ASSIGN_OP + r")", code):
+            stmt_start = max(code.rfind(";", 0, m.start()), code.rfind("{", 0, m.start()),
+                             code.rfind("}", 0, m.start()))
+            if re.search(r"\bRTE_ATOMIC\s*\(", code[stmt_start + 1 : m.start()]):
+                continue  # the declaration itself, with its initialiser
+            yield m.start(), m.group(1), name
+    for name in sorted(pointers):
+        n = re.escape(name)
+        for m in re.finditer(r"(?:\(\s*\*\s*" + n + r"\s*\)|(?<![\w)\]])\*\s*" + n + r"\b)\s*(" + ASSIGN_OP + r")", code):
+            yield m.start(), m.group(1), "*" + name
+        for m in re.finditer(r"(\+\+|--)\s*\(?\s*\*\s*" + n + r"\b", code):
+            yield m.start(), m.group(1), "*" + name
+
+
+def scan_source(path: Path, text: str, target: str = dv.BASELINE,
+                atomic_names: tuple[set[str], set[str]] | None = None) -> list[Issue]:
+    """Scan one file. atomic_names: RTE_ATOMIC names declared in the other scanned files."""
     issues: list[Issue] = []
     seen: set[tuple[str, int]] = set()
     code = strip_comments_and_strings(text)
@@ -611,6 +676,18 @@ def scan_source(path: Path, text: str, target: str = dv.BASELINE) -> list[Issue]
             elif any(n != len(args) for b, n in ch.arity.items() if b != target):
                 add("info", offset, "portability-api", f"{name}(): {ch.note}")
 
+    # 12. A plain operation on a field or variable declared RTE_ATOMIC, here or in another file.
+    objects, pointers = rte_atomic_names(code)
+    if atomic_names:
+        # names from other files, unless this file declares the same name as a plain scalar
+        others = (atomic_names[0] | atomic_names[1]) - objects - pointers
+        shadowed = declared_plain(code, others)
+        objects |= atomic_names[0] - shadowed
+        pointers |= atomic_names[1] - shadowed
+    for offset, op, name in rte_atomic_plain_ops(code, objects, pointers):
+        what = "assignment" if op == "=" else op
+        add("warning", offset, "rte-atomic-plain-op", RTE_ATOMIC_MESSAGE.format(op=what, name=name))
+
     return issues
 
 
@@ -780,6 +857,20 @@ REGRESSIONS = [
     ("26.11-only API used with a 25.11 target",
      "int s = rte_cpu_socket_id(3); unsigned q = RTE_DIV_ROUND_UP(a, b);\n",
      "25.11", {"removed-api"}, set()),
+    ("++, += and = on RTE_ATOMIC fields, and += through a pointer to one",
+     "struct st { RTE_ATOMIC(uint64_t) rx, tx; };\n"
+     "void f(struct st *p) { p->rx++; }\nvoid g(struct st *p) { ++p->tx; }\n"
+     "void h(struct st *p, uint64_t n) { p->rx += n; }\nvoid z(struct st *p) { p->tx = 0; }\n"
+     "void k(RTE_ATOMIC(uint64_t) *c, uint64_t n) { *c += n; }\n",
+     "25.11", {"rte-atomic-plain-op"}, set()),
+    ("RTE_ATOMIC through its functions, a declaration with an initialiser, a designated initialiser",
+     "static RTE_ATOMIC(bool) stop = false;\nstruct st { RTE_ATOMIC(uint64_t) rx; uint64_t plain; };\n"
+     "static struct st zero = { .rx = 0 };\n"
+     "void f(struct st *p, uint64_t n) {\n"
+     "\trte_atomic_store_explicit(&p->rx, rte_atomic_load_explicit(&p->rx, rte_memory_order_relaxed) + n,\n"
+     "\t\trte_memory_order_relaxed);\n\tif (p->rx == 0 || p->rx >= n || p->rx != n) p->plain++;\n}\n"
+     "void s(RTE_ATOMIC(uint64_t) *c, uint64_t n) { rte_atomic_fetch_add_explicit(c, n, rte_memory_order_relaxed); }\n",
+     "25.11", set(), {"rte-atomic-plain-op"}),
 ]
 
 
@@ -801,6 +892,24 @@ def self_test() -> int:
         passed = must <= rules and not (must_not & rules)
         ok = ok and passed
         print(f"  {'PASS' if passed else 'FAIL'} {name}" + ("" if passed else f" (got {sorted(rules)})"))
+    hits = [i for i in scan_source(Path("ops.c"), "struct st { RTE_ATOMIC(uint64_t) rx, tx; };\n"
+                                   "void f(struct st *p) { p->rx++; ++p->tx; p->rx += 2; p->tx = 0; }\n")
+            if i.rule == "rte-atomic-plain-op"]
+    passed = len(hits) == 1 and hits[0].line == 2  # one line, one candidate (deduplicated per line)
+    ok = ok and passed
+    print(f"  {'PASS' if passed else 'FAIL'} four plain operations on one line give one candidate")
+    header = "#include <rte_stdatomic.h>\nstruct rx_stats { RTE_ATOMIC(uint64_t) received; };\n"
+    user = "void f(struct rx_stats *s, unsigned n) { s->received += n; }\n"
+    alone = {i.rule for i in scan_source(Path("rx.c"), user)}
+    across = {i.rule for i in scan_source(Path("rx.c"), user, atomic_names=rte_atomic_names(header))}
+    passed = "rte-atomic-plain-op" not in alone and "rte-atomic-plain-op" in across
+    ok = ok and passed
+    print(f"  {'PASS' if passed else 'FAIL'} a field declared RTE_ATOMIC in another scanned file is found")
+    own = "struct rx_stage { uint16_t port; uint64_t rx, received; };\nvoid g(struct rx_stage *s) { s->received += 4; }\n"
+    rules = {i.rule for i in scan_source(Path("stage.c"), own, atomic_names=rte_atomic_names(header))}
+    passed = "rte-atomic-plain-op" not in rules
+    ok = ok and passed
+    print(f"  {'PASS' if passed else 'FAIL'} a plain field of the same name in this file is not that field")
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         code = main(["--fail-on", "error", "no-such-path-for-the-self-test"])
     passed = code == 2
@@ -840,12 +949,20 @@ def main(argv: list[str]) -> int:
         return 2
     issues: list[Issue] = []
     skipped: list[Path] = []
+    texts: dict[Path, str] = {}
+    atomic_objects: set[str] = set()
+    atomic_pointers: set[str] = set()
     for path in files:
         text = read_text(path)
         if text is None:
             skipped.append(path)
             continue
-        issues.extend(scan_source(path, text, target))
+        texts[path] = text
+        objects, pointers = rte_atomic_names(strip_comments_and_strings(text))
+        atomic_objects |= objects
+        atomic_pointers |= pointers
+    for path, text in texts.items():
+        issues.extend(scan_source(path, text, target, (atomic_objects, atomic_pointers)))
 
     for issue in sorted(issues, key=lambda i: (i.path.as_posix(), i.line, -SEVERITY_RANK[i.severity])):
         print(f"{issue.severity.upper()} {issue.path.as_posix()}:{issue.line} [{issue.rule}] {issue.message}")

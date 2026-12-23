@@ -2,7 +2,8 @@
 
 Review in two passes: correctness first (bugs that corrupt, leak or crash), then performance
 (cycles). Where its rules cover what you review (hot-path anti-patterns, unchecked TX, prepare and
-enqueue results, frees after a handoff, the API of the target branch), or the project requires it,
+enqueue results, frees after a handoff, plain operations on `RTE_ATOMIC` fields, the API of the
+target branch), or the project requires it,
 run `python3 scripts/dpdk_static_scan.py --dpdk <target> <path>` (paths here are relative to the
 skill's directory): it lists candidates with line numbers. Every hit still needs the
 surrounding code read, and **zero hits is not an acceptance criterion**: the scanner matches
@@ -43,7 +44,9 @@ Before the passes:
       an enqueue with no branch on its result is a double free waiting to happen.
 - [ ] C++ owners (`unique_ptr` with an mbuf deleter, a burst owner) give up only the packets
       the driver or ring accepted (`release()` / a released prefix), never touch a packet after
-      releasing it, and free on every early return and exception path.
+      releasing it, and free on every early return and exception path. A burst reaches a ring
+      without a `reinterpret_cast`: the `_elem` API with one element size at creation, enqueue
+      and dequeue, or a `void *` batch turned back with `static_cast` per element.
 - [ ] Clones: no writes into shared data; headers modified only after exclusive ownership is
       established (`rte_pktmbuf_copy`, or refcount 1).
 - [ ] `append` / `prepend` / `adj` / `trim` / `rte_vlan_insert` return values checked: no room,
@@ -52,7 +55,9 @@ Before the passes:
       rejected (`nb_segs > 1`), and rejecting them is something the project allows.
 - [ ] Headers that can straddle segments: length checked before the read; a pointer from
       `rte_pktmbuf_read()` may be a copy, so a write through it changes nothing; a write goes back
-      into the segments, each of which is direct with refcount 1.
+      into the segments, each of which is direct with refcount 1. In C++ a field is copied out with
+      `std::memcpy` into a local and its byte order converted, which makes the access well defined
+      and is no promise of a single load.
 - [ ] `rte_eth_tx_prepare()` used where checksum/TSO offloads need it, on writable mbufs, **and
       its result k used**: only `[0, k)` goes to `tx_burst`; `pkts[k]` failed and `[k+1, n)` were
       never checked, and both have a policy (drop and count, or drop `pkts[k]` and prepare the
@@ -66,10 +71,20 @@ Before the passes:
       lookup. The RSS hash (`m->hash.rss`) is at most a bucket selector or a precomputed hash used
       the same way on insert and lookup, and only when `RTE_MBUF_F_RX_RSS_HASH` is set. A table
       indexed or keyed by the hash alone merges colliding flows.
-- [ ] Counters read by another thread while the workers run (stats thread, telemetry) are
-      atomics with relaxed loads and a single-writer relaxed store; plain fields only where
-      nobody reads them before the workers join. A reader that needs several fields to agree gets
-      a snapshot (`rte_seqlock_t`, a published copy).
+- [ ] Counters read by another thread while the workers run (stats thread, telemetry): either a
+      relaxed atomic per counter with a single-writer relaxed store, or private plain fields that
+      the owner publishes into separate atomic fields at an interval **and once more after its
+      loop** (the last periodic copy misses the last bursts), or reads only after the join. Ask
+      who writes, who reads and when, how often each side touches the field, and what else the
+      reader expects to see; the number of writers alone settles none of it. A reader that needs
+      several fields to agree gets a snapshot (`rte_seqlock_t`, the totals after the join):
+      relaxed fields are not one moment.
+- [ ] `RTE_ATOMIC` fields touched only through `rte_atomic_*_explicit`. A `++`, `+=`, `=` or a
+      plain read is a plain access in the default build and in C++ (a race with a live reader)
+      and a seq_cst read-modify-write in C with `enable_stdatomic=true`; which one depends on the
+      language, the install's `RTE_ENABLE_STDATOMIC` and the version (datapath-code.md, "What
+      `RTE_ATOMIC(T)` is"). Own C++ fields are `std::atomic`; DPDK's structures are reached through
+      DPDK's API.
 - [ ] Read-mostly tables: a swapped pointer publishes the new version, and the old one is
       neither freed nor rewritten until a grace period started after the swap has ended (QSBR).
       A wait counted in the writer's own iterations or in time is a finding.
@@ -92,6 +107,9 @@ Before the passes:
       does not assume lcore ids are dense (`rte_lcore_id()` as an array index needs
       `RTE_MAX_LCORE`; as a queue id it is a bug).
 - [ ] Objects (pools, rings, tables) created on the main lcore before workers launch.
+- [ ] Code that calls the ring enqueue and dequeue functions, built by clang against 25.11.x, has
+      `-fno-strict-aliasing`: without it a dequeued pointer was measured to read back as the slot's
+      earlier value (datapath-code.md, "Cross-core communication: rte_ring").
 
 **Lifecycle and robustness:**
 
@@ -124,6 +142,11 @@ Work through the anti-pattern table in SKILL.md; additionally:
       locks or RMW atomics on shared data, floating point.
 - [ ] Stats per-lcore and cache-aligned (`__rte_cache_aligned` + `RTE_CACHE_GUARD`, or lcore
       variables); no counter written by two lcores (the live-reader rule is in Pass 1).
+- [ ] Counter publication: a published atomic field written on every packet, or kept on the cache
+      line of the owner's hot fields, costs line transfers that grow with how often the reader
+      looks. Report it as a risk with the measurement that would settle it (cycles per packet
+      before and after on the same traffic, `perf c2c`), and as a defect only where the project's
+      contract fixes the interval or a measurement shows the cost.
 - [ ] Division or modulo by variables in the loop; a `& (n - 1)` mask only where n is a power of
       two (round-robin over a configured worker count needs a wrapping index).
 - [ ] Prefetch present in loops that touch packet data after a lookup gap, and on ring

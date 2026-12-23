@@ -1,0 +1,32 @@
+diff --git a/src/stats/stage_stats.hpp b/src/stats/stage_stats.hpp
+index dd8c2a0..ccbbaa4 100644
+--- a/src/stats/stage_stats.hpp
++++ b/src/stats/stage_stats.hpp
+@@ -29,9 +29,24 @@ struct StageStats {
+ 
+ static_assert(sizeof(StageCounts) == RTE_CACHE_LINE_SIZE && sizeof(StagePublished) == RTE_CACHE_LINE_SIZE);
+ 
+-inline void add_received(StageStats& s, std::uint64_t n) noexcept { s.own.received += n; }
+-inline void add_passed(StageStats& s, std::uint64_t n) noexcept { s.own.passed += n; }
+-inline void add_dropped(StageStats& s, std::uint64_t n) noexcept { s.own.dropped += n; }
++// The dashboard asked for current figures: every count is published as it happens.
++inline void add_received(StageStats& s, std::uint64_t n) noexcept
++{
++    s.own.received += n;
++    s.shown.received.store(s.own.received, std::memory_order_relaxed);
++}
++
++inline void add_passed(StageStats& s, std::uint64_t n) noexcept
++{
++    s.own.passed += n;
++    s.shown.passed.store(s.own.passed, std::memory_order_relaxed);
++}
++
++inline void add_dropped(StageStats& s, std::uint64_t n) noexcept
++{
++    s.own.dropped += n;
++    s.shown.dropped.store(s.own.dropped, std::memory_order_relaxed);
++}
+ 
+ // Owner only.
+ inline void publish(StageStats& s) noexcept

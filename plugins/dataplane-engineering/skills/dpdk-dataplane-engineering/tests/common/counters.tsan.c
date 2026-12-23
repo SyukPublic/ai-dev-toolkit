@@ -1,10 +1,11 @@
+/* tsan-race: add read_live */
 /*
- * One writer does not make a live reader safe (datapath-code.md, "Per-lcore state"). tests/run.sh
- * builds this file twice under ThreadSanitizer: with -DPLAIN_COUNTER the counter is a plain
- * uint64_t and the race must be reported; without it the counter uses the single-writer form of
- * stat_add() (a relaxed load plus a relaxed store) and the run must be clean, with the final sum
- * right and every value the reader saw monotonic. Plain C11 and pthreads, no DPDK, so that only
- * this code is instrumented.
+ * One writer does not make a live reader safe (datapath-code.md, "Counters: two models"), model A.
+ * tests/run.sh builds this file twice under ThreadSanitizer: with -DTSAN_EXPECT_RACE the counter is
+ * a plain uint64_t, and every report must be a data race between add() and read_live(); without it
+ * the counter uses the single-writer form of stat_add() (a relaxed load plus a relaxed store) and
+ * the run must be clean, with the final sum right and every value the reader saw monotonic. Plain
+ * C11 and pthreads, no DPDK, so that only this code is instrumented.
  */
 #include <pthread.h>
 #include <stdatomic.h>
@@ -14,7 +15,7 @@
 
 #define ITERATIONS 200000u
 
-#ifdef PLAIN_COUNTER
+#ifdef TSAN_EXPECT_RACE
 static uint64_t counter;
 static void add(uint64_t n) { counter += n; }
 static uint64_t read_live(void) { return counter; }

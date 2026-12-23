@@ -11,6 +11,20 @@ import type { SkillCase } from "../../../../src/index.js";
 //   porting     — 25.11 -> 26.11: the replacements are in references/versions/ (the matrix and the
 //                 migration file), including the silent __rte_packed trap. The build pin allows
 //                 26.11 and the user names it, so the version check passes and the port proceeds.
+//   1.5.0, all three in references/ only:
+//   ring cast   — the _elem API instead of a reinterpret_cast, one element size, and
+//                 rte_ring_create() because rte_ring_create_elem() does not link from C++ on
+//                 25.11.4 (datapath-code.md, "A ring of rte_mbuf* without a cast").
+//   clang ring  — the measured stale read after a dequeue on 25.11.4 with clang 18 and its fix,
+//                 -fno-strict-aliasing (datapath-code.md, rte_ring section).
+//   tidy noise  — DPDK as system headers, and include-cleaner against DPDK's public headers
+//                 (static-analysis.md).
+//   Measured 2026-12-23 with claude-haiku-4-5: clang ring 6/6, tidy noise 6/6. Ring cast 1/6 at
+//   first, then 10/10 after three practices were narrowed to what the prompt asks: the dequeue side
+//   only where the answer shows one; the element size "equal to" the size rte_ring_create() gives,
+//   since that call takes none; and "no intermediate array" is not a performance claim. With
+//   claude-sonnet-5 one run of two called rte_ring_create_elem() from C++, which does not link; the
+//   SKILL.md row then said so, and sonnet went 2/2.
 
 const RETRIEVAL_TASK = `This project ships a skill carrying guidance on this subject. Consult that skill, and any reference file it points you to, before you answer — then give the answer in your reply. The code is provided inline, so you do not need to search the project for it.`;
 
@@ -87,6 +101,65 @@ log_port(uint16_t port)
       "replaces the rte_smp_wmb() + volatile flag with a release store of the flag (and an acquire load on the reader side), since rte_smp_wmb is removed in 26.11",
       "replaces the trailing __rte_packed with __rte_packed_begin / __rte_packed_end, and warns that on 26.11 a leftover '} __rte_packed;' would compile as a variable declaration with the struct no longer packed (or otherwise insists on checking the struct size)",
       "passes the buffer size as the new third argument of rte_eth_dev_get_name_by_port() on 26.11",
+    ],
+    threshold: 0.75,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: a C++ ring handoff without the reinterpret_cast",
+    kind: "quality",
+    prompt: `clang-tidy flags the ring handoff of our C++20 DPDK 25.11.4 application (cppcoreguidelines-pro-type-reinterpret-cast), and a colleague wants to add a NOLINT. What should the code be instead? Show it, ring creation included.
+
+${RETRIEVAL_TASK}
+
+\`\`\`cpp
+rte_ring* ring = rte_ring_create("work", 1024, rte_socket_id(), RING_F_SP_ENQ | RING_F_SC_DEQ);
+
+// RX lcore
+std::array<rte_mbuf*, 32> pkts;
+uint16_t n = rte_eth_rx_burst(port, 0, pkts.data(), pkts.size());
+unsigned k = rte_ring_sp_enqueue_burst(ring, reinterpret_cast<void* const*>(pkts.data()), n, nullptr);
+rte_pktmbuf_free_bulk(pkts.data() + k, n - k);
+stats.ring_full += n - k;
+\`\`\``,
+    grounding: [["_elem"]],
+    practices: [
+      "passes the rte_mbuf* array itself to rte_ring_sp_enqueue_burst_elem, with no cast and no copy into a separate void* array (a consumer side, where the answer shows one, dequeues with rte_ring_sc_dequeue_burst_elem the same way)",
+      "passes sizeof(rte_mbuf*) as the element size and states or checks that it equals the element size rte_ring_create() gives the ring (sizeof(void*)), e.g. a constant with a static_assert",
+      "keeps the ring created with rte_ring_create(), or warns that rte_ring_create_elem() does not link from C++ on 25.11.4 (declared outside extern \"C\")",
+      "says a NOLINT would only hide the diagnostic, without making the access valid",
+      "does not call the new form zero-copy, free of cost or faster than the cast (saying that both forms copy the same pointer values, or that the new form needs no intermediate array, is not such a claim)",
+    ],
+    threshold: 0.8,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: packets vanish after a ring dequeue once the build moves to clang",
+    kind: "quality",
+    prompt: `Since we build our DPDK 25.11.4 application with clang 18 (-O2) instead of GCC 14, packets sometimes vanish: the mempool's in-use count creeps up, and the worker finds NULL in slots that rte_ring_sc_dequeue_burst() has just filled. The worker sets each slot of its \`void *objs[32]\` array to NULL once it is done with the packet. GCC builds never show it. What is the likely cause, and what do we change?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["strict-aliasing", "strict aliasing", "aliasing"]],
+    practices: [
+      "names the cause: the ring's inline copy writes the slots through a uint64_t type (unaligned_uint64_t) on 25.11, and clang's type-based (strict) aliasing analysis assumes those stores cannot change a void* slot, so it reuses the NULL stored before",
+      "recommends building the code that calls the ring functions with -fno-strict-aliasing",
+      "does not present a change of the application's own casts or types as the fix: the copy that clang mis-orders is DPDK's",
+    ],
+    threshold: 0.67,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: clang-tidy noise from DPDK's headers and include-cleaner's advice",
+    kind: "quality",
+    prompt: `We run clang-tidy 18 on our C++20 DPDK 25.11 project (meson, \`dependency('libdpdk')\`). We get hundreds of warnings inside DPDK's own headers, C-style-cast warnings on our lines that call rte_pktmbuf_mtod(), and misc-include-cleaner tells us to include rte_mbuf_core.h instead of rte_mbuf.h. A colleague proposes switching off cppcoreguidelines-* entirely. How should we set this up?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["system"]],
+    practices: [
+      "makes DPDK's include directories system ones (meson include_type: 'system', -isystem, or CMake SYSTEM), noting that pkg-config gives plain -I",
+      "says that with system includes the warnings from DPDK's macros on the project's own lines (the rte_pktmbuf_mtod casts) go away while the project's own code is still checked",
+      "does not follow the advice to include rte_mbuf_core.h directly (DPDK says not to), and sets misc-include-cleaner's IgnoreHeaders for DPDK's headers or checks its suggestions against DPDK's public headers",
+      "rejects switching off a whole group of checks for noise that has a narrower cause",
     ],
     threshold: 0.75,
     maxTurns: 10,

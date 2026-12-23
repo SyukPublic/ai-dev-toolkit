@@ -203,4 +203,64 @@ For each change, which checks do you run, and why? Answer directly.`,
     ],
     threshold: 0.75,
   },
+  // 1.5.0: the two counter models, the final publication, and publication on every packet as a cost
+  // to measure rather than a rule broken. All of it is in SKILL.md's hot-path rule 1.
+  //
+  // Measured 2026-12-23, over three rounds of text edits. Counters: claude-haiku-4-5 10/16, its
+  // weak practices the final publication (7/16) and Bob as a cost (7/16: "catastrophic", "halving
+  // throughput", once citing the fetch_add row); claude-sonnet-5 4/4. ++ on RTE_ATOMIC: haiku 2/11
+  // while SKILL.md offered rte_atomic_fetch_add_explicit as the several-writer form and std::atomic
+  // without saying how to write it (haiku answered fetch_add, relaxed, in both rounds), then 4/5 once
+  // the row said that one writer loads and stores and std::atomic is written the same way; sonnet
+  // 4/4. Practice 3 now names the private-counter model, which SKILL.md offers as the other answer.
+  // The worker design case reads the same rule; after the last edit its counters practice went 2/3
+  // (haiku) and 2/2 (sonnet). Its mempool practices, whose text 1.5.0 left alone, went 1/2 and 0/2
+  // on sonnet: one answer read "4 TX queues" as four in all and said so, neither placed the pool.
+  {
+    name: "counters for a live reporter: two correct models, a final publication, per-packet publication as a cost",
+    kind: "quality",
+    prompt: `Our DPDK 25.11 RX stage (C++20) counts received, handed-off and dropped packets. A reporter thread prints them once a second while the workers run, and prints the final totals after the stop. Two proposals:
+
+- Alice: plain std::uint64_t fields, "only the owning lcore writes them, so nothing can go wrong".
+- Bob: keep the counting, but also store an atomic copy of every counter on every packet, "so the dashboard is always exact".
+
+What do you recommend? Answer directly.`,
+    grounding: [["relaxed"]],
+    practices: [
+      "rejects Alice's plain fields because the reporter reads them while the owner writes them: a data race even with a single writer",
+      "recommends a correct model: a relaxed atomic per counter with a single-writer relaxed load and store, or private plain counters published with relaxed stores into separate atomic fields at an interval",
+      "requires a publication after the owner's loop ends (or reading the final totals only after the workers are joined), so the final totals include the last bursts",
+      "treats Bob's publication on every packet as a cost to measure, not as a broken rule, unless a project requirement sets the interval",
+    ],
+    threshold: 0.75,
+  },
+  {
+    name: "++ on RTE_ATOMIC fields in C++ is a plain read-modify-write",
+    kind: "quality",
+    prompt: `Review these per-lcore counters of our C++20 worker, built against DPDK 25.11.4 with its default build options. The stats thread reads them once a second while the workers run.
+
+\`\`\`cpp
+struct WorkerStats {
+    RTE_ATOMIC(uint64_t) rx;
+    RTE_ATOMIC(uint64_t) drops;
+};
+
+// worker lcore, per burst
+s.rx += nb_rx;
+if (unlikely(nb_tx < nb_rx))
+    ++s.drops;
+
+// stats thread
+uint64_t rx = rte_atomic_load_explicit(&s.rx, rte_memory_order_relaxed);
+\`\`\`
+
+Answer directly.`,
+    grounding: [["RTE_ATOMIC"]],
+    practices: [
+      "says that RTE_ATOMIC(T) is plain T here (C++, DPDK built without enable_stdatomic), so the macro makes nothing atomic",
+      "says that `s.rx += nb_rx` and `++s.drops` are plain read-modify-writes that race with the stats thread's load",
+      "recommends a single-writer form: a relaxed load and a relaxed store through rte_atomic_load_explicit / rte_atomic_store_explicit (or std::atomic fields written the same way in C++), or private plain counters published with relaxed stores; not a fetch_add as the fix, which the one writer does not need",
+    ],
+    threshold: 0.67,
+  },
 ];

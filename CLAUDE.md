@@ -74,8 +74,11 @@ one machine-readable record of how they differ (the scanner and the calculator i
 `--self-test` checks `references/versions/compatibility-matrix.md` against it), and it resolves the
 target version, stopping on any conflict between the sources. Every `c` / `cpp` block in its
 `references/` must compile against both installs, and `tests/run.sh --prefix <install>` (compile
-checks, vdev tests, negative compiles with controls) must pass on both: the WSL distro has them in
-`~/dpdk/25.11` and `~/dpdk/26.11`.
+checks, vdev tests, negative compiles with controls, ThreadSanitizer tests that must report the
+expected race and only it) must pass on both, with GCC 14 and with Clang 18: the WSL distro has them
+in `~/dpdk/25.11` and `~/dpdk/26.11`. A third install, `~/dpdk/25.11-stdatomic` (25.11.4 built with
+`enable_stdatomic=true`), must pass too; there C++ that fails only on `rte_stdatomic.h` is reported
+N/A behind a checked fact, never as passed.
 `cpp-engineering` (`cpp-style` skill) is the other standalone leaf: general C++ style, targeting C++20,
 used by the same three agents in the same optional way. The name carries no standard on purpose: moving
 to C++23 must not rename the skill. The host project's rules outrank its defaults, and on a packet path

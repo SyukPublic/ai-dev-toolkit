@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.5.0 - 2026-12-23
+
+C++20 on DPDK: counters a live reader reads, what `RTE_ATOMIC(T)` is, rings without a cast, header
+reads, static analysis, and two defects of DPDK's headers found while testing them.
+
+- **Counters, two models** (`SKILL.md` rule 1, `datapath-code.md`): a relaxed atomic per counter,
+  or private plain counters published with relaxed stores at an interval and once more after the
+  loop (the last periodic copy misses the last bursts; after the join, the private values are
+  visible). A C++ block puts the owner's fields and the published ones on different cache lines,
+  with `static_assert`s on the array layout. Publishing on every packet is a cost to measure, a
+  defect only where the project's contract sets the interval or a measurement shows it.
+- **What `RTE_ATOMIC(T)` is**, by language, `enable_stdatomic` and release, keeping apart what was
+  built and tested, what was read in headers and what was not checked. Measured on a separate 25.11.4
+  build with `enable_stdatomic=true`: C gets `_Atomic(T)` (`++` is a locked seq_cst RMW); C++ does not
+  compile with g++, and clang++ in C++20 takes `_Atomic(T)` but then rejects a later `<atomic>`.
+  Default builds of 25.11.4 and 26.11.0: `T` in C and C++, so `++` is a plain RMW. Only
+  `rte_atomic_*_explicit` on such a field (a counter's one writer loads and stores, with no
+  `fetch_add`); `std::atomic` for your own C++ fields. New scanner rule
+  `rte-atomic-plain-op` (a candidate; names declared in any scanned file).
+- **Rings in C++ without `reinterpret_cast`**: the `_elem` enqueue and dequeue with the burst's own
+  `rte_mbuf*` array and one element size, or a `void*` batch with a `static_cast` per element; the
+  same ownership on a partial enqueue; never called zero-copy. C keeps DPDK's `(void **)pkts`.
+- **Found in DPDK's headers:**
+  - `rte_ring_create_elem()` is declared outside `extern "C"` in 25.11.4 and 26.11.0, so a C++ call
+    does not link. The examples and the anti-pattern row create the ring with `rte_ring_create()`; a
+    test pins the link error.
+  - On 25.11.4, clang 18 at `-O1` to `-O3` read a dequeued `void*` slot back as its earlier NULL: the
+    inline ring copy writes through `uint64_t` (25.11's `unaligned_uint64_t` on x86-64), and
+    type-based alias analysis reused the old value (seen in the LLVM IR). `-fno-strict-aliasing`
+    fixed it; GCC 14, the 26.11.0 headers and the stdatomic build did not show it. New anti-pattern
+    row, checklist item and a pinning test.
+- **Header reads in C++**: `rte_pktmbuf_read()` then `std::memcpy` into a local and the byte order,
+  not a promise of one load; writes go back into the segments.
+- **New `references/static-analysis.md`** (LLVM 18, DPDK 25.11.4): DPDK's headers as system headers
+  (with `-I`, 372 diagnostics inside them on five small files and macro diagnostics on your own
+  lines; with `-isystem` none), union fields, `misc-include-cleaner` against DPDK's public headers,
+  `RTE_ATOMIC` and clang-format's `Macros`, callbacks that must not throw, the flags DPDK's headers
+  need. The general method stays in `cpp-engineering:cpp-style`, not required.
+- **`dataplane-reviewer`**: each finding names its observable consequence, whether it is a fact or a
+  risk, the source of the rule (DPDK API, language, or the project's contract) and the smallest
+  check that settles it; a risk is at most MEDIUM unless a criterion makes it a requirement; a
+  project's own rule is not asked of other projects; a fact, a risk or a build flag in code the
+  change does not touch is listed without a severity and does not decide the gate. New scope rows
+  (counters and publication, `RTE_ATOMIC`, C++ ring handoff and its flags, the stop order, the
+  project's signal model), an Inputs section, and checks it cannot make split into its read-only
+  rule and the environment.
+- **Tests**: `*.tsan.cpp`, and every ThreadSanitizer test must report exactly the expected data race
+  between the functions it names (exit 66, every report a data race naming both), not any non-zero
+  exit; a C++ model-B counter test; `RTE_ATOMIC` pinned in C and C++; a C++ read of split fields; the
+  ring alias test; `*.fail.cpp` with a required failure reason. `run.sh` reports C++ that cannot
+  compile on a 25.11 stdatomic install as N/A behind a checked fact.
+
+Checked: `tests/run.sh` 39/39 on 25.11.4 and 26.11.0 with GCC 14 and Clang 18; on the 25.11.4
+stdatomic build 33 + 7 N/A (g++) and 39 + 1 N/A (clang++). Scanner and versions self-tests, claude
+plugin validate . --strict, eval tsc, skill-quality, site index, tag dry-run
+(dataplane-engineering--v1.5.0 only).
+
+Evals, 2026-12-23. `dataplane-reviewer` on claude-opus-5 at `high`, with six new cases in a second
+synthetic project (C++20, 25.11.4, every variant builds): the six at first 11/12. The ring control
+then failed 2 of 3 runs on findings about code the diff does not touch, one of them asking for
+`-fno-strict-aliasing` on a build the change leaves alone; after the scope rule above it passed 3/3,
+the SIGHUP control 2/3 (one LOW on untouched lines), and the seven other cases 7/7 (n=1). Skill,
+claude-haiku-4-5: `++` on `RTE_ATOMIC` 4/5 (2/11 before the row said a single writer loads and
+stores), the C++ ring handoff 10/10 (retrieval, after three practices were narrowed to what the
+prompt asks), the clang ring read and clang-tidy's noise 6/6 each; the two counter models 10/16,
+haiku calling per-packet publication catastrophic and missing the final publication.
+claude-sonnet-5, last round: `++`, the ring handoff and the counters 2/2 each. Older cases that were
+red once were rerun and stay at their lifetime rates; in the one older case that reads the changed
+counter text, a worker design, its counters practice went 2/3 on haiku (1/4 earlier in this release)
+and 2/2 on sonnet.
+
 ## 1.4.0 - 2026-12-22
 
 - **New agent `dataplane-reviewer`:** a read-only reviewer of DPDK packet-path changes. It follows every

@@ -134,6 +134,11 @@ API_CHANGES: tuple[ApiChange, ...] = (
               "the rte_atomicNN_* types and functions were removed in 26.11; use C11 atomics "
               "(<stdatomic.h>, or RTE_ATOMIC() with rte_atomic_*_explicit)",
               r"\brte_atomic(?:16|32|64)_\w+"),
+    ApiChange("stdatomic-cxx", ("RTE_ENABLE_STDATOMIC",), {"25.11": "broken", "26.11": "changed"},
+              "with DPDK built with enable_stdatomic=true (RTE_ENABLE_STDATOMIC), 25.11.x has no C++ branch "
+              "in rte_stdatomic.h: g++ does not compile it, clang++ in C++20 takes _Atomic(T) and then rejects "
+              "a later <atomic> (measured); 26.11 adds a C++ branch where RTE_ATOMIC(T) is T (headers read). "
+              "The default build gives T in C and C++ on both; use std::atomic for your own C++ fields"),
     ApiChange("smp-barriers", ("rte_smp_mb", "rte_smp_rmb", "rte_smp_wmb"),
               {"25.11": "deprecated", "26.11": "removed"},
               "rte_smp_mb/rmb/wmb were removed in 26.11; use rte_atomic_thread_fence() with seq_cst / "

@@ -1,0 +1,45 @@
+diff --git a/src/reporter.cpp b/src/reporter.cpp
+index 296335f..188e9af 100644
+--- a/src/reporter.cpp
++++ b/src/reporter.cpp
+@@ -24,6 +24,8 @@ void report_loop(const StageStats& rx, const StageStats& worker) noexcept
+     while (!stop_requested.load(std::memory_order_relaxed)) {
+         std::this_thread::sleep_for(std::chrono::seconds(1));
+         print("now", read_published(rx), read_published(worker));
++        std::printf("rewritten %llu\n", static_cast<unsigned long long>(
++            rte_atomic_load_explicit(&worker.shown.rewritten, rte_memory_order_relaxed)));
+     }
+ }
+ 
+diff --git a/src/stats/stage_stats.hpp b/src/stats/stage_stats.hpp
+index dd8c2a0..208de7f 100644
+--- a/src/stats/stage_stats.hpp
++++ b/src/stats/stage_stats.hpp
+@@ -4,6 +4,7 @@
+ #include <cstdint>
+ 
+ #include <rte_common.h>
++#include <rte_stdatomic.h>
+ 
+ // One block per stage. The owner counts in `own`, plain fields nobody else reads while it runs,
+ // and copies them into `shown` for the reporter every kPublishEvery bursts and once after its loop
+@@ -20,6 +21,7 @@ struct alignas(RTE_CACHE_LINE_SIZE) StagePublished {
+     std::atomic<std::uint64_t> received{0};
+     std::atomic<std::uint64_t> passed{0};
+     std::atomic<std::uint64_t> dropped{0};
++    RTE_ATOMIC(std::uint64_t) rewritten;  // live count of rewritten tags, for the dashboard
+ };
+ 
+ struct StageStats {
+diff --git a/src/worker.cpp b/src/worker.cpp
+index 0986a12..1eef82d 100644
+--- a/src/worker.cpp
++++ b/src/worker.cpp
+@@ -31,6 +31,7 @@ void worker_loop(const Config& cfg, rte_ring* ring, StageStats& stats) noexcept
+         unsigned int keep = 0;
+         for (unsigned int i = 0; i < n; i++) {
+             if (set_outer_vid(pkts[i], cfg.new_vid) == 0) {
++                ++stats.shown.rewritten;
+                 pkts[keep++] = pkts[i];
+             } else {  // untagged, too short or shared (AC-TAG-2)
+                 add_dropped(stats, 1);

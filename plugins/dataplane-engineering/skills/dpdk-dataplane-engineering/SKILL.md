@@ -30,6 +30,7 @@ Plus the evidence that will prove the result: a counter, a profile, a benchmark.
 | Review existing DPDK code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md), then datapath-code.md |
 | Vendor, NIC or cloud specifics (Intel ice/i40e, AMD EPYC, Arm, mlx5, Azure, virtio) | [references/platforms-and-nics.md](${CLAUDE_SKILL_DIR}/references/platforms-and-nics.md) |
 | Which DPDK version, whether an API exists, porting between 25.11 and 26.11 | [references/versions/compatibility-matrix.md](${CLAUDE_SKILL_DIR}/references/versions/compatibility-matrix.md), then the branch file or the migration guide next to it |
+| Set up, run or judge clang-tidy or clang-format on C++ code that uses DPDK, or the compiler flags DPDK's headers need | [references/static-analysis.md](${CLAUDE_SKILL_DIR}/references/static-analysis.md) |
 
 A mixed task ("review and fix") takes the review checklist first, then datapath-code.md before
 writing replacement code. A "which datapath should we use" question (DPDK vs AF_XDP vs the
@@ -60,7 +61,7 @@ decide which checks apply. Do not repeat a check whose inputs have not changed w
 | Task | What fits |
 | --- | --- |
 | Checking that guidance loads, or a documentation change | Confirm the guidance is reachable, or that the changed text is right (against the code it describes); nothing is built or run |
-| Review of a packet-path change | Trace ownership through the paths the change touches. The scanner when its rules cover the subject (hot-path anti-patterns, unchecked TX, prepare and enqueue results, frees after a handoff, the API of the target branch) or the project requires it |
+| Review of a packet-path change | Trace ownership through the paths the change touches. The scanner when its rules cover the subject (hot-path anti-patterns, unchecked TX, prepare and enqueue results, frees after a handoff, plain operations on `RTE_ATOMIC` fields, the API of the target branch) or the project requires it |
 | Functional check on virtual devices | The functional criteria and the artifacts the project names; say what a virtual device cannot show (rates, NIC offloads and counters) |
 | A physical NIC misses its target | The tuning ladder: counters, a comparable testpmd baseline, host configuration, as far as access allows and the conclusion needs them |
 
@@ -136,11 +137,12 @@ Run Python as `python3` (`python` where only that exists).
   above, with every piece of evidence. Exit 3 means conflict or unsupported: stop. `show [--dpdk
   X.Y]` prints how the branches differ.
 - `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_static_scan.py" --dpdk <target> <path>`: heuristic
-  scan of C/C++ sources for hot-path anti-patterns, ownership hazards, and APIs the target branch
-  removed, deprecated or never had. Run it when its rules cover what you review ("Choose checks by
-  the question they answer"), then read the code around each hit. Zero hits is not an acceptance
-  criterion: it matches patterns in single files and does not follow ownership through calls, C++
-  objects or early returns.
+  scan of C/C++ sources for hot-path anti-patterns, ownership hazards, plain operations on
+  `RTE_ATOMIC` fields (declared in any scanned file), and APIs the target branch removed,
+  deprecated or never had. Run it when its rules cover what you review ("Choose checks by the
+  question they answer"), then read the code around each hit. Zero hits is not an acceptance
+  criterion: it matches patterns, mostly within single files, and does not follow ownership
+  through calls, C++ objects or early returns.
 - `python3 "${CLAUDE_SKILL_DIR}/scripts/dpdk_budget.py" budget|mempool|descriptors ...`: cycles
   per packet at a link speed and frame size; mempool demand with the target branch's cache rules
   (`--dpdk`, `--ring-pkts`, `--segs`; `--n` checks an existing pool and prints `status:` INVALID,
@@ -159,10 +161,15 @@ cache line worse. A single careless line in the loop halves throughput. Hence, o
 per-packet path:
 
 1. **No syscalls, no heap allocation, no printf/logging.** Counters are per-lcore with one
-   writer, and a control thread reads them. Because it reads while the workers run, they are
-   relaxed atomics (`RTE_ATOMIC(uint64_t)`; the owner does a relaxed load and a relaxed store,
-   which costs what a plain increment does), not plain fields: one writer does not make a live
-   reader race-free.
+   writer, and a control thread reads them while the workers run, so what it reads is atomic.
+   Either each counter is a relaxed atomic (`RTE_ATOMIC(uint64_t)` through
+   `rte_atomic_*_explicit`, `std::atomic` in C++; the owner does a relaxed load and a relaxed
+   store, which costs what a plain increment does), or the owner counts in private plain fields
+   and publishes a copy with relaxed stores at an interval and once more when it stops. One writer
+   does not make a live reader race-free. Publishing on every packet is a cost to measure, not a
+   broken rule, unless the project's contract sets the interval: a relaxed store is no lock, and
+   the published line crosses cores only when the reader loads it, so the cost grows with how often
+   the reader looks (cycles per packet before and after, `perf c2c`).
 2. **Batch everything.** RX/TX bursts of 32-64, mempool get/put in bulk, ring enqueue/dequeue
    in bulk. Per-call overhead is amortised across the burst, and vector PMD paths only engage
    on bursts. Shrinking a burst is a latency decision; make it on purpose and measure it.
@@ -195,7 +202,10 @@ per-packet path:
 | Per-packet `rte_pktmbuf_alloc` + `memcpy` "for safety" | Allocation plus a full copy per packet; RX already gave you exclusive ownership | Forward the RX mbuf itself; clone or copy only when the packet really goes two places |
 | Lock or `fetch_add` on shared stats in the loop | Cache-line ping-pong serialises every core | Per-lcore counters, aggregated off the hot path |
 | Adjacent per-core counters in one array | False sharing costs as much as a lock | One `__rte_cache_aligned` struct per lcore, plus `RTE_CACHE_GUARD` |
-| Plain `uint64_t` counters a stats thread reads while workers run | A data race (undefined behaviour), torn reads on 32-bit targets; alignment does not fix it | `RTE_ATOMIC(uint64_t)`, relaxed load + relaxed store by the single writer, relaxed load by the reader |
+| Plain `uint64_t` counters a stats thread reads while workers run | A data race (undefined behaviour), torn reads on 32-bit targets; alignment does not fix it | Either a relaxed atomic per counter (`RTE_ATOMIC(uint64_t)`, `std::atomic` in C++), relaxed load + relaxed store by the single writer, relaxed load by the reader; or private plain counters published with relaxed stores into separate atomic fields at an interval and after the loop |
+| `++`, `+=` or `=` on an `RTE_ATOMIC` field | `RTE_ATOMIC(T)` is plain `T` in a default build (`enable_stdatomic=false`), in C and in C++: a plain read-modify-write that races a live reader. With `enable_stdatomic=true`, in C, a locked seq_cst read-modify-write per update | A counter's one writer is its owning lcore: a relaxed `rte_atomic_load_explicit` and `rte_atomic_store_explicit`, not a `fetch_add` (a locked read-modify-write one writer does not need), or private counters published with relaxed stores; `rte_atomic_fetch_add_explicit` only for a field several threads write; `std::atomic` for your own C++ fields, written the same way (relaxed `load` and `store`) |
+| C++: `reinterpret_cast` of an `rte_mbuf *` array to `void **` for a ring | Reads `rte_mbuf *` objects through `void *` lvalues; a `NOLINT` only hides it | The `_elem` ring API with one element size, or a `void *` batch with a `static_cast` per element; create the ring with `rte_ring_create()`, since `rte_ring_create_elem()` does not link from C++ on 25.11.4 and 26.11.0 |
+| Ring enqueue/dequeue compiled by clang against 25.11.x without `-fno-strict-aliasing` | Measured with clang 18 at `-O1`-`-O3`: a dequeued pointer read back as the slot's earlier value, so a packet is lost or handled twice | `-fno-strict-aliasing` for the translation units that call the ring functions |
 | Flow or connection state keyed by `m->hash.rss` | Flows collide on the hash, and `rss_hf` may leave out ports or tunnel fields: their state merges | Key on the full tuple and compare it on lookup; the RSS hash at most picks the bucket, and only when `RTE_MBUF_F_RX_RSS_HASH` is set |
 | Mempool `cache_size = 0` | Every alloc/free hits the shared ring with a CAS | Cache 256-512 (sizing rules in memory-numa.md) |
 | Hardcoded `socket_id = 0`, or `SOCKET_ID_ANY` on a 2-socket box | Remote-socket mbufs and descriptors for every core on the other socket | `rte_eth_dev_socket_id(port)` / `rte_lcore_to_socket_id()`, one pool per socket |
