@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4 - 2026-12-23
+
+- **Fix: the `git diff | xargs ruff check` example in `tooling.md` passed when nothing was checked.**
+  Without `pipefail` a failing `git diff` (no commit yet, or outside a repository) left `xargs -r`
+  with no names, and the pipeline exited 0. The example sets `pipefail` (the git failure then comes
+  through as 128) and says that `xargs` reports ruff's findings (1) and its errors (2) both as 123.
+  Measured with bash 5.2, git 2.43, GNU xargs 4.9 and ruff 0.17.
+
 ## 1.0.3 - 2026-12-19
 
 Weaknesses of `claude-haiku-4-5` with the skill that had been there since 1.0.0. In each one the model
