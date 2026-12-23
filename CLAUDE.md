@@ -41,7 +41,7 @@ scripts/                          release automation (prepare-release, tag-relea
 docs/                             PLUGIN-GUIDELINES, RELEASES, SECURITY, DEPENDENCIES, COMPATIBILITY
 ```
 
-### The seven plugins and how they compose
+### The eight plugins and how they compose
 
 `engineering-paved-path` (8 stack skills) and `research-tools` (`researcher` +
 `brainstormer` agents) are leaves. `architecture-review` (`architecture-reviewer` agent)
@@ -100,6 +100,19 @@ assertions on and pass `mypy --strict` and `ruff check` with the configuration o
 unless it starts with `# BAD`; every "newer than 3.12" claim must fail on the version before the one
 named. An example of a failure path must also show that the failure arrives: a block can pass every
 tool and still lose an exception.
+`build-engineering` (`build-dependencies` skill) is the fourth standalone leaf: reproducible third-party
+dependencies and build environments for CMake 3.28+ and Python 3.12+ (pinned sources and the check of
+the target actually built, a dependency's options, venv provisioning that refuses what it cannot
+identify, lock files and wheels per interpreter, environment reports with ABSENT / VALID / INVALID /
+UNKNOWN). Nothing uses it yet: cross-references from `cpp-style` / `python-style` and SDD use wait for
+their own approved stage. Every `cmake`, `python` and `bash` block in its `references/` starts with
+`# file: <name>` (extracted and run by `skills/build-dependencies/tests/run.sh`) or `# fragment` /
+`# BAD`; `run.sh` fails extraction otherwise. Run it in WSL after any change, with CMake 3.28.3 and
+4.5.1 (`uvx --from cmake==<v>`; pass the binary path), CPython 3.12 to 3.15, `g++-14`, uv and
+pkg-config: exit 0 passed, 1 failed, 2 not run. Its Python blocks pass `mypy --strict` and
+`ruff check` (E,F,W,B,UP,SIM,I,S without S603/S607, 100 columns); its Bash blocks pass `shellcheck -s
+bash`. Its examples and fixtures are synthetic and offline (local archives, `--no-index`, `--offline`):
+no network URL in a fixture, and no claim about TLS from a `file://` test.
 
 Two composition mechanisms that are easy to miss when editing agent definitions:
 

@@ -1,0 +1,21 @@
+{
+  "name": "build-engineering",
+  "displayName": "Build Engineering",
+  "version": "1.0.0",
+  "description": "Reproducible third-party dependencies and build environments for CMake 3.28+ and Python 3.12+: pinned archives, checking which source and target the build really used, isolating a dependency's options, safe venv provisioning, lock files with hashes, wheels for other interpreters, and environment reports that keep absent, invalid and unknown apart",
+  "author": { "name": "Roman Halas" },
+  "license": "MIT",
+  "keywords": [
+    "cmake",
+    "fetchcontent",
+    "dependencies",
+    "reproducible-builds",
+    "python",
+    "venv",
+    "lock-files",
+    "wheels",
+    "pip",
+    "uv"
+  ],
+  "metadata": { "minClaudeCodeVersion": "2.1.143" }
+}
