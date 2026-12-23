@@ -82,6 +82,10 @@ to C++23 must not rename the skill. The host project's rules outrank its default
 the DPDK skill outranks it. Every `cpp` block in its `references/` must compile with
 `-std=c++20 -Wall -Wextra -Wpedantic -pedantic-errors` (GCC and Clang, all blocks of one file as one
 translation unit) unless it is marked `BAD`, and cited rule IDs must exist in the C++ Core Guidelines.
+Its tooling samples target LLVM 18 and must pass `--dump-config` / `--verify-config` there. It ships one
+read-only helper, `skills/cpp-style/scripts/tidy_check.py` (clang-tidy on the project's own translation
+units; exit 0 passed, 1 violations, 2 not run, never a pass): change it only together with its
+`--self-test`, and run `--self-test --e2e --clang-tidy clang-tidy-18` in WSL after any change.
 `python-engineering` (`python-style` skill) is the third standalone leaf: general Python style for
 Python 3.12 and newer, used by the same three agents in the same optional way. Its defaults are the
 user's choices, partly against the sources (88 columns, not PEP 8's 79; name imports allowed, unlike

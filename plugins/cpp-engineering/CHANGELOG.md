@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.1.0 - 2026-12-22
+
+Running clang-tidy without a false pass. Every statement about clang-tidy below was measured with
+LLVM 18.1.3, now the reference version of the tooling samples.
+
+- **Fix: the `.clang-tidy` sample's `HeaderFilterRegex: '(include|src)/'`** matched third-party
+  headers (`.../src/project/build/_deps/lib/include/...`). It is gone from the file: which headers are
+  the project's depends on how the run names them. With the relative `-I` paths meson writes, clang-tidy
+  names a header relative to the build directory, so a filter anchored to the absolute root hides every
+  diagnostic in the project's own headers. `tooling.md` explains both traps.
+- **New `scripts/tidy_check.py`**, read-only, Python 3.10+ standard library: runs clang-tidy on the
+  project's own translation units from `compile_commands.json`, verifies the configuration and lists
+  the enabled checks first, and sorts every diagnostic by its real path. Exit 0 passed, 1 violations,
+  2 the check could not run (no database, a requested file outside it or a header, an empty selection,
+  no `.clang-tidy` or one that does not parse, no enabled or mandatory check, a compiler error, no
+  clang-tidy).
+  It never passes `--fix` or `--export-fixes`, runs no shell and installs nothing. `--self-test` (36
+  checks) and `--self-test --e2e` (10 more against a real clang-tidy) test it.
+- **Targeted starter set** in the `.clang-tidy` sample: narrowing, sizes, exception escape, dangerous
+  casts, missing braces, naming, and the lifetime and class rules of the skill. The broad groups
+  (`bugprone-*`, `clang-analyzer-*`, `concurrency-*`, `performance-*`) became an optional second step,
+  one group at a time on representative files. The naming options are unchanged.
+- `tooling.md`: how to confirm a configuration on the version in use (`--dump-config`,
+  `--verify-config`, `--list-checks`, a planted violation) and what 18 does with one that does not
+  parse (skips it, runs the default checks, exits 0); the project's own translation units as an
+  explicit list; third-party include directories as system ones (meson `include_type: 'system'`);
+  check, format and fix as three separate actions, with no global `--fix`; local `NOLINT` exceptions;
+  `bugprone-exception-escape` and `FunctionsThatShouldNotThrow` for callbacks a C library calls.
+- `SKILL.md`: clang-tidy runs through the script, and its exit 2 is reported as not run.
+
 ## 1.0.1 - 2026-12-18
 
 Fixes from an external audit of 1.0.0. The defects in the examples were reproduced with GCC 14, under
