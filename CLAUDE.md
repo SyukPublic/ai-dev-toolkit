@@ -67,7 +67,9 @@ standalone leaf for a different stack — C/C++ packet processing with DPDK. Not
 dependency on it and it depends on nothing; `implementation-planner`, `implementer` and
 `test-writer` load its skill by name for DPDK code **if it is installed**, and go on without it
 otherwise. `run-plan` spawns its read-only `dataplane-reviewer` (which preloads only that skill) for
-packet-path changes the same way, and reports the review as not run when the plugin is missing. It ships four read-only
+changes to packet-path behaviour the same way (what the change does decides, not the file's path), and
+reports the review as not run when the plugin is missing; another executor takes it over only with the
+owner's consent or a project policy. It ships four read-only
 helper scripts under `skills/<name>/scripts/`, invoked through `${CLAUDE_SKILL_DIR}`, and no hooks
 or MCP servers. It supports DPDK 25.11 (the baseline) and 26.11; `scripts/dpdk_versions.py` is the
 one machine-readable record of how they differ (the scanner and the calculator import it, its

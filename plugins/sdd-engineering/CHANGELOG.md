@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.11.0 - 2026-12-23
+
+Reviewers chosen by what a change does, added by the plan, and replaced only with the owner's consent.
+
+- **What the change does decides; a path is a hint.** `run-plan`'s Stage 4 reads the diff against the
+  criteria. Counters that a statistics module now publishes on every packet go to `dataplane-reviewer`
+  although no DPDK file changed; a change to the compiler flags of packet-path code goes there too.
+  Formatting, the order of standard headers and tool scripts that change neither the code that is
+  built nor how it is built get `plan-verifier` only, and the report offers the specialist.
+- **The plan may add reviewers.** The set is the union of those the change requires and those the plan
+  names (a `Reviewers:` line, a phase or a criterion), each spawned once. A required reviewer is left
+  out only by a decision of the owner on record or a project policy in force, cited in the report, and
+  the reason for every choice and every exclusion is recorded. `implementation-planner` is unchanged.
+- **Each reviewer is told the risk it is chosen for.** Template 8 also gives the dataplane reviewer the
+  application's mode, the exact DPDK version and how it was built, the criteria and the results in
+  hand, including what did not run, with "not stated" where nothing states them.
+- **An unavailable reviewer is always `NOT RUN`**, which replaces 1.10.0's "nothing replaces it". The
+  same review goes to another executor only with the owner's explicit consent or under a project
+  policy, with the same subject, scope, competence and independence, and never to an agent that wrote
+  or fixed the change. The report gives apart the assigned reviewer, why it was unavailable, the
+  ground, the executor, its result and the status of each criterion concerned; a review of another
+  subject never stands in for a specialist one. A substitute's findings are triaged like the assigned
+  reviewer's, and the run is still not `clean`. Pre-flight asks about a reviewer that will be missing
+  together with the other prerequisites, without waiting for the answer.
+- **Roles are functions, not products:** the author, the specialist check and the independent
+  acceptance. Any competent executor may take a role, never the author's and a check of the same
+  change.
+- The final report's Reviews section, `workflow-retro`'s routing findings, the README and the
+  dependency graph follow.
+
+Checked: claude plugin validate . --strict, eval tsc, skill-quality, site index, tag dry-run
+(sdd-engineering--v1.11.0 only).
+
+Evals, 2026-12-23, four new content cases of `run-plan` on claude-haiku-4-5, 5 runs each: the plan's
+own reviewers and a required one dropped only by a recorded decision 5/5; an unavailable reviewer,
+the author's offer to review its own change and a substitute with the owner's consent 5/5; the
+dataplane reviewer's briefing 5/5; the choice by what the change does 2/5, then 5/5 (claude-sonnet-5
+3/3) after a practice that also asked for the criterion ID in that reviewer's brief was narrowed to
+the risk. Over both series haiku sent the per-packet statistics change to the dataplane reviewer 9
+times in 10. The other twelve content cases of `run-plan`, haiku, one run each: 12/12.
+
 ## 1.10.0 - 2026-12-22
 
 Evidence that matches the criterion, and reviewers that match the change.

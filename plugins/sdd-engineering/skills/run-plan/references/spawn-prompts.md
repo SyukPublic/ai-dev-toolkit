@@ -99,6 +99,7 @@ Agent: `architecture-reviewer`, name `arch-review`. Parallel with plan-verifier.
 
 ```
 Architecture review of the run-plan changes for {{plan_path}}.
+Why this review was chosen: {{review_risk}}.
 
 Scope: ALL uncommitted changes vs baseline {{baseline_sha}} — `git diff` plus the
 untracked files this run created or changed ({{changed_files}}), without `.agent-work/`
@@ -149,7 +150,8 @@ in {{user_language}}.
 
 ## 6. Re-verify delta — SendMessage to a reviewer (Stage 5)
 
-To `arch-review`, `dataplane-review` and/or `plan-verify` — whichever produced the findings. Never
+To `arch-review`, `dataplane-review` and/or `plan-verify` — whichever produced the findings, an
+accepted substitute included. Never
 spawn a fresh full audit for a re-check.
 
 ```
@@ -180,11 +182,14 @@ layout, prose in {{user_language}}.
 ## 8. dataplane-reviewer (Stage 4)
 
 Agent: `dataplane-engineering:dataplane-reviewer`, name `dataplane-review`. Parallel with the
-other reviewers; only when the change touches packet-processing code and the plugin is
-installed.
+other reviewers; when Stage 4 chose it (the change alters packet-path behaviour, or the plan
+names it) and the plugin is installed. A substitute the owner accepted gets the same prompt.
+Where nothing states the mode, the target version or the build, fill in "not stated": the
+reviewer then says what it assumed.
 
 ```
 Dataplane review of the run-plan changes for {{plan_path}}.
+The risk this review is asked to check first: {{review_risk}}.
 
 Scope: ALL uncommitted changes vs baseline {{baseline_sha}} — `git diff` plus the
 untracked files this run created or changed ({{changed_files}}), without `.agent-work/`
@@ -193,8 +198,11 @@ packet-path code in this scope.
 Criteria of the phases that changed packet-path code; judge the behaviour against each one
 that applies (the wording is normative, never copy it into a file):
 {{criteria_ids_and_text}}
-{{#if target_dpdk}}Target DPDK version, as settled for this plan: {{target_dpdk}}.{{/if}}
-What the green barrier ran, where, and which evidence exists: {{barrier_summary}}
+The application's mode, as the spec, the plan or the project states it: {{app_mode}}.
+Target DPDK version, as settled for this plan: {{target_dpdk}}; how it was built, where known
+(enable_stdatomic, compiler and flags): {{dpdk_build}}.
+What the green barrier ran, where, which evidence exists, and what did not run:
+{{barrier_summary}}
 Context pack from the plan (verbatim fragments of the shared seams — consult these before
 re-reading their source files):
 {{context_pack_verbatim}}
