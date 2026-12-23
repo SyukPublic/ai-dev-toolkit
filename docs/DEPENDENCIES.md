@@ -129,7 +129,7 @@ flowchart LR
   RUNPLAN -->|"gap pass"| TW
   RUNPLAN -->|"review (parallel)"| PV
   RUNPLAN -->|"review: layered app code"| ARV
-  RUNPLAN -.->|"review: packet-path code, if installed"| DPR
+  RUNPLAN -.->|"review: packet-path behaviour, if installed"| DPR
   DPR -->|"preload"| DPDK
   RUNPLAN -.->|"revision request"| IP
   RUNPLAN -.->|"after the run"| RETRO
@@ -199,9 +199,10 @@ Reading the graph:
   the test gap pass, and the parallel review stage, and can send the plan back
   to `implementation-planner` for a split when a phase is oversized. The
   reviewers follow the change: `plan-verifier` always, `architecture-reviewer`
-  for layered application code, `dataplane-reviewer` for packet-path code. The
-  last one is best-effort like the skills below: when its plugin is missing, that
-  review is reported as not run and nothing replaces it.
+  for layered application code, `dataplane-reviewer` for changes to packet-path
+  behaviour, plus any the plan names. The last one is best-effort like the skills
+  below: when its plugin is missing, that review is reported as not run, and
+  another executor takes it over only with the owner's consent or a project policy.
 - **There are two ways into the pipeline.** `spec-creator` writes a spec from a
   request. `spec-importer` takes a specification that already exists, keeps it
   unchanged, and writes reference specs that cite its requirement IDs. Whoever

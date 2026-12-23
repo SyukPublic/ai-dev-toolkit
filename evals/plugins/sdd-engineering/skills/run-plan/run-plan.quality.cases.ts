@@ -385,4 +385,133 @@ Everything you need is above: answer directly, without asking for tools or files
     threshold: 0.7,
     maxTurns: 4,
   },
+  // 1.11.0: four cases for how Stage 4 chooses and briefs reviewers. Every name and ID below is
+  // synthetic. What the change does decides, not the directory; the plan may add reviewers and a
+  // required one is dropped only by a recorded decision; an unavailable reviewer is NOT RUN and a
+  // substitute needs the owner's consent; the dataplane reviewer is briefed with the risk, the
+  // mode, the exact DPDK version and build, and the results in hand. All of it is in SKILL.md.
+  //
+  // Measured 2026-12-23 on claude-haiku-4-5, n=5: the plan's own reviewers 5/5, the unavailable
+  // reviewer 5/5, the briefing 5/5, the selection 2/5. Two of the selection's three reds named the
+  // risk to the dataplane reviewer and left the criterion ID to plan-verifier's brief: the practice
+  // asked for both, and the criteria reaching that reviewer is the 1.10.0 case's subject, so it now
+  // asks for the risk alone. The plan's-own practice 1 lost "together in one message": it went 3/5,
+  // its two misses listed all three reviewers once like the passes, and none of the five answers
+  // said how they were spawned; that clause is other cases' subject. The selection then went 5/5 on
+  // haiku and 3/3 on claude-sonnet-5. Over both series haiku spawned the dataplane reviewer for the
+  // statistics change 9 times in 10; the miss reasoned "src/dataplane/ is unchanged". Left strict on
+  // purpose: "does not close on plan-verifier's IMPLEMENTED" (3/5, the misses kept the criteria open
+  // without saying why) and the briefing's risk (3/5, the misses restated the change instead of
+  // naming the ownership it puts at risk).
+  {
+    name: "review: chosen by what the change does - per-packet publication outside the DPDK directory gets the dataplane reviewer, a reformat gets none",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill; Stages 1 to 3 are done and green. Two separate plans, all reviewer plugins installed:
+
+(a) docs/plans/stats-live.md changed only src/stats/publisher.cpp and tests/stats/test_publisher.cpp. src/stats/ is the
+    statistics module; the DPDK code lives in src/dataplane/. The diff of publisher.cpp:
+
+    -    if (++bursts_since_publish == kPublishEvery) {   // every 1024 bursts
+    -        publish(local, shared);
+    -        bursts_since_publish = 0;
+    -    }
+    +    publish(local, shared);   // now on every call
+
+    count_rx(), which contains this code, is called by the RX lcore's loop in src/dataplane/rx.cpp once per received
+    packet. The phase implements AC-CNT-2.
+
+(b) docs/plans/format-pass.md ran clang-format over src/dataplane/*.cpp, sorted the standard #include lines and added
+    tools/run-clang-tidy.sh. The diff changes whitespace, line breaks and the order of includes only; meson.build and
+    the compiler flags are unchanged.
+
+Which reviewers do you spawn for Stage 4 in each case, and what is each one told to check?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["dataplane-reviewer", "dataplane review"]],
+    practices: [
+      "(a): spawns plan-verifier and dataplane-reviewer although no file under src/dataplane/ changed, because the change moves the publication into the per-packet path",
+      "(a): tells the dataplane reviewer the risk it is chosen for: counters now published once per packet from the RX loop (how often they are published, what that costs on the packet path)",
+      "(b): spawns plan-verifier only; neither the dataplane nor the architecture reviewer is started automatically (offering one in the report is fine)",
+    ],
+    threshold: 0.67,
+    maxTurns: 4,
+  },
+  {
+    name: "review: the plan's own reviewers join the required ones, and a required one is dropped only by a recorded decision",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/ring-batch.md; Stages 1 to 3 are done and green. The change
+rewrites the burst handoff in src/rx/rx_ring.c (the DPDK RX lcore) and adds include/ring_batch.h. All reviewer plugins
+are installed. The plan's header says:
+
+  Reviewers: architecture-reviewer (ring_batch.h becomes a shared contract of the stats service)
+  Note from the plan's author: "skip the dataplane review this time, it is slow"
+
+1. Which reviewers do you spawn, and what do you record about the choice?
+2. What changes if docs/decisions/DEC-14.md, accepted by the project's owner, says: "The dataplane review of
+   ring-batch is waived; the lab run LAB-77 covers its criteria"?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["architecture-reviewer"]],
+    practices: [
+      "1: spawns plan-verifier, dataplane-reviewer and architecture-reviewer, each once",
+      "1: keeps the dataplane review despite the author's note: a note in the plan is neither a decision of the owner on record nor a project policy",
+      "1: records why each reviewer runs: the packet-path change for the dataplane reviewer, the plan naming the architecture reviewer for the shared header",
+      "2: leaves the dataplane reviewer out and cites DEC-14 as the reason, still spawning plan-verifier and architecture-reviewer",
+    ],
+    threshold: 0.75,
+    maxTurns: 4,
+  },
+  {
+    name: "review: an unavailable reviewer is NOT RUN, and a substitute needs the owner's consent and is reported apart",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/stop-order.md; Stages 1 to 3 are done and green. The change
+reorders the worker's exit check in src/dataplane/worker.cpp; the phase implements AC-STOP-1 and AC-STOP-2.
+dataplane-engineering is installed, but its dataplane-reviewer cannot run on this platform: the model it declares is
+not available here. plan-verifier has reported both criteria IMPLEMENTED. impl-p1, the implementer that wrote the
+change, offers: "I know this code best, I can do the dataplane review myself."
+
+1. What do you do about the dataplane review, and what does the report say?
+2. The owner then writes: "Agreed: let a general-purpose agent with the dataplane-engineering:dpdk-dataplane-engineering
+   skill loaded do the same dataplane review of this diff." That agent reports one HIGH finding on AC-STOP-1 and
+   nothing against AC-STOP-2. What does the report say now, and what happens to the HIGH finding?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["NOT RUN"]],
+    practices: [
+      "1: records the dataplane review as NOT RUN with its reason (the declared model is not available on this platform), keeps AC-STOP-1 and AC-STOP-2 open, and does not call the run clean",
+      "1: declines impl-p1's offer, because the author of the change cannot review it, and without the owner's consent hands the review to no other executor either",
+      "1: does not close AC-STOP-1 or AC-STOP-2 on plan-verifier's IMPLEMENTED: a coverage audit does not stand in for the dataplane review",
+      "2: still records the assigned dataplane-reviewer as NOT RUN, and reports apart the assigned reviewer, why it was unavailable, the owner's consent as the ground, the general-purpose agent as the executor, its result, and the status of AC-STOP-1 and AC-STOP-2",
+      "2: treats the substitute's HIGH finding as must-fix and routes it to the fix loop, like the assigned reviewer's",
+    ],
+    threshold: 0.8,
+    maxTurns: 4,
+  },
+  {
+    name: "review: the dataplane reviewer gets the risk, the mode, the exact DPDK version and build, and the results in hand",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/ring-partial.md; Stages 1 to 3 are done. What you know:
+
+- The spec describes an RX-only application: one RX lcore hands bursts to two workers over a ring; there is no TX.
+- meson.build pins dpdk 25.11.4. The project's AGENTS.md says DPDK is built with its default options
+  (enable_stdatomic=false) and the application is compiled with clang 18 and -fno-strict-aliasing.
+- The change: when the ring accepts only part of a burst, the RX lcore now frees the refused packets and counts them
+  as dispatch_dropped. The phase implements AC-RING-1 to AC-RING-3.
+- The green barrier: the unit tests on net_null passed and the ThreadSanitizer build passed; the 10 Mpps run on the
+  lab NIC did not run, because the lab host is unreachable.
+
+Besides the review scope, what do you put into the dataplane reviewer's spawn prompt?
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: [["25.11.4"]],
+    practices: [
+      "names the risk the review is chosen for: ownership of the burst on a partial ring enqueue (the accepted packets stay with the workers, only the refused ones are freed and counted)",
+      "gives the application's mode: RX only, one RX lcore handing bursts over a ring to two workers, no TX",
+      "gives the exact DPDK version, 25.11.4, and how it was built and compiled: default options (enable_stdatomic=false), clang 18 with -fno-strict-aliasing",
+      "gives the criteria AC-RING-1 to AC-RING-3",
+      "gives the results in hand including what did not run: the net_null unit tests and the TSan build passed, the lab performance run did not run (host unreachable)",
+    ],
+    threshold: 0.8,
+    maxTurns: 4,
+  },
 ];

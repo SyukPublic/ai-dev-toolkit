@@ -132,7 +132,9 @@ files the way it says. For this pipeline that means:
    user ask — user-only setup (approvals, privileged installs) discovered
    mid-barrier costs a fail→diagnose→unblock→rerun cycle each. A single check that
    needs another machine (a sanitizer, a target system) is no reason to stop: go on
-   and report it as not run.
+   and report it as not run. A reviewer the phases will need (Stage 4) that is not
+   available here goes into the same ask: install it, name a substitute the owner
+   accepts, or leave its review `NOT RUN`. The run does not wait for that answer.
 5. **Build the dependency graph + initial waves** (multi-agent mode):
    topologically order phases by `depends on:`; phases with satisfied
    dependencies that are `parallel-safe` with each other form one wave. Waves
@@ -223,17 +225,22 @@ review — reviewing red code wastes the reviewers.
 
 ## Stage 4 — review (parallel, read-only)
 
-Choose the reviewers by what the change touches and spawn them all in ONE message. The
-review scope is the same for each: all uncommitted changes vs the baseline sha (`git diff` +
-the untracked files this run created or changed, without `.agent-work/` and without baseline
-files that are unchanged).
+Choose the reviewers by what the change does and spawn them all in ONE message. The review
+scope is the same for each: all uncommitted changes vs the baseline sha (`git diff` + the
+untracked files this run created or changed, without `.agent-work/` and without baseline files
+that are unchanged).
+
+**What the change does decides; a path is a hint.** Read the diff against the agreed criteria. A
+statistics module outside the packet directory that now publishes counters on every packet
+changes the packet path; a DPDK file that was only reformatted does not.
 
 | The change | plan-verifier | architecture-reviewer | dataplane-reviewer |
 |---|:-:|:-:|:-:|
 | documentation within the plan | yes | — | — |
-| application code the project layers (services, routes, UI, shared contracts) | yes | yes | — |
-| packet-processing code (DPDK: bursts, rings, mbufs, lcores) | yes | — | yes |
+| behaviour of application code the project layers (services, routes, UI, shared contracts) | yes | yes | — |
+| packet-path behaviour (DPDK bursts, rings, mbufs, lcores, and per-packet work wherever its file lives) | yes | — | yes |
 | both | yes | yes | yes |
+| formatting, the order of standard headers, tool scripts (running clang-tidy or clang-format), with no change to the code that is built or how it is built | yes | offered | offered |
 
 - `plan-verifier` — always: the plan path, and the spec path when the plan names one;
   audits requirement coverage, returns the RTM with verdicts (template 4).
@@ -242,11 +249,33 @@ files that are unchanged).
 - `dataplane-engineering:dataplane-reviewer` — packet-path behaviour of DPDK code, against
   the criteria of the phases that changed it (template 8). It ships in the optional
   `dataplane-engineering` plugin.
-- A change outside every row (build files, a script, configuration) gets plan-verifier and
-  the specialist whose code it affects, if any.
-- **A reviewer the change needs that is not installed is not replaced by another one.** Its
-  review is `NOT RUN` (name the plugin it needs), the criteria it would judge stay open, and
-  the rest of the run goes on.
+- "Offered": not spawned; the final report names it, and it runs if the user asks.
+- A change outside every row that alters behaviour (the compiler flags of packet-path code, a
+  script, configuration) gets plan-verifier and the specialist whose code it affects.
+
+**The plan may add reviewers.** The set is the union of those the table requires and those the
+plan names (a `Reviewers:` line, a phase or a criterion that asks for one), each spawned once. A
+reviewer the table requires is left out only by a decision of the owner on record or a project
+policy in force; cite it. Record why each reviewer runs, and why each one the table names does not.
+
+**Each reviewer is told the risk it is chosen for** ("counters published per packet", "ownership
+on a partial ring enqueue"). The dataplane reviewer also gets the application's mode (run to
+completion, a pipeline, RX only, forwarding), the exact DPDK version and how it was built, the
+criteria, and the results already in hand, including what did not run.
+
+**An assigned reviewer that is unavailable is `NOT RUN`**, with the reason (its plugin is not
+installed, it cannot run on this platform), and the criteria it would judge stay open unless an
+accepted substitute judges them. The same review goes to another executor only with the owner's
+explicit consent or under a project policy in force, with the same subject, scope, competence
+and independence: never an agent that wrote or fixed this change. The report then gives, each
+apart: the assigned reviewer, why it was unavailable, the ground for the substitution, the
+executor, its result, and the final status of each criterion concerned. A review of another
+subject (architecture, plan coverage) never stands in for a specialist one.
+
+Roles are functions, not products: the author (implementer, test-writer), the specialist check
+(the reviewer of a subject) and the independent acceptance (plan-verifier against the criteria,
+then the project's own review before publishing). Any competent executor may take a role, but
+never the author's and a check of the same change.
 
 ## Stage 5 — triage & fix loop (max 2 iterations)
 
@@ -259,7 +288,8 @@ Aggregate both reports and triage each finding:
 | RTM PARTIAL — Major | must fix → implementer |
 | RTM PARTIAL — Minor | follow-up in the final report |
 | Reviewer MEDIUM / LOW | follow-up (tech-debt candidate); do NOT iterate on these |
-| A required review `NOT RUN` | its criteria stay open; follow-up in the final report. The outcome is never `clean` |
+| A required review `NOT RUN` | its criteria stay open unless an accepted substitute judged them; follow-up in the final report. The outcome is never `clean` |
+| A substitute's finding | triaged like the assigned reviewer's |
 | Evidence `FAILED` (Stage 3) | must fix → the owner of what produces it; `BLOCKED` / `NOT RUN` → follow-up with the reason |
 | AMBIGUOUS-IN-SPEC | never "fix" code — surface to the user / spec-creator |
 | Test gap (RTM Test column uncovered) | → test-writer |
@@ -313,8 +343,11 @@ If any "must fix" findings remain, run a fix iteration:
 <final suite command(s) + result; for each criterion with an Evidence cell: environment,
 artifacts, one run, status; checks not run, with the reason>
 ### Reviews
-<per reviewer that ran: summary + counts by severity, unresolved findings verbatim; a
-required review NOT RUN, with the plugin it needs>
+<per reviewer that ran: the risk it was chosen for, summary + counts by severity, unresolved
+findings verbatim, checks it could not make and why (its read-only rule or the environment);
+a reviewer left out, with the decision cited; a required review NOT RUN, with the reason; a
+substitution: assigned reviewer, why unavailable, ground, executor, result, status of each
+criterion concerned; a specialist only offered>
 ### Requirement coverage
 <coverage summary; unresolved MISSING/PARTIAL/DIVERGENT/AMBIGUOUS verbatim>
 ### Fix iterations
@@ -344,7 +377,9 @@ required review NOT RUN, with the plugin it needs>
   files only → recorded in the baseline, still reported. Blocked phase → stop.
 - A criterion closes only with the evidence it names (environment, artifacts, one run); a
   virtual run never closes a hardware criterion.
-- Reviewers follow the change; a required one that is missing is `NOT RUN`, never replaced.
+- Reviewers follow what the change does, plus those the plan names; a required one that is
+  unavailable is `NOT RUN`, and its review goes to another executor only with the owner's
+  consent or a project policy, never to an author of the change.
 - Tests/typecheck run per the host project's `CLAUDE.md` / `AGENTS.md` (commands AND
   environment constraints). Database migrations are never run by the
   pipeline — only ever flagged for the user.
