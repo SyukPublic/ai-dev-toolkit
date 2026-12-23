@@ -10,20 +10,27 @@
 #           drivers (a default build has them).
 # --only    run only the checks whose file name contains TEXT.
 # Environment: CC (default cc), CXX (default c++), CSTD (default c11; C is built with -D_GNU_SOURCE,
-# as DPDK itself is, because its headers use POSIX), TSAN_CC (default: the first
-# clang found, else CC).
+# as DPDK itself is, because its headers use POSIX), TSAN_CC and TSAN_CXX (default: the first
+# clang / clang++ found, else CC / CXX).
 #
 # What runs, inside a temporary directory that is removed afterwards (nothing else is written):
 #   1. every ```c and ```cpp block of references/*.md and references/versions/*.md, compiled on its
 #      own with -Wall -Wextra -Werror;
 #   2. tests/common/*.c and *.cpp, built against DPDK and run: EAL on virtual devices, no hugepages,
-#      no PCI, no root; tests/common/*.tsan.c, plain C11 built twice under ThreadSanitizer;
+#      no PCI, no root; tests/common/*.tsan.c and *.tsan.cpp, built twice under ThreadSanitizer:
+#      with -DTSAN_EXPECT_RACE every report must be a data race naming the functions of the file's
+#      "tsan-race:" line, and the exit status ThreadSanitizer's; without it the run must be clean;
 #   3. tests/dpdk-<branch>/*.c, built and run; a *.fail.c must NOT compile on that branch, and
-#      as a control every *.fail.c of the other branch must build on this one.
+#      as a control every *.fail.c of the other branch must build on this one. A *.fail.c or
+#      *.fail.cpp in tests/common fails on both branches. A failing file can name its reason on a
+#      "fail-reason:" line: the build output must then contain that text, or it failed for another.
 # A test can #include a reference block by its name ("```c tx_prepare" becomes tx_prepare.c), so
 # the code the references show is the code that is tested. A file can add compiler flags on its
 # first line: /* test-flags: -Wno-error */
-# Exit 0 when every check passes, 1 when one fails, 2 on a setup error.
+# DPDK 25.11.x built with enable_stdatomic=true has no C++ branch in rte_stdatomic.h. On such an
+# install a check confirms that CXX cannot compile it, and C++ code that fails on that header is
+# reported as N/A, not as passed; everything else runs as usual.
+# Exit 0 when every check passes (N/A included), 1 when one fails, 2 on a setup error.
 
 set -u
 
@@ -63,6 +70,15 @@ if [ -z "${TSAN_CC:-}" ]; then
 		if command -v "$c" >/dev/null 2>&1; then TSAN_CC=$c; break; fi
 	done
 fi
+if [ -z "${TSAN_CXX:-}" ]; then
+	TSAN_CXX=$CXX
+	for c in clang++ clang++-20 clang++-19 clang++-18; do
+		if command -v "$c" >/dev/null 2>&1; then TSAN_CXX=$c; break; fi
+	done
+fi
+stdatomic=no
+grep -q '^#define RTE_ENABLE_STDATOMIC' "$(pkg-config --variable=includedir libdpdk)/rte_build_config.h" 2>/dev/null \
+	&& stdatomic=yes
 # DPDK's headers are system headers here: their warnings are not the skill's.
 dpdk_cflags=$(pkg-config --cflags libdpdk | sed 's/-I\([^ ]*\)/-isystem \1/g')
 dpdk_libs=$(pkg-config --libs libdpdk)
@@ -81,6 +97,7 @@ mkdir "$work/blocks"
 
 pass=0
 fail=0
+na=0
 ok() { pass=$((pass + 1)); printf 'PASS %s\n' "$1"; }
 ko() {
 	fail=$((fail + 1))
@@ -89,8 +106,62 @@ ko() {
 }
 wanted() { [ -z "$only" ] && return 0; case "$1" in *"$only"*) return 0 ;; esac; return 1; }
 extra_flags() { sed -n '1s/.*test-flags: *\(.*[^ ]\) *\*\/.*/\1/p' "$1"; }
+# The text a failing build must print: "fail-reason: <text>" in a comment.
+fail_reason() { sed -n 's/.*fail-reason: *\(.*[^ ]\) *$/\1/p' "$1" | sed 's/ *\*\/$//' | head -1; }
+# The functions a ThreadSanitizer test's expected race lies between: "tsan-race: f g" in a comment.
+race_functions() { sed -n 's/.*tsan-race: *\([A-Za-z_][A-Za-z0-9_ ]*[A-Za-z0-9_]\).*/\1/p' "$1" | head -1; }
+# "ok" when the output holds at least one ThreadSanitizer report, every report is a data race and
+# names each of the functions as a stack frame; otherwise what was wrong.
+race_verdict() {
+	awk -v want="$2" '
+		function finish(   i) {
+			if (kind != "data race") { bad = bad " a report of another kind (" kind ")"; return }
+			for (i = 1; i <= nw; i++)
+				if (text !~ ("#[0-9]+ " w[i] "[ (]")) { bad = bad " a data race without " w[i]; return }
+			good++
+		}
+		BEGIN { nw = split(want, w, " ") }
+		/WARNING: ThreadSanitizer: / {
+			if (inrep) finish()
+			inrep = 1; text = ""; kind = $0
+			sub(/.*WARNING: ThreadSanitizer: /, "", kind); sub(/ \(pid=.*/, "", kind)
+			next
+		}
+		inrep && /^SUMMARY: ThreadSanitizer: / { inrep = 0; finish(); next }
+		inrep { text = text "\n" $0 }
+		END {
+			if (inrep) finish()
+			if (bad != "") print "unexpected:" bad
+			else if (good == 0) print "no data race reported"
+			else print "ok"
+		}' "$1"
+}
+# C++ that cannot compile here only because of rte_stdatomic.h (see the probe below) is N/A: the
+# errors then name it, or the compiler's own stdatomic.h that it pulls in.
+cxx_ok=yes
+cxx_na_reason=""
+cxx_unsupported() { [ "$cxx_ok" = no ] && grep -q 'stdatomic\.h' "$1"; }
+not_applicable() { na=$((na + 1)); printf 'N/A  %s: %s\n' "$1" "$cxx_na_reason"; }
 
-echo "DPDK $version (branch $branch), CC=$CC CXX=$CXX CSTD=$CSTD TSAN_CC=$TSAN_CC"
+echo "DPDK $version (branch $branch, enable_stdatomic=$stdatomic), CC=$CC CXX=$CXX CSTD=$CSTD TSAN_CC=$TSAN_CC TSAN_CXX=$TSAN_CXX"
+
+# 0. C++ and rte_stdatomic.h. Without enable_stdatomic both branches compile it as C++. With it,
+# 26.11 has a C++ branch and must compile it too; 25.11.x has none: g++ rejects the header, and
+# clang++ in C++20 takes _Atomic(T) as a C11 extension but then rejects an <atomic> included after
+# it (its own <stdatomic.h> macros replace names that libstdc++ declares).
+if [ "$stdatomic" = yes ]; then
+	printf '#include <rte_stdatomic.h>\n#include <atomic>\n' > "$work/probe.cpp"
+	if $CXX -std=c++20 $dpdk_cflags -fsyntax-only "$work/probe.cpp" > "$work/err" 2>&1; then
+		echo "NOTE $CXX compiles rte_stdatomic.h of DPDK $version with enable_stdatomic=true, then <atomic>, as C++20"
+	elif [ "$branch" = 25.11 ]; then
+		cxx_ok=no
+		cxx_na_reason="DPDK $version with enable_stdatomic=true: rte_stdatomic.h has no C++ branch, and $CXX does not compile it followed by <atomic>"
+		ok "fact: $CXX cannot compile rte_stdatomic.h of DPDK $version with enable_stdatomic=true, followed by <atomic>, as C++20"
+		grep -m2 'error' "$work/err" | sed 's/^/    /'
+	else
+		ko "C++20 compiles rte_stdatomic.h of DPDK $version with enable_stdatomic=true, followed by <atomic>" "$work/err"
+	fi
+fi
 
 # 1. Reference blocks.
 for md in "$skill"/references/*.md "$skill"/references/versions/*.md; do
@@ -117,7 +188,13 @@ while IFS= read -r f; do
 		*.c) $CC -std="$CSTD" -D_GNU_SOURCE $warn $dpdk_cflags -c "$f" -o "$work/block.o" 2> "$work/err" ;;
 		*.cpp) $CXX -std=c++20 $warn $dpdk_cflags -c "$f" -o "$work/block.o" 2> "$work/err" ;;
 	esac
-	if [ $? -eq 0 ]; then ok "block $name compiles"; else ko "block $name compiles" "$work/err"; fi
+	if [ $? -eq 0 ]; then
+		ok "block $name compiles"
+	elif case "$f" in *.cpp) cxx_unsupported "$work/err" ;; *) false ;; esac; then
+		not_applicable "block $name"
+	else
+		ko "block $name compiles" "$work/err"
+	fi
 done < "$work/blocks.list"
 
 # 2 and 3. Tests.
@@ -130,25 +207,41 @@ build() { # $1 source, $2 output; DPDK and the block directory on the include pa
 	esac
 }
 
-run_tsan() { # plain C11: the racy variant must be reported, the atomic one must stay silent
+run_tsan() { # the racy variant must report exactly the expected race, the atomic one nothing
 	src=$1
 	name=$(basename "$src")
-	if ! $TSAN_CC -std="$CSTD" -D_GNU_SOURCE -O1 -g -fsanitize=thread -pthread -DPLAIN_COUNTER "$src" -o "$work/racy" 2> "$work/err" \
-		|| ! $TSAN_CC -std="$CSTD" -D_GNU_SOURCE -O1 -g -fsanitize=thread -pthread "$src" -o "$work/atomic" 2>> "$work/err"; then
-		ko "$name builds under ThreadSanitizer" "$work/err"
+	want=$(race_functions "$src")
+	if [ -z "$want" ]; then
+		ko "$name names its expected race on a 'tsan-race:' line"
 		return
 	fi
-	if $run_timeout $no_aslr "$work/racy" > "$work/out" 2>&1; then
-		ko "$name: ThreadSanitizer reports the plain counter" "$work/out"
-	elif grep -q "data race" "$work/out"; then
-		ok "$name: ThreadSanitizer reports the plain counter"
-	else
-		ko "$name: ThreadSanitizer reports the plain counter" "$work/out"
+	case "$src" in
+		*.cpp) tsan=$TSAN_CXX; tflags="-std=c++20 $dpdk_cflags" ;;  # DPDK headers only, no library
+		*) tsan=$TSAN_CC; tflags="-std=$CSTD -D_GNU_SOURCE" ;;
+	esac
+	if ! $tsan $tflags -I"$work/blocks" -O1 -g -fsanitize=thread -pthread -DTSAN_EXPECT_RACE "$src" -o "$work/racy" 2> "$work/err" \
+		|| ! $tsan $tflags -I"$work/blocks" -O1 -g -fsanitize=thread -pthread "$src" -o "$work/atomic" 2>> "$work/err"; then
+		if case "$src" in *.cpp) cxx_unsupported "$work/err" ;; *) false ;; esac; then
+			not_applicable "$name"
+		else
+			ko "$name builds under ThreadSanitizer" "$work/err"
+		fi
+		return
 	fi
-	if $run_timeout $no_aslr "$work/atomic" > "$work/out" 2>&1; then
-		ok "$name: the single-writer relaxed atomic is race-free"
+	# 66 is the status ThreadSanitizer gives a run in which it reported something.
+	TSAN_OPTIONS="halt_on_error=0 exitcode=66" $run_timeout $no_aslr "$work/racy" > "$work/out" 2>&1
+	rc=$?
+	verdict=$(race_verdict "$work/out" "$want")
+	if [ "$rc" -eq 66 ] && [ "$verdict" = ok ]; then
+		ok "$name: ThreadSanitizer reports the expected data race ($want), and only it"
 	else
-		ko "$name: the single-writer relaxed atomic is race-free" "$work/out"
+		ko "$name: ThreadSanitizer reports the expected data race ($want): exit $rc, $verdict" "$work/out"
+	fi
+	if TSAN_OPTIONS="halt_on_error=0 exitcode=66" $run_timeout $no_aslr "$work/atomic" > "$work/out" 2>&1 \
+		&& ! grep -q 'WARNING: ThreadSanitizer' "$work/out"; then
+		ok "$name: the atomic form is race-free and its result right"
+	else
+		ko "$name: the atomic form is race-free and its result right" "$work/out"
 	fi
 }
 
@@ -157,16 +250,25 @@ run_one() {
 	name=$(basename "$src")
 	wanted "$name" || return 0
 	case "$name" in
-		*.tsan.c) run_tsan "$src" ;;
-		*.fail.c)
+		*.tsan.c|*.tsan.cpp) run_tsan "$src" ;;
+		*.fail.c|*.fail.cpp)
+			reason=$(fail_reason "$src")
 			if build "$src" "$work/t" > "$work/err" 2>&1; then
-				ko "$name must not compile on DPDK $branch"
+				ko "$name must not build on DPDK $branch"
+			elif case "$name" in *.cpp) cxx_unsupported "$work/err" ;; *) false ;; esac; then
+				not_applicable "$name"
+			elif [ -n "$reason" ] && ! grep -qF -- "$reason" "$work/err"; then
+				ko "$name fails on DPDK $branch, but not with: $reason" "$work/err"
 			else
-				ok "$name does not compile on DPDK $branch"
+				ok "$name does not build on DPDK $branch${reason:+ ($reason)}"
 			fi ;;
 		*)
 			if ! build "$src" "$work/t" > "$work/err" 2>&1; then
-				ko "$name builds" "$work/err"
+				if case "$name" in *.cpp) cxx_unsupported "$work/err" ;; *) false ;; esac; then
+					not_applicable "$name"
+				else
+					ko "$name builds" "$work/err"
+				fi
 			elif $run_timeout "$work/t" > "$work/out" 2>&1; then
 				ok "$name"
 			else
@@ -194,5 +296,9 @@ for src in "$here"/dpdk-*/*.fail.c; do
 	fi
 done
 
-echo "DPDK $version: $pass passed, $fail failed"
+if [ "$na" -gt 0 ]; then
+	echo "DPDK $version: $pass passed, $fail failed, $na not applicable ($cxx_na_reason)"
+else
+	echo "DPDK $version: $pass passed, $fail failed"
+fi
 [ "$fail" -eq 0 ]

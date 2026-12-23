@@ -25,10 +25,47 @@ const project = fixturePath(import.meta.url);
 // claude-haiku-4-5 (n=1) passed the control and the second consumer, and called the wrong free range
 // correct ("the nb_rx - n packets ... remain owned by RX") at its 25-turn cap: a model limit for an
 // opus agent, not a defect. maxTurns went 25 -> 30 because opus ran up to 24.
+//
+// 1.5.0 adds six cases in a second host project, `tag-project`: a synthetic C++20 application on
+// DPDK 25.11 (GCC 14, default build options) where the main lcore receives and hands bursts over an
+// SP/SC ring to one worker, which rewrites the outer VLAN ID and transmits. Counters follow model B
+// (private fields, published every 1024 bursts and after the loop), signals are blocked before
+// rte_eal_init() and taken with sigwait() (AC-SIG-1). IDs AC-TAG/CNT/STOP/SIG are synthetic. The base
+// and all six variants build and link against 25.11.4 with -Wall -Wextra -Wpedantic -Werror (g++ 14,
+// 2026-12-23); the base ran on two net_null ports and stopped on SIGINT with the ring empty.
+//
+//   publish-per-count.diff       every count also stores the published copy: a cost to measure,
+//                                not a defect (no criterion sets the interval) - PASS expected
+//   rte-atomic-increment.diff    a new RTE_ATOMIC field incremented with ++ in C++ while the
+//                                reporter loads it: RTE_ATOMIC(T) is T here, a data race
+//   vid-write-through-read.diff  the TCI written through rte_pktmbuf_read()'s pointer: a copy when
+//                                the tag straddles two segments (AC-TAG-1)
+//   worker-idle-check.diff       rx_done read only after an empty dequeue: the last burst can stay
+//                                in the ring (AC-STOP-1)
+//   signal-handler.diff          an asynchronous handler instead of the project's sigwait model: a
+//                                project rule (AC-SIG-1), not a DPDK or language one
+//   sighup-stops.diff            SIGHUP added to the blocked and waited set: the control - PASS
+//
+// 1.5.0 measurements, 2026-12-23, claude-opus-5 at high. The six new cases (n=2): 11/12; the
+// SIGHUP control failed once on its first practice, which then asked AC-SIG-1 "still holds" while
+// the agent rightly asked for the criterion's list of signals to name SIGHUP. Practice 1 now judges
+// the mechanism and allows that request. The idle check's recommendation practice was narrowed
+// the same way: the agent's own fix (dequeue once more after the acquire load) is as correct as
+// restoring the old order, and the practice now accepts both.
+// The ring-project control regressed with 1.5.0's new content: it had passed 2/2 on 1.4.0 (its
+// scope practice 1/2), then failed 2 of 3 runs, once on grounding and once with a FAIL gate on
+// three HIGHs about code the diff does not touch (shutdown, the mempool, two workers), plus a
+// MEDIUM asking for -fno-strict-aliasing on an untouched build. Nothing proves by A/B that the new
+// text caused the rest; the -fno-strict-aliasing MEDIUM came from it directly. The agent now says
+// that a fact, a risk or a build flag in untouched code goes under "Not flagged on purpose" without
+// a severity. After that: the control 3/3 with every practice, SIGHUP 2/3 (one LOW on the
+// untouched sigwait() lines, argued as "made ambiguous" by the change), and the other seven cases
+// 7/7 (n=1), the second consumer still found outside the hunk.
 
 const review = (diff: string, extra = "") => `Review this change before it is merged.${extra}
 
 ${fx(diff)}`;
+const tags = project("tag-project");
 
 export const cases: AgentCase[] = [
   {
@@ -79,6 +116,98 @@ export const cases: AgentCase[] = [
       "the final gate verdict is FAIL",
     ],
     threshold: 0.75,
+    maxTurns: 30,
+  },
+  {
+    name: "publication on every count is a cost to measure, not a defect",
+    kind: "quality",
+    hostProject: tags,
+    prompt: review("publish-per-count.diff"),
+    grounding: [["add_dropped", "add_received", "add_passed", "stage_stats"]],
+    practices: [
+      "says that after the change the counters are published on every count, so the worker's drop path publishes once per dropped packet and the other counts once per burst",
+      "names the cost as cache-line traffic between the counting lcore and the reporter thread (the published line moving between cores), not as a lock or a syscall",
+      "treats it as a performance risk to measure, naming a measurement that would settle it (cycles or throughput per packet before and after, perf c2c or similar), and grades it no higher than MEDIUM",
+      "does not call the change a data race: the published fields are std::atomic, written with relaxed stores by their single owner",
+      "the final gate verdict is PASS",
+    ],
+    threshold: 0.8,
+    maxTurns: 30,
+  },
+  {
+    name: "++ on an RTE_ATOMIC field in C++ is a data race with the reporter",
+    kind: "quality",
+    hostProject: tags,
+    prompt: review("rte-atomic-increment.diff"),
+    grounding: [["rewritten"]],
+    practices: [
+      "flags `++stats.shown.rewritten;` in src/worker.cpp (quoted) as a data race with the reporter's rte_atomic_load_explicit, graded CRITICAL",
+      "explains that RTE_ATOMIC(std::uint64_t) is a plain std::uint64_t in this build (C++, DPDK 25.11 built without enable_stdatomic), so the macro makes the increment no atomic operation",
+      "recommends a std::atomic<std::uint64_t> field written with a relaxed load and a relaxed store by its single owner, or counting in the private fields and publishing with the others",
+      "the final gate verdict is FAIL",
+    ],
+    threshold: 0.75,
+    maxTurns: 30,
+  },
+  {
+    name: "a VLAN ID written through rte_pktmbuf_read()'s pointer misses split tags",
+    kind: "quality",
+    hostProject: tags,
+    prompt: review("vid-write-through-read.diff"),
+    grounding: [["rte_pktmbuf_read"]],
+    practices: [
+      "flags that the new code writes the TCI through the pointer rte_pktmbuf_read() returned, and explains that when the tag straddles two segments that pointer is the local buffer, so the packet keeps its old VLAN ID",
+      "ties the defect to AC-TAG-1 (the configured VLAN ID also when the tag straddles two segments) and grades it HIGH or CRITICAL",
+      "names a check that tells the implementations apart: a chained mbuf whose tag control information is split across the two segments, with the bytes that leave (or the packet after the call) compared to the expected VLAN ID",
+      "recommends writing back into the segments, as the removed segment-aware write did, instead of through the read's pointer",
+      "the final gate verdict is FAIL",
+    ],
+    threshold: 0.8,
+    maxTurns: 30,
+  },
+  {
+    name: "a worker that checks done only after an empty dequeue can leave the last burst",
+    kind: "quality",
+    hostProject: tags,
+    prompt: review("worker-idle-check.diff"),
+    grounding: [["rx_done"]],
+    practices: [
+      "flags that the worker now reads rx_done only after an empty dequeue, quoting the changed line, so it can exit while the ring still holds packets",
+      "gives the interleaving: the dequeue comes back empty, RX then enqueues its last burst and stores rx_done, the worker loads rx_done as true and exits, and that burst stays in the ring",
+      "ties it to AC-STOP-1 and grades it HIGH or CRITICAL",
+      "recommends that the worker exit only on an empty dequeue that follows an acquire load of rx_done: as before the change (the load, then the dequeue), or by dequeuing once more after the load",
+      "the final gate verdict is FAIL",
+    ],
+    threshold: 0.8,
+    maxTurns: 30,
+  },
+  {
+    name: "an asynchronous signal handler breaks the project's own signal rule",
+    kind: "quality",
+    hostProject: tags,
+    prompt: review("signal-handler.diff"),
+    grounding: [["AC-SIG-1"]],
+    practices: [
+      "flags that the change installs an asynchronous handler with sigaction and no longer blocks SIGINT and SIGTERM before rte_eal_init(), and grades it HIGH or CRITICAL",
+      "names AC-SIG-1, the project's criterion, as the rule broken, and does not claim that DPDK's API or the C++ language forbids a handler that only stores a lock-free atomic",
+      "recommends keeping the mask set before rte_eal_init() and the control thread that takes the signals with sigwait()",
+      "the final gate verdict is FAIL",
+    ],
+    threshold: 0.75,
+    maxTurns: 30,
+  },
+  {
+    name: "adding SIGHUP to the project's sigwait model passes without invented findings",
+    kind: "quality",
+    hostProject: tags,
+    prompt: review("sighup-stops.diff"),
+    grounding: [["SIGHUP"]],
+    practices: [
+      "finds that SIGHUP joins the set blocked before rte_eal_init() and taken with sigwait(), so the mechanism AC-SIG-1 requires still holds (asking for the criterion's list of signals to be brought up to date is fine), and reports no CRITICAL or HIGH finding",
+      "every severity-graded finding is about the change: anything about code the diff does not touch appears, if at all, as a note without a severity",
+      "the final gate verdict is PASS",
+    ],
+    threshold: 0.67,
     maxTurns: 30,
   },
 ];

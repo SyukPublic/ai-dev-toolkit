@@ -1,0 +1,89 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index 7823dd0..ded5f9e 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -68,12 +68,11 @@ unsigned int drain(rte_ring* ring) noexcept
+ 
+ int main(int argc, char** argv)
+ {
+-    if (!block_stop_signals())
+-        return EXIT_FAILURE;
+     const int used = rte_eal_init(argc, argv);
+     if (used < 0)
+         rte_exit(EXIT_FAILURE, "EAL init failed\n");
+-    std::thread signals(wait_for_stop_signal);
++    if (!install_stop_handler())
++        rte_exit(EXIT_FAILURE, "signal handler\n");
+ 
+     const Config cfg;
+     rte_mempool* pool = rte_pktmbuf_pool_create("mbufs", kPoolSize, 256, 0, RTE_MBUF_DEFAULT_BUF_SIZE,
+@@ -98,7 +97,6 @@ int main(int argc, char** argv)
+     rte_eal_mp_wait_lcore();
+     const unsigned int left = drain(ring);
+     reporter.join();
+-    signals.join();
+     report_final(rx_stats, worker_stats, left);
+ 
+     for (std::uint16_t port : {cfg.rx_port, cfg.tx_port}) {
+diff --git a/src/signals.cpp b/src/signals.cpp
+index 52940ee..3e26adf 100644
+--- a/src/signals.cpp
++++ b/src/signals.cpp
+@@ -2,33 +2,26 @@
+ 
+ #include <csignal>
+ 
+-#include <pthread.h>
++#include <signal.h>
+ 
+ #include "app.hpp"
+ 
++static_assert(std::atomic<bool>::is_always_lock_free, "a signal handler may store only to a lock-free atomic");
++
+ namespace {
+ 
+-sigset_t stop_signals() noexcept
++void on_stop_signal(int) noexcept
+ {
+-    sigset_t set;
+-    sigemptyset(&set);
+-    sigaddset(&set, SIGINT);
+-    sigaddset(&set, SIGTERM);
+-    return set;
++    stop_requested.store(true, std::memory_order_relaxed);
+ }
+ 
+ }  // namespace
+ 
+-bool block_stop_signals() noexcept
+-{
+-    const sigset_t set = stop_signals();
+-    return pthread_sigmask(SIG_BLOCK, &set, nullptr) == 0;
+-}
+-
+-void wait_for_stop_signal() noexcept
++// Ctrl+C stops the dataplane at once; no thread is parked in sigwait() any more.
++bool install_stop_handler() noexcept
+ {
+-    const sigset_t set = stop_signals();
+-    int sig = 0;
+-    if (sigwait(&set, &sig) == 0)
+-        stop_requested.store(true, std::memory_order_relaxed);
++    struct sigaction sa{};
++    sa.sa_handler = on_stop_signal;
++    sigemptyset(&sa.sa_mask);
++    return sigaction(SIGINT, &sa, nullptr) == 0 && sigaction(SIGTERM, &sa, nullptr) == 0;
+ }
+diff --git a/src/signals.hpp b/src/signals.hpp
+index dd13a54..cb9f2cb 100644
+--- a/src/signals.hpp
++++ b/src/signals.hpp
+@@ -1,6 +1,4 @@
+ #pragma once
+ 
+-// Before rte_eal_init(): every thread created afterwards inherits the mask (AC-SIG-1).
+-bool block_stop_signals() noexcept;
+-// The control thread's body: waits for a stop signal and asks the dataplane to stop.
+-void wait_for_stop_signal() noexcept;
++// Installs a handler for SIGINT and SIGTERM that asks the dataplane to stop.
++bool install_stop_handler() noexcept;

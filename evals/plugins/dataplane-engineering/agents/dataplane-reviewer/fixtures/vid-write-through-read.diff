@@ -1,0 +1,60 @@
+diff --git a/src/vlan.cpp b/src/vlan.cpp
+index 0c9526e..15724f5 100644
+--- a/src/vlan.cpp
++++ b/src/vlan.cpp
+@@ -1,6 +1,5 @@
+ #include "vlan.hpp"
+ 
+-#include <algorithm>
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
+@@ -27,35 +26,6 @@ std::optional<std::uint16_t> read_be16(const rte_mbuf* m, std::uint32_t off) noe
+     return rte_be_to_cpu_16(raw);
+ }
+ 
+-// Copies len bytes into the packet at offset off, across segments. false, and nothing written,
+-// when the packet is too short or a segment it would touch is shared.
+-bool write_bytes(rte_mbuf* m, std::uint32_t off, const void* src, std::uint32_t len) noexcept
+-{
+-    if (static_cast<std::uint64_t>(off) + len > rte_pktmbuf_pkt_len(m))
+-        return false;
+-    while (off >= m->data_len) {
+-        off -= m->data_len;
+-        m = m->next;
+-    }
+-    std::uint32_t left = len;
+-    std::uint32_t o = off;
+-    for (rte_mbuf* seg = m; left > 0; seg = seg->next, o = 0) {
+-        if (!RTE_MBUF_DIRECT(seg) || rte_mbuf_refcnt_read(seg) != 1)
+-            return false;
+-        left -= std::min(left, static_cast<std::uint32_t>(seg->data_len - o));
+-    }
+-    const auto* s = static_cast<const unsigned char*>(src);
+-    left = len;
+-    o = off;
+-    for (rte_mbuf* seg = m; left > 0; seg = seg->next, o = 0) {
+-        const std::uint32_t chunk = std::min(left, static_cast<std::uint32_t>(seg->data_len - o));
+-        std::memcpy(rte_pktmbuf_mtod_offset(seg, unsigned char*, o), s, chunk);
+-        s += chunk;
+-        left -= chunk;
+-    }
+-    return true;
+-}
+-
+ }  // namespace
+ 
+ int set_outer_vid(rte_mbuf* m, std::uint16_t vid) noexcept
+@@ -67,5 +37,11 @@ int set_outer_vid(rte_mbuf* m, std::uint16_t vid) noexcept
+     if (!tci)
+         return -1;
+     const rte_be16_t out = rte_cpu_to_be_16(static_cast<std::uint16_t>((*tci & 0xf000U) | (vid & 0x0fffU)));
+-    return write_bytes(m, kTciOffset, &out, sizeof(out)) ? 0 : -1;
++    // The read above found the tag already: write the new TCI where it is, no segment walk.
++    std::array<unsigned char, sizeof(rte_be16_t)> buf{};
++    void* where = const_cast<void*>(rte_pktmbuf_read(m, kTciOffset, sizeof(out), buf.data()));
++    if (where == nullptr || !RTE_MBUF_DIRECT(m) || rte_mbuf_refcnt_read(m) != 1)
++        return -1;
++    std::memcpy(where, &out, sizeof(out));
++    return 0;
+ }

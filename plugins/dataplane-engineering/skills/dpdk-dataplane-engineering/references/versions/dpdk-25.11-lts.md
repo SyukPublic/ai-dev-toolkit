@@ -8,7 +8,10 @@ the 25.11.4 headers, release notes, deprecation notice and `lib/mempool/rte_memp
 
 - Long-term-support branch, released November 2025, maintained until **December 2028** (the DPDK
   roadmap's stable-release table). Point releases are 25.11.x; take the newest one, they carry fixes
-  only.
+  only. A fix can still change a public header: the online 25.11 API pages, generated from
+  25.11.5-rc1, show a C++ branch in `rte_stdatomic.h` that 25.11.4 does not have. The facts in this
+  skill are from 25.11.4; read the header of the point release you build against before relying on
+  one of them for another.
 - The version a project builds against is in `pkg-config --modversion libdpdk`, or in `RTE_VER_YEAR`
   / `RTE_VER_MONTH` / `RTE_VER_MINOR` of `rte_build_config.h`; in code, compare `RTE_VERSION` with
   `RTE_VERSION_NUM(25, 11, 0, 0)` from `rte_version.h`.
@@ -25,6 +28,15 @@ the 25.11.4 headers, release notes, deprecation notice and `lib/mempool/rte_memp
 - Gone from the option table long before 25.11: `-w` (use `-a` / `--allow`, `-b` / `--block`) and
   `--master-lcore` (use `--main-lcore`). Lcore naming is main/worker: `rte_get_main_lcore()`,
   `RTE_LCORE_FOREACH_WORKER`.
+- The `enable_stdatomic` build option (default `false`; `RTE_ENABLE_STDATOMIC` in
+  `rte_build_config.h` says which) changes the installed headers: with it `RTE_ATOMIC(T)` is
+  `_Atomic(T)` in C, and C++ does not compile against them with g++ (no C++ branch in
+  `rte_stdatomic.h` in 25.11.4). Measured on a separate 25.11.4 build; the table is in
+  datapath-code.md, "What `RTE_ATOMIC(T)` is".
+- Compiled by clang, code that calls the inline ring functions needs `-fno-strict-aliasing`: on
+  x86-64 25.11's `unaligned_uint64_t` is a plain `uint64_t`, and clang 18 read a dequeued slot back
+  as its earlier value without the flag (datapath-code.md, "Cross-core communication: rte_ring").
+  GCC 14 and the 26.11.0 headers did not show it in the same tests.
 
 ## Mempool cache rules
 

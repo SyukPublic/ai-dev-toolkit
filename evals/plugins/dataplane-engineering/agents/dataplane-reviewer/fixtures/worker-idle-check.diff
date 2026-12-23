@@ -1,0 +1,18 @@
+diff --git a/src/worker.cpp b/src/worker.cpp
+index 0986a12..1ae847e 100644
+--- a/src/worker.cpp
++++ b/src/worker.cpp
+@@ -19,11 +19,10 @@ void worker_loop(const Config& cfg, rte_ring* ring, StageStats& stats) noexcept
+     unsigned int bursts = 0;
+ 
+     for (;;) {
+-        // "done" first: an empty dequeue after it means empty for good (AC-STOP-1)
+-        const bool done = rx_done.load(std::memory_order_acquire);
+         const unsigned int n = rte_ring_sc_dequeue_burst_elem(ring, pkts.data(), sizeof(rte_mbuf*), kBurst, nullptr);
+         if (n == 0) {
+-            if (done)
++            // only an idle worker needs to look at the flag: no acquire load per busy poll
++            if (rx_done.load(std::memory_order_acquire))
+                 break;
+             continue;
+         }

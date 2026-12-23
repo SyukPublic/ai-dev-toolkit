@@ -6,7 +6,9 @@ supported. Which one a task targets is settled by the priority order in SKILL.md
 version"), not by this file.
 
 Verified on 2026-12-18 against the installed headers of 25.11.4 and 26.11.0, their release notes and
-deprecation notices, and `lib/mempool/rte_mempool.c` of v25.11. `scripts/dpdk_versions.py show`
+deprecation notices, and `lib/mempool/rte_mempool.c` of v25.11; the `enable_stdatomic` row and the
+ring note on 2026-12-23, against a separate 25.11.4 build with that option and with gcc 14 and
+clang 18. `scripts/dpdk_versions.py show`
 prints the same data, and `scripts/dpdk_static_scan.py --dpdk <branch>` applies it to code. Details
 per branch are in dpdk-25.11-lts.md and dpdk-26.11-lts.md; the porting steps in
 migration-25.11-to-26.11.md.
@@ -30,6 +32,7 @@ is meant to be used.
 | --- | --- | --- | --- | --- |
 | Atomics | `rte_atomicNN_*` functions, `rte_atomic64_t` and the other `rte_atomicNN_t` types | deprecated | removed | C11: `<stdatomic.h>`, or `RTE_ATOMIC(type)` with `rte_atomic_*_explicit` |
 | Barriers | `rte_smp_mb`, `rte_smp_rmb`, `rte_smp_wmb` | deprecated | removed | `rte_atomic_thread_fence()` (seq_cst / acquire / release), or a release store and an acquire load; `rte_io_wmb()` / `rte_io_rmb()` against a device |
+| Atomics | `RTE_ATOMIC(T)` in C++ when DPDK is built with `enable_stdatomic=true` (`RTE_ENABLE_STDATOMIC` in `rte_build_config.h`) | broken: no C++ branch; g++ does not compile `rte_stdatomic.h`, clang++ in C++20 takes `_Atomic(T)` and then rejects a later `<atomic>` (measured on a separate build) | changed: a C++ branch where `RTE_ATOMIC(T)` is `T` with `__atomic` builtins (headers read, not built) | `std::atomic` for your own C++ fields; the default build (`enable_stdatomic=false`) gives `T` in C and C++ on both |
 | Mempool | cache size limit `RTE_MEMPOOL_CACHE_MAX_SIZE` | EINVAL above 512, and when `cache_size * 3 / 2 > n` | changed: any `cache_size <= n`; the macro stays for compatibility only | size the cache by the workload; recompute the pool with `dpdk_budget.py mempool --dpdk 26.11` |
 | Mempool | how full an lcore cache gets | up to its flush threshold, `cache_size * 3 / 2` | at most `cache_size` (26.07); an lcore that only puts or only gets should double its cache | count caches at 1.5x on 25.11 |
 | Mempool | `flushthresh` field of `struct rte_mempool_cache` | ok | removed (and `objs` became variable size) | never read cache internals |
@@ -40,7 +43,7 @@ is meant to be used.
 | Ethdev | `rte_eth_dev_get_name_by_port` | `(port_id, name)` | changed: `(port_id, name, size)` | `#if RTE_VERSION >= RTE_VERSION_NUM(26, 11, 0, 0)` around the call |
 | PMDs | SSE vector paths of i40e, iavf, ice | ok | removed (26.03): AVX2, AVX-512 or scalar | check the CPU has AVX2, or expect the scalar path |
 | EAL | `__rte_packed` | broken: deprecated, and its GCC/Clang definition no longer compiles in a struct declaration | removed, and worse: a leftover `} __rte_packed;` compiles as a variable declaration and the struct is no longer packed | `struct __rte_packed_begin name { ... } __rte_packed_end;` on both; `static_assert` the size of wire structs |
-| EAL | `unaligned_uint16_t`, `unaligned_uint32_t`, `unaligned_uint64_t` | ok: natural alignment on x86 | changed: alignment 1 everywhere | a struct with such members can change size and offsets: `static_assert` them |
+| EAL | `unaligned_uint16_t`, `unaligned_uint32_t`, `unaligned_uint64_t` | ok: natural alignment on x86, a plain `uint64_t` there, which the inline ring copy writes through (with clang, build ring code with `-fno-strict-aliasing`: datapath-code.md) | changed: alignment 1 everywhere | a struct with such members can change size and offsets: `static_assert` them |
 | EAL | `RTE_PTR_ALIGN`, `RTE_PTR_ADD`, `RTE_PTR_SUB` | ok, integers accepted | changed: keep const/volatile; ADD/SUB reject integers, ALIGN on integers deprecated | `RTE_ALIGN`, `RTE_ALIGN_CEIL`, `RTE_ALIGN_FLOOR` for integers |
 | EAL | `rte_vfio_*` | ok | internal | bind to vfio-pci and let EAL handle VFIO |
 | EAL | `rte_cpu_socket_id` | absent | experimental | for an lcore, `rte_lcore_to_socket_id()` on both |

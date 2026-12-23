@@ -83,6 +83,11 @@ driver (bulk LIFO only).
   single-object enqueue (`rte_ring_sp_enqueue()` and friends) is inlined, in C and C++. It is a
   false positive: it does not appear at `-O2`, with Clang 18, or with the 25.11 headers (measured
   2026-12-18). A debug build with `-Werror` needs `-Wno-error=stringop-overread` for those files.
+- `rte_stdatomic.h` has a C++ branch: with `enable_stdatomic=true`, `RTE_ATOMIC(T)` stays `T` with
+  `__atomic` builtins in C++ ("C++ cannot use the C11 _Atomic member layout that DPDK public headers
+  rely on"), while C gets `_Atomic(T)`. Read in the 26.11.0 headers; no such build was made here.
+- `rte_ring_create_elem()` is declared outside `extern "C"`, as in 25.11.4: a C++ call does not
+  link. `rte_ring_create()` (pointer-sized elements) does (datapath-code.md).
 
 ## Still deprecated in 26.11
 
