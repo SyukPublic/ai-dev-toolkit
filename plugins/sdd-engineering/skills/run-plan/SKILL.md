@@ -202,6 +202,16 @@ cell or the spec names an environment, artifacts or one run, the barrier checks 
 - A criterion closes only with evidence from the environment it names. A run on virtual
   devices never closes a hardware criterion: that row stays `NOT RUN`, or `BLOCKED` when the
   hardware is unavailable for a named reason, and the phases that do not depend on it go on.
+- **An artifact counts when its origin is settled**: the step that had to write it succeeded,
+  and something ties the artifact to that write. A directory new for this run does; so does a
+  run ID that the program wrote into the file, or a checksum that it reports for what it has
+  just written. Nothing else does: not that the file exists or is recent, not exit code 0, not
+  a checksum equal to the reference's. A program can end with 0 and write nothing while the
+  file of an earlier attempt matches in full. An earlier confirmed result may stand, and is
+  reported as such, while nothing it depends on has changed and the project's policy allows it.
+- **What depends on a mandatory step does not run after that step failed unexpectedly**: it is
+  `NOT RUN`, not `FAILED`, and a result it gave anyway does not count. Keep the first cause.
+  Independent checks go on.
 - Every required artifact (a capture, a log, a report) exists, is complete and passes the
   check the criterion names for it; evidence the criterion wants from one run comes from the
   same run:
@@ -211,17 +221,20 @@ cell or the spec names an environment, artifacts or one run, the barrier checks 
   | assertions passed, artifacts valid, from one run where one run is required | `PASSED` |
   | an artifact missing or incomplete in the run that had to produce it | `FAILED`, with the evidence |
   | the environment could not produce the artifact | `BLOCKED`, with the reason |
-  | the artifacts come from different runs | `NOT RUN`: the combined check has not run as specified |
-  | an assertion failed | `FAILED` |
+  | the artifacts come from different runs, or nothing ties one to this run | `NOT RUN`: the check has not run as specified |
+  | an assertion failed, or the component itself broke in the check | `FAILED` |
+  | a refusal the criterion asks for, with the code and the effects it names | `PASSED` |
+  | the procedure broke before the criterion was put to the test (a wrong option or path in the script, an error of the comparison tool, a failed step before it) | `NOT RUN`, with the first cause: nothing shows a violation, so the procedure is corrected, not the component changed to suit it. `BLOCKED` is for an obstacle outside the procedure (no hardware, no access) |
+  | a stand-in took the place of what the criterion is about, or the code was only read | `NOT RUN`; a fault provoked in a run of the real component is a run |
 
 - A performance criterion is measured in a run of its own, without test instrumentation, with
   the environment and the configuration stated. A functional run says nothing about it.
 - After a fix, re-run only the checks that depend on what changed. A retry without a change to
   the cause of the failure is not a fix: stop and report it.
 
-Red → `SendMessage` the failure output to the implementer that owns the failing
-files (ownership map); re-run; repeat until green. Only a green suite proceeds to
-review — reviewing red code wastes the reviewers.
+Red, or `NOT RUN` because of the procedure → `SendMessage` the output to the implementer
+that owns the failing files or the check script (ownership map); re-run; repeat until
+green. Only a green suite proceeds to review — reviewing red code wastes the reviewers.
 
 ## Stage 4 — review (parallel, read-only)
 
@@ -290,7 +303,7 @@ Aggregate both reports and triage each finding:
 | Reviewer MEDIUM / LOW | follow-up (tech-debt candidate); do NOT iterate on these |
 | A required review `NOT RUN` | its criteria stay open unless an accepted substitute judged them; follow-up in the final report. The outcome is never `clean` |
 | A substitute's finding | triaged like the assigned reviewer's |
-| Evidence `FAILED` (Stage 3) | must fix → the owner of what produces it; `BLOCKED` / `NOT RUN` → follow-up with the reason |
+| Evidence `FAILED` (Stage 3) | must fix → the owner of what produces it. `NOT RUN` because the procedure broke or left the origin of its artifact open → its owner fixes the procedure, and the same check runs again; any other `NOT RUN` or `BLOCKED` → follow-up with the reason |
 | AMBIGUOUS-IN-SPEC | never "fix" code — surface to the user / spec-creator |
 | Test gap (RTM Test column uncovered) | → test-writer |
 
@@ -375,8 +388,8 @@ criterion concerned; a specialist only offered>
 
 - No plan file → blocker. Modified or staged tracked files → blocker (ask); untracked
   files only → recorded in the baseline, still reported. Blocked phase → stop.
-- A criterion closes only with the evidence it names (environment, artifacts, one run); a
-  virtual run never closes a hardware criterion.
+- A criterion closes only with the evidence it names (environment, artifacts, one run) and
+  of a settled origin; a virtual run never closes a hardware criterion.
 - Reviewers follow what the change does, plus those the plan names; a required one that is
   unavailable is `NOT RUN`, and its review goes to another executor only with the owner's
   consent or a project policy, never to an author of the change.

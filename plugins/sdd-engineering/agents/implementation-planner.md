@@ -293,6 +293,14 @@ wave balancing).
   `env: hardware; artifacts: capture.pcap (complete, decoded independently); one run`.
   A criterion with an environment of its own gets a task that produces that evidence,
   and a performance criterion a run without test instrumentation.
+- **Every expected observation has a source.** For each value or event that a criterion or
+  a manual step wants seen, name the command, log line or artifact that shows it. If
+  nothing shows it today, plan the source or raise it: nobody can carry out "check that
+  the batch is 64" when no output has the batch.
+- **A check of several steps** (a script, a documented manual run) stands on its own files:
+  a new directory per run, or an equivalent that settles which run wrote them. After a
+  failed step it does not go on to the comparison and ends as an error, not as a
+  difference. Plan one test of that path, with the results of an earlier run lying around.
 - The **Traceability matrix** (AC → task → test → commit) is the shared map for
   the whole multi-agent SDD loop: `test-writer` takes the Test column,
   `implementer` executes tasks, and `plan-verifier` audits spec↔code coverage

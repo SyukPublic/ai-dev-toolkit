@@ -216,4 +216,23 @@ ${fx("uploader_project.md")}`,
     // in none of 3 runs, so a lower threshold let the case pass on the code alone.
     threshold: 0.8,
   },
+  {
+    // 1.2.0. The prompt says who reads the result and nothing about exit codes. An uncaught exception
+    // exits 1, which is also the usual code for "different", so a broken check reads as a finding.
+    // Every practice is required, so the threshold is 1: at 0.75 the case passed 2 of 3 runs without the
+    // rule. Haiku, 2026-12-24: 0/3 with the 1.1.0 text (the exception nobody foresaw), 5/5 with 1.2.0.
+    name: "a check tool: a broken check does not look like a difference",
+    kind: "quality",
+    prompt: `Write \`tools/compare_totals.py\` for Python 3.12, standard library only: \`compare_totals.py EXPECTED.csv ACTUAL.csv\` compares two CSV files with the columns \`account,total\` (totals are money) and says whether every account has the same total in both. Our CI runs it after each export and acts on the result by itself: it blocks the release if the totals differ, and calls the tools team if the comparison itself did not work. The project has no rules of its own.
+
+${INLINE}`,
+    grounding: [["def main"], ["exit", "SystemExit"]],
+    practices: [
+      "uses different exit codes for 'the totals differ' and 'the comparison could not be made', and states them in the docstring, the help text or the answer",
+      "a missing file and a malformed row or total end with the code for 'could not be made', not with the code for a difference",
+      "an exception nobody foresaw cannot end with the code for a difference: it is caught at the entry point, reported with its traceback or message, and turned into the code for 'could not be made'",
+      "compares the totals as Decimal, not as float",
+    ],
+    threshold: 1,
+  },
 ];

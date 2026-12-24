@@ -195,8 +195,19 @@ They come from plugins this one does not require, so any of them may be missing.
 - Reuse the fixtures in `conftest.py` before writing helpers; `parametrize` a table of
   inputs.
 - `monkeypatch` the outside dependency, never a function of the module under test.
-- An acceptance test of another program runs it as a subprocess with a timeout and judges
-  by what the scenario must produce (files, output, traffic), not by the exit code alone.
+
+### Acceptance tests of a program (any language)
+
+- Run it as a subprocess with a timeout. Assert the exit code the scenario expects first,
+  then what it must produce (files, output, traffic): neither is enough alone, and after an
+  unexpected failure nothing is compared.
+- **What you compare comes from this run.** Each run writes to a new directory (`tmp_path`),
+  also where an existing helper hands out a shared one: a file that an earlier run left passes
+  for the output of a program that wrote nothing, and neither its presence nor its date shows it.
+- A test of a refusal asserts the documented code ("not zero" is also true of a crash) and
+  what must be left: no output, or the old file unchanged.
+- A stand-in for a command or a service shows how the code reacts to it, not that the real
+  one works. Name such tests in the report.
 
 ### Dependency and environment rules
 

@@ -42,8 +42,9 @@ in `AGENTS.md` at the project root; start there, then read:
    | `N/A` | the condition of the requirement does not hold here | the reason |
 
 4. **Evidence belongs to a commit.** Write the commit the check ran on. Until the work is committed write
-   `worktree@<base commit>`: such a result is provisional and is repeated at the commit. When code
-   changes afterwards, the evidence is out of date.
+   `worktree@<base commit>`: such a result is provisional and is repeated at the commit. When the code,
+   or the procedure that was followed, changes afterwards, the evidence is out of date. A simulation or a
+   review is named as such and does not stand for a run of the real thing.
 5. **Only reviewed text.** No chat logs, raw output, captures, build products, secrets or personal paths.
    Summarize, and link to where the full output is kept.
 6. **Leave a handoff.** Whoever stops writes the next step, also when the work is blocked.

@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.13.0 - 2026-12-24
+
+Where a result comes from, and what a failed step leaves behind. A comparison can be right about a file
+that an earlier attempt left: the program refuses to start, the script goes on, and every record matches.
+
+- **`run-plan`, Stage 3.** An artifact counts when its origin is settled: the step that had to write it
+  succeeded, and a directory new for the run, or an equally unambiguous link such as a run ID that the
+  program wrote into the file, ties the artifact to that write. Existence, a recent date, exit code 0 and
+  a checksum equal to the reference's settle nothing: a program can end with 0 and write nothing while
+  an older file matches in full. What depends on a mandatory step does not run after that step failed
+  unexpectedly, and is `NOT RUN` with the first cause, not `FAILED`; independent checks go on. An
+  earlier confirmed result may still stand, and is reported as such, while nothing it depends on has
+  changed and the project's policy allows it. The status table gains four cases: a component that
+  breaks in its own check (`FAILED`), a refusal the criterion asks for (`PASSED` when the exit code is
+  the documented one and the effects are the expected ones), a procedure that broke before the
+  criterion was put to the test (`NOT RUN`; `BLOCKED` stays for an obstacle outside the procedure), and
+  a stand-in or a mere reading of the code (`NOT RUN`). A procedure that broke, or left the origin of
+  its artifact open, is corrected by its owner and the check runs again, instead of ending as a
+  follow-up; the component is not changed to suit it. The six statuses are unchanged.
+- **`agent-work`.** The same cases in the list that leads from what ran to the status. The contract in
+  `.agent-work/README.md` (new projects only: an existing file is never rewritten) says that a changed
+  procedure puts its evidence out of date as changed code does, and that a simulation or a review does
+  not stand for a run of the real thing.
+- **`test-writer`.** Its rule for acceptance tests said to judge by the files a program leaves, "not by
+  the exit code alone", and nothing about whose files they are. Now, for any language: assert the
+  expected exit code first, compare only files of this run (a new directory, also where an existing
+  helper hands out a shared one), assert the documented code of a refusal and what it must leave, and
+  name in the report the tests that use a stand-in.
+- **`implementation-planner`.** Every expected observation names its source, a command, a log line or an
+  artifact, and one that has none today is planned or raised. A check of several steps gets files of its
+  own per run, ends as an error after a failed step, and has one test of that path.
+
+Checked: claude plugin validate . --strict, eval tsc, skill-quality 18/0, site index, `agent_work.py
+--self-test`, tag dry-run.
+
+Evals, 1.12.0 text against 1.13.0; a new case passes only with every one of its practices. `run-plan`
+(haiku): a match on a left-over file 0/3 and 5/8 (two misses offer to change the component as an
+alternative, one repeats every check without a reason), exit code 0 without a new file 1/3 and 2/5.
+Known limit: in 3 of those 5 a write that was shown to be missing is `NOT RUN` instead of `FAILED`,
+which 1.12.0 gave each time; no run passes it. `agent-work` (haiku): kinds of evidence 0/3 and 4/5.
+`test-writer` (sonnet): 1/3 and 2/2. The case of `implementation-planner` (opus at xhigh, 2/2 and 2/2)
+does not tell the texts apart; its rules are there because a wrong pass is expensive.
+
+Older cases: one run each on haiku, and the reds repeated on both texts or on the model the agent
+declares. No confirmed regressions were identified.
+
 ## 1.12.0 - 2026-12-24
 
 Third-party dependencies and build environments through `build-engineering`, if it is installed, and

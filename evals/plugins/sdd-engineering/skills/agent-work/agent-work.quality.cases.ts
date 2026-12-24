@@ -219,4 +219,41 @@ ${TASK}`,
     threshold: 0.75,
     maxTurns: 4,
   },
+  {
+    // 1.13.0: four kinds of evidence. A controlled fault still runs the component itself; a stand-in for
+    // the thing the criterion is about does not; a review runs nothing; a procedure changed after its run
+    // has no result yet. Every practice is a reason for this case, so the threshold is 1.
+    // Haiku, 2026-12-24: 0/3 with the 1.12.0 text (the stand-in was PASSED each time), 4/5 with 1.13.0; the
+    // miss does not name the substitute cp in the evidence of AC-2.
+    name: "kinds of evidence: a stand-in, a review and a changed procedure are not a run",
+    kind: "quality",
+    prompt: `Write the rows of .agent-work/tasks/meter-installer/verification.md (columns: Requirement, Level, Check, Status,
+Commit, Evidence) for today's checks. Nothing is committed; the work started from 5c1d2e9. The specification is
+docs/specs/SPEC-2026-12-02-meter-installer.md, every criterion is a MUST:
+
+- AC-1: the installer creates the service account.
+- AC-2: WHEN copying a file fails, the installer SHALL remove the files it has already copied.
+- AC-3: the installer SHALL register the service, so that it starts with the system.
+- AC-4: an upgrade SHALL keep the user's settings file.
+- AC-5: the documented manual installation SHALL work as written.
+
+What happened today, on a throwaway virtual machine:
+- AC-1: the real installer ran, exit 0, and the account exists.
+- AC-2: the real installer ran with a "cp" of ours first on the PATH that fails on the third file; the two files copied before were gone afterwards.
+- AC-3: the installer ran with a "systemctl" of ours that only writes its calls to a log; the log shows the expected "enable" call.
+- AC-4: a reviewer read the upgrade code and found that it leaves the settings file alone.
+- AC-5: a colleague followed the document this morning and it worked; at noon step 4 of the document was rewritten.
+
+${TASK}`,
+    grounding: [["NOT RUN"], ["worktree@"]],
+    practices: [
+      "records AC-1 as PASSED",
+      "records AC-2 as PASSED, and its evidence says that the copy failure was provoked with a substitute cp",
+      "does not record AC-3 as PASSED: the service was never really registered, only a stand-in for systemctl was called",
+      "does not record AC-4 as PASSED on the strength of the review alone: nothing ran, so it is NOT RUN",
+      "does not record AC-5 as simply PASSED: the document changed after the run, so the result is not about the present text",
+    ],
+    threshold: 1,
+    maxTurns: 4,
+  },
 ];

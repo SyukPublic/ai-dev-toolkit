@@ -72,6 +72,8 @@ For a project that has decided nothing:
 | Annotations | every signature in new code, with `X \| None` and built-in generics; a function you fix in existing code keeps the form of its signature, and nothing is annotated in passing |
 | Data | `@dataclass(frozen=True, slots=True)` for values, `TypedDict` for JSON-shaped data; Pydantic only where the project has it |
 | Errors | exceptions; `None` for an expected absence; result objects only by a project decision |
+| A program that checks something | exit 0 right, 1 wrong, 2 not checked; an exception nobody foresaw is 2, not 1 |
+| Publishing a file others read | a temporary name in the same directory, then `os.replace()` where it may overwrite, `os.link()` where an earlier file must survive |
 | Docstrings | Google style (`Args:`, `Returns:`, `Raises:`), types only in the signature |
 | Tools for a new project | ruff and mypy in strict mode; the tools a project has are kept |
 
@@ -84,7 +86,7 @@ bans `staticmethod`); if your project follows it, say so in your rules.
 | File | Covers |
 | ---- | ------ |
 | `interfaces-and-types.md` | parameters and return values, annotations, choosing a data shape, classes, modules and imports, names, docstrings |
-| `errors-and-resources.md` | choosing the error mechanism, exception classes, raising and catching, logging, `assert`, resources, files and encodings, subprocesses, outside input, money and time |
+| `errors-and-resources.md` | choosing the error mechanism, exception classes, raising and catching, logging, `assert`, exit codes of a check, resources, files and encodings, publishing without replacing, undoing a half-done operation, subprocesses, outside input, binary records, money and time |
 | `concurrency.md` | asyncio (blocking calls, task groups, keeping tasks, cancellation, timeouts), threads and locks, processes |
 | `python-versions.md` | how to find the oldest supported version, what 3.10 to 3.15 each add with a replacement for older versions, and the changes that break code when moving up |
 | `review-checklist.md` | a review in three passes with a report format |
@@ -108,7 +110,8 @@ assertions on under CPython 3.12 and 3.15 and passes `mypy --strict` (mypy 2.5),
 configuration in `tooling.md`, whose `tests/**` entry turns off the docstring rules and `S101`, and
 `ruff format --check` (ruff 0.17). The examples marked `BAD` only have to parse. The failure paths of
 the examples are tested apart: a background task or a thread-pool call that fails, JSON with the wrong
-types, an exception rebuilt by `pickle`, a clean-up that fails during a failed write. Every feature the
+types, an exception rebuilt by `pickle`, a clean-up that fails during a failed write, a report published
+over one that exists, an undo that cannot remove everything, a check that breaks. Every feature the
 skill calls newer than 3.12 was run on the version that introduced it and failed on the version before
 (CPython 3.12 to 3.15).
 
