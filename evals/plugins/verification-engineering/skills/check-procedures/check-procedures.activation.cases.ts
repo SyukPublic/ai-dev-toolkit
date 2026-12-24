@@ -10,10 +10,9 @@ import type { WorkflowCase } from "../../../../src/index.js";
  * deployment script, a set-up script for a venv (build-dependencies), a load test. The mixed positive keeps
  * "not CI architecture" from shutting out a CI job whose PASS is wrong.
  *
- * On haiku run this suite with SLASH_COMMAND_TOOL_CHAR_BUDGET=60000. By default the CLI (2.1.211) gives a
- * 200k-context model about 8000 characters for the whole skill list, and with all plugins in the workspace
- * most skills are listed by name only. Then the description is not tested at all: the positives scored 1/8,
- * and the negatives passed for that reason. The session's transcript shows the list (`skill_listing`).
+ * On haiku with the description confirmed visible, two runs a case: positives 7/8, negatives 10/10. With the name
+ * alone (the CLI's own limit, EVAL_SKILL_LISTING=cli) the positives scored 1/8, and the negatives then pass
+ * whatever the description says.
  */
 export const activationCases: WorkflowCase[] = [
   {

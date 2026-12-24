@@ -4,6 +4,11 @@
  * configuration, the delta, a per-practice matrix, and deterministic analyst flags. This is the
  * with_skill vs without_skill comparison from skill-creator v2.
  *
+ * The lift is computed over the runs both configurations have in common: per case, those of one skill environment
+ * (`skillEnvironment`), and only cases where both sides have a verdict in it. A candidate that had the skills against
+ * a baseline whose list nobody confirmed measures the list, so there the lift is N/A, with the reason, and no number.
+ * The order of the rows decides nothing.
+ *
  *   pnpm eval:benchmark skills/engineering-insights -n 5
  *
  * Skills/agents only — a "no artifact" baseline is meaningless for the workflow tier, which has
@@ -11,7 +16,8 @@
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { GREEN, RED, YELLOW, DIM, RESET } from "../ansi.js";
 import { countTests, runVitestOnce } from "../run-vitest.js";
 import { EVAL_MODEL, EVAL_JUDGE_MODEL } from "../config.js";
@@ -25,6 +31,9 @@ import {
   isUnscored,
   loadRecords,
   recordCount,
+  isConfirmed,
+  relation,
+  skillEnvironment,
   type EvalRecord,
   type Flag,
   type NodeAggregate,
@@ -61,22 +70,170 @@ async function runConfig(config: string, times: number, vitestArgs: string[]): P
   }
 }
 
-/** Overall per-config summary: pass_rate + resource stats pooled across every record. */
-function summarize(records: EvalRecord[]) {
-  const scored = records.filter((r) => !isUnscored(r));
-  const passed = scored.filter((r) => r.outcome).length;
+interface CaseReport {
+  /** Null when the two sides have no runs that can be compared; `why` says what is in the way. */
+  environment: string | null;
+  why?: string;
+  /**
+   * Of the shared runs. Without any, each side's own, which must not be set against each other; absent for a side
+   * whose runs are of several environments, because there is no single rate to give.
+   */
+  candidate?: NodeAggregate;
+  baseline?: NodeAggregate;
+}
+
+/**
+ * Split one case into the runs its two sides share: those of one skill environment that compares and has a verdict on
+ * both sides. Of several, a confirmed one goes first, then the one with more runs. If that still leaves more than one,
+ * none is taken: each may give another lift, and only the order of the rows could choose between them.
+ */
+function commonRuns(cand: EvalRecord[], base: EvalRecord[]) {
+  const environmentsOf = (rows: EvalRecord[]) => [...new Set(rows.map(skillEnvironment))].sort();
+  const verdicts = (rows: EvalRecord[], env: string) =>
+    rows.filter((r) => !isUnscored(r) && skillEnvironment(r) === env).length;
+  const both = (env: string) => Math.min(verdicts(cand, env), verdicts(base, env));
+  const compares = (env: string) => relation(env, env) === "same";
+  const order = (a: string, b: string) => Number(isConfirmed(b)) - Number(isConfirmed(a)) || both(b) - both(a);
+
+  const shared = environmentsOf(cand).filter((env) => compares(env) && both(env) > 0).sort(order);
+  const best = shared.filter((env) => order(shared[0], env) === 0);
+  if (best.length === 1) {
+    const [environment] = best;
+    const of = (rows: EvalRecord[]) => rows.filter((r) => skillEnvironment(r) === environment);
+    /** Why the runs of another environment on one side are in no number. */
+    const reason = (env: string, own: EvalRecord[], other: EvalRecord[]): string => {
+      if (!compares(env)) return "their skill list is not confirmed";
+      if (!verdicts(other, env)) return "the other side has no verdict in their skill environment";
+      if (!verdicts(own, env)) return "their own side has no verdict in their skill environment";
+      return isConfirmed(environment) && !isConfirmed(env)
+        ? "their case has shared runs with a confirmed skill list, which go first"
+        : "their case has more shared runs in another skill environment";
+    };
+    const reasons = (own: EvalRecord[], other: EvalRecord[]) =>
+      own.map(skillEnvironment).filter((env) => env !== environment).map((env) => reason(env, own, other));
+    return { environment, cand: of(cand), base: of(base), leftOut: [...reasons(cand, base), ...reasons(base, cand)] };
+  }
+
+  const [c, b] = [cand, base].map((rows) => environmentsOf(rows.filter((r) => !isUnscored(r))));
+  const unproven = c.filter((env) => b.includes(env) && !compares(env));
+  const why = best.length
+    ? `${best.length} shared skill environments are equally good, and each may give another lift (${best.join(", ")})`
+    : !c.length || !b.length
+      ? `no ${(c.length ? base : cand).length ? "verdict in the " : ""}${c.length ? "baseline" : "candidate"} runs`
+      : `skill environment ${c.join(", ")} vs ${b.join(", ")}` +
+        (unproven.length ? ` (on both sides but not confirmed: ${unproven.join(", ")})` : "");
+  const leftOut = [...cand, ...base].map(() => "their case is not compared, for the reason given with it");
+  return { environment: null, why, cand, base, leftOut };
+}
+
+const mean = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+
+/** One configuration over the shared runs. The rate is the mean of the cases' rates, so a case with runs left out on
+ *  one side weighs the same on both; with equal numbers of runs that is the plain pooled rate. */
+function summarize(all: EvalRecord[], shared: EvalRecord[], cases: NodeAggregate[]) {
   return {
-    n: scored.length,
-    unscored: records.length - scored.length,
-    pass_rate: scored.length ? passed / scored.length : 0,
-    outputTokens: calcStats(records.map((r) => r.metrics?.outputTokens ?? 0)),
-    durationMs: calcStats(records.map((r) => r.metrics?.durationMs ?? 0)),
-    numTurns: calcStats(records.map((r) => r.num_turns ?? 0)),
+    n: shared.filter((r) => !isUnscored(r)).length,
+    unscored: shared.filter(isUnscored).length,
+    left_out: all.length - shared.length,
+    pass_rate: mean(cases.map((c) => c.pass.rate)),
+    outputTokens: calcStats(shared.map((r) => r.metrics?.outputTokens ?? 0)),
+    durationMs: calcStats(shared.map((r) => r.metrics?.durationMs ?? 0)),
+    numTurns: calcStats(shared.map((r) => r.num_turns ?? 0)),
   };
 }
 
-const pct = (r: number) => `${Math.round(r * 100)}%`;
-const cell = (s: Stats) => `${s.mean.toFixed(0)} ± ${s.stddev.toFixed(0)} [${s.min}–${s.max}] (n=${s.n})`;
+export interface BenchmarkMetadata {
+  pattern: string;
+  task_model: string;
+  judge_model: string;
+  runs_per_configuration: number;
+  git_sha: string;
+  dirty: boolean;
+  timestamp: string;
+}
+
+/** The whole comparison, as written to benchmark.json. Every number in the other two outputs comes from here. */
+export function buildReport(cand: EvalRecord[], base: EvalRecord[], metadata: BenchmarkMetadata) {
+  const nodeids = [...new Set([...cand, ...base].map((r) => r.nodeid))].sort();
+  const tests: Record<string, CaseReport> = {};
+  const shared = { cand: [] as EvalRecord[], base: [] as EvalRecord[] };
+  const notes: string[] = [];
+  const leftOut = new Map<string, number>();
+  const flags: { nodeid: string; practice?: string; flags: Flag[] }[] = [];
+
+  for (const id of nodeids) {
+    const of = (rows: EvalRecord[]) => rows.filter((r) => r.nodeid === id);
+    const runs = commonRuns(of(cand), of(base));
+    for (const why of runs.leftOut) leftOut.set(why, (leftOut.get(why) ?? 0) + 1);
+    const c: NodeAggregate | undefined = aggregate(runs.cand)[id];
+    const b: NodeAggregate | undefined = aggregate(runs.base)[id];
+    if (runs.environment === null) {
+      const alone = (side?: NodeAggregate) => (side?.leftOut ? undefined : side);
+      tests[id] = { environment: null, why: runs.why, candidate: alone(c), baseline: alone(b) };
+      notes.push(`not compared, ${runs.why}: ${shortName(id)}`);
+      // The other flags set one side against the other.
+      const judged = [runs.cand, runs.base].every((rows) => rows.some((r) => !isUnscored(r)));
+      flags.push({ nodeid: id, flags: [judged ? "not_comparable" : "missing_data"] });
+      continue;
+    }
+    tests[id] = { environment: runs.environment, candidate: c, baseline: b };
+    shared.cand.push(...runs.cand);
+    shared.base.push(...runs.base);
+    const testFlags = computeFlags(c.pass, b.pass, {
+      candTokens: c.metrics.outputTokens.mean,
+      baseTokens: b.metrics.outputTokens.mean,
+    });
+    if (testFlags.length) flags.push({ nodeid: id, flags: testFlags });
+    for (const text of practiceTexts(tests[id])) {
+      const pf = computeFlags(c.practices[text], b.practices[text]);
+      if (pf.length) flags.push({ nodeid: id, practice: text, flags: pf });
+    }
+  }
+
+  const compared = Object.values(tests).filter((t) => t.environment !== null);
+  const sides = compared.map((t) => ({ c: t.candidate!, b: t.baseline! }));
+  /** Mean over the compared cases of candidate − baseline; null without one. */
+  const delta = (of: (a: NodeAggregate) => number) => mean(sides.map(({ c, b }) => of(c) - of(b)));
+  const run_summary = {
+    candidate: summarize(cand, shared.cand, sides.map((s) => s.c)),
+    baseline: summarize(base, shared.base, sides.map((s) => s.b)),
+  };
+  for (const [why, n] of [...leftOut].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    notes.push(`${n} run(s) are in no number of the comparison: ${why}`);
+  }
+
+  return {
+    metadata,
+    run_summary,
+    delta: {
+      pass_rate: delta((a) => a.pass.rate),
+      outputTokens: delta((a) => a.metrics.outputTokens.mean),
+      numTurns: delta((a) => a.metrics.numTurns.mean),
+      cases_compared: compared.length,
+      cases: nodeids.length,
+    },
+    notes,
+    tests,
+    flags,
+  };
+}
+
+type Report = ReturnType<typeof buildReport>;
+
+const shortName = (nodeid: string): string => nodeid.split(" > ").at(-1)!;
+const practiceTexts = (t: CaseReport): string[] => [
+  ...new Set([...Object.keys(t.candidate?.practices ?? {}), ...Object.keys(t.baseline?.practices ?? {})]),
+];
+
+const NA = "N/A";
+const pct = (r: number | null) => (r === null ? NA : `${Math.round(r * 100)}%`);
+const signed = (d: number, digits = 0) => `${d > 0 ? "+" : ""}${d.toFixed(digits)}`;
+const cell = (s: Stats) => (s.n ? `${s.mean.toFixed(0)} ± ${s.stddev.toFixed(0)} [${s.min}–${s.max}] (n=${s.n})` : NA);
+/** The lift in words, the same in the console and in the Markdown. */
+const lift = ({ delta: d }: Report): string =>
+  d.pass_rate === null
+    ? `${NA}, no case has comparable runs on both sides`
+    : `${signed(d.pass_rate * 100)}% pass rate` + (d.cases_compared < d.cases ? ` (over ${d.cases_compared} of ${d.cases} cases)` : "");
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -113,168 +270,114 @@ async function main(): Promise<void> {
   await runConfig("baseline", times, vitestArgs);
 
   const configs = byConfig(loadRecords(startLine));
-  const cand = configs.candidate ?? [];
-  const base = configs.baseline ?? [];
-  const candAgg = aggregate(cand);
-  const baseAgg = aggregate(base);
-  const candSum = summarize(cand);
-  const baseSum = summarize(base);
-
   const git = gitInfo();
   const timestamp = new Date().toISOString();
-  const nodeids = [...new Set([...Object.keys(candAgg), ...Object.keys(baseAgg)])].sort();
-
-  // Per-test + per-practice flags.
-  const flagList: { nodeid: string; practice?: string; flags: Flag[] }[] = [];
-  for (const id of nodeids) {
-    const c = candAgg[id];
-    const b = baseAgg[id];
-    const testFlags = computeFlags(c?.pass, b?.pass, {
-      candTokens: c?.metrics.outputTokens.mean,
-      baseTokens: b?.metrics.outputTokens.mean,
-    });
-    if (testFlags.length) flagList.push({ nodeid: id, flags: testFlags });
-    const practiceTexts = [...new Set([...Object.keys(c?.practices ?? {}), ...Object.keys(b?.practices ?? {})])];
-    for (const text of practiceTexts) {
-      const pf = computeFlags(c?.practices[text], b?.practices[text]);
-      if (pf.length) flagList.push({ nodeid: id, practice: text, flags: pf });
-    }
-  }
-
-  const report = {
-    metadata: {
-      pattern: vitestArgs.join(" "),
-      task_model: EVAL_MODEL,
-      judge_model: EVAL_JUDGE_MODEL,
-      runs_per_configuration: times,
-      git_sha: git.sha,
-      dirty: git.dirty,
-      timestamp,
-    },
-    run_summary: { candidate: candSum, baseline: baseSum },
-    delta: { pass_rate: candSum.pass_rate - baseSum.pass_rate },
-    tests: nodeids.reduce<Record<string, { candidate?: NodeAggregate; baseline?: NodeAggregate }>>((acc, id) => {
-      acc[id] = { candidate: candAgg[id], baseline: baseAgg[id] };
-      return acc;
-    }, {}),
-    flags: flagList,
-  };
+  const report = buildReport(configs.candidate ?? [], configs.baseline ?? [], {
+    pattern: vitestArgs.join(" "),
+    task_model: EVAL_MODEL,
+    judge_model: EVAL_JUDGE_MODEL,
+    runs_per_configuration: times,
+    git_sha: git.sha,
+    dirty: git.dirty,
+    timestamp,
+  });
 
   const outDir = join(RESULTS_DIR, "benchmarks", timestamp.replace(/[:.]/g, "-"));
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "benchmark.json"), JSON.stringify(report, null, 2));
-  writeFileSync(join(outDir, "benchmark.md"), renderMarkdown(report, nodeids, candAgg, baseAgg));
-
-  // Console summary — compact candidate | baseline | Δ table.
-  const dPct = (c: number, b: number) => {
-    const d = Math.round((c - b) * 100);
-    const col = d > 0 ? GREEN : d < 0 ? RED : DIM;
-    return `${col}${d > 0 ? "+" : ""}${d}%${RESET}`;
-  };
-  const dNum = (c: number, b: number, betterLower = true) => {
-    const d = c - b;
-    const good = betterLower ? d < 0 : d > 0;
-    const col = d === 0 ? DIM : good ? GREEN : RED;
-    return `${col}${d > 0 ? "+" : ""}${d.toFixed(0)}${RESET}`;
-  };
-  const W = 18;
-  console.log(`\n${"=".repeat(64)}\nBenchmark: ${vitestArgs.join(" ")}  (${times} runs/config)\n${"=".repeat(64)}`);
-  console.log(`  ${GREEN}candidate${RESET} = with artifact   ${YELLOW}baseline${RESET} = raw model   Δ = candidate − baseline\n`);
-  console.log(`  ${"metric".padEnd(12)}${"candidate".padEnd(W)}${"baseline".padEnd(W)}Δ`);
-  console.log(
-    `  ${"pass_rate".padEnd(12)}${pct(candSum.pass_rate).padEnd(W)}${pct(baseSum.pass_rate).padEnd(W)}${dPct(candSum.pass_rate, baseSum.pass_rate)}`,
-  );
-  console.log(
-    `  ${"tok_out".padEnd(12)}${candSum.outputTokens.mean.toFixed(0).padEnd(W)}${baseSum.outputTokens.mean.toFixed(0).padEnd(W)}${dNum(candSum.outputTokens.mean, baseSum.outputTokens.mean)}`,
-  );
-  console.log(
-    `  ${"num_turns".padEnd(12)}${candSum.numTurns.mean.toFixed(1).padEnd(W)}${baseSum.numTurns.mean.toFixed(1).padEnd(W)}${dNum(candSum.numTurns.mean, baseSum.numTurns.mean)}`,
-  );
-
-  // Per-practice candidate → baseline (the discriminating signal — where the artifact earns its keep).
-  const practiceLines: string[] = [];
-  for (const id of nodeids) {
-    const c = candAgg[id];
-    const b = baseAgg[id];
-    const texts = [...new Set([...Object.keys(c?.practices ?? {}), ...Object.keys(b?.practices ?? {})])];
-    for (const t of texts) {
-      const cr = c?.practices[t];
-      const br = b?.practices[t];
-      const cs = cr ? `${Math.round(cr.rate * 100)}%` : "—";
-      const bs = br ? `${Math.round(br.rate * 100)}%` : "—";
-      practiceLines.push(`    ${cs.padStart(4)} → ${bs.padStart(4)}  ${t}`);
-    }
-  }
-  if (practiceLines.length) {
-    console.log(`\n  practices (candidate → baseline):`);
-    practiceLines.forEach((l) => console.log(l));
-  }
-
-  const lift = candSum.pass_rate - baseSum.pass_rate;
-  const liftCol = lift > 0 ? GREEN : lift < 0 ? RED : DIM;
-  console.log(`\n  ${liftCol}lift: ${lift >= 0 ? "+" : ""}${Math.round(lift * 100)}% pass rate${RESET}`);
-  if (flagList.length) {
-    console.log(`  ${YELLOW}flags:${RESET}`);
-    for (const f of flagList) {
-      const where = f.practice ?? "(whole test)";
-      console.log(`    ${YELLOW}${f.flags.join(", ").padEnd(22)}${RESET} ${where}`);
-    }
-  }
+  writeFileSync(join(outDir, "benchmark.md"), renderMarkdown(report));
+  console.log(renderConsole(report));
   console.log(`\n  full report: ${join(outDir, "benchmark.md")}`);
 }
 
-function renderMarkdown(
-  report: ReturnType<typeof Object>,
-  nodeids: string[],
-  candAgg: Record<string, NodeAggregate>,
-  baseAgg: Record<string, NodeAggregate>,
-): string {
-  const r = report as any;
-  const rateCell = (s?: Series) => (s && s.total ? `${Math.round(s.rate * 100)}% (${s.passed}/${s.total})` : "—");
+/** Compact candidate | baseline | Δ table, then the practices (where the artifact earns its keep). */
+export function renderConsole(report: Report): string {
+  const { metadata, run_summary: sum, delta, tests } = report;
+  const W = 18;
+  const row = (metric: string, c: string, b: string, d: number | null, text: string, higherIsBetter = false) => {
+    const col = d === null ? YELLOW : d === 0 ? DIM : d > 0 === higherIsBetter ? GREEN : RED;
+    return `  ${metric.padEnd(12)}${c.padEnd(W)}${b.padEnd(W)}${col}${d === null ? NA : text}${RESET}`;
+  };
+  const num = (s: Stats, digits: number) => (s.n ? s.mean.toFixed(digits) : NA);
+  const [c, b] = [sum.candidate, sum.baseline];
+  const lines = [
+    `\n${"=".repeat(64)}\nBenchmark: ${metadata.pattern}  (${metadata.runs_per_configuration} runs/config)\n${"=".repeat(64)}`,
+    `  ${GREEN}candidate${RESET} = with artifact   ${YELLOW}baseline${RESET} = raw model   Δ = candidate − baseline, mean over the cases\n`,
+    `  ${"metric".padEnd(12)}${"candidate".padEnd(W)}${"baseline".padEnd(W)}Δ`,
+    row("pass_rate", pct(c.pass_rate), pct(b.pass_rate), delta.pass_rate, `${signed((delta.pass_rate ?? 0) * 100)}%`, true),
+    row("tok_out", num(c.outputTokens, 0), num(b.outputTokens, 0), delta.outputTokens, signed(delta.outputTokens ?? 0)),
+    row("num_turns", num(c.numTurns, 1), num(b.numTurns, 1), delta.numTurns, signed(delta.numTurns ?? 0, 1)),
+  ];
+
+  const practices = Object.values(tests)
+    .filter((t) => t.environment !== null)
+    .flatMap((t) =>
+      practiceTexts(t).map((text) => {
+        const rate = (a?: NodeAggregate) => (a?.practices[text] ? pct(a.practices[text].rate) : "—").padStart(4);
+        return `    ${rate(t.candidate)} → ${rate(t.baseline)}  ${text}`;
+      }),
+    );
+  if (practices.length) lines.push(`\n  practices (candidate → baseline):`, ...practices);
+
+  const d = delta.pass_rate;
+  lines.push(`\n  ${d === null ? YELLOW : d > 0 ? GREEN : d < 0 ? RED : DIM}lift: ${lift(report)}${RESET}`);
+  for (const n of report.notes) lines.push(`  ${RED}${n}${RESET}`);
+  if (report.flags.length) {
+    lines.push(`  ${YELLOW}flags:${RESET}`);
+    for (const f of report.flags) lines.push(`    ${YELLOW}${f.flags.join(", ").padEnd(22)}${RESET} ${f.practice ?? "(whole test)"}`);
+  }
+  return lines.join("\n");
+}
+
+export function renderMarkdown(report: Report): string {
+  const { metadata: m, run_summary: sum } = report;
+  const rateCell = (s?: Series) => (s && s.total ? `${pct(s.rate)} (${s.passed}/${s.total})` : "—");
   const lines: string[] = [];
-  lines.push(`# Benchmark — ${r.metadata.pattern}`);
+  lines.push(`# Benchmark — ${m.pattern}`);
   lines.push("");
   lines.push(
-    `Task model \`${r.metadata.task_model}\` · judge \`${r.metadata.judge_model}\` · ` +
-      `${r.metadata.runs_per_configuration} runs/config · sha \`${r.metadata.git_sha}${r.metadata.dirty ? "-dirty" : ""}\` · ${r.metadata.timestamp}`,
+    `Task model \`${m.task_model}\` · judge \`${m.judge_model}\` · ` +
+      `${m.runs_per_configuration} runs/config · sha \`${m.git_sha}${m.dirty ? "-dirty" : ""}\` · ${m.timestamp}`,
   );
   lines.push("");
-  lines.push("## Summary (per configuration)");
+  lines.push("## Summary (per configuration, comparable runs only)");
   lines.push("");
   lines.push("| metric | candidate | baseline |");
   lines.push("|---|---|---|");
-  lines.push(`| pass_rate | ${pct(r.run_summary.candidate.pass_rate)} | ${pct(r.run_summary.baseline.pass_rate)} |`);
-  lines.push(`| tokens_out | ${cell(r.run_summary.candidate.outputTokens)} | ${cell(r.run_summary.baseline.outputTokens)} |`);
-  lines.push(`| duration_ms | ${cell(r.run_summary.candidate.durationMs)} | ${cell(r.run_summary.baseline.durationMs)} |`);
-  lines.push(`| num_turns | ${cell(r.run_summary.candidate.numTurns)} | ${cell(r.run_summary.baseline.numTurns)} |`);
+  lines.push(`| pass_rate | ${pct(sum.candidate.pass_rate)} | ${pct(sum.baseline.pass_rate)} |`);
+  lines.push(`| tokens_out | ${cell(sum.candidate.outputTokens)} | ${cell(sum.baseline.outputTokens)} |`);
+  lines.push(`| duration_ms | ${cell(sum.candidate.durationMs)} | ${cell(sum.baseline.durationMs)} |`);
+  lines.push(`| num_turns | ${cell(sum.candidate.numTurns)} | ${cell(sum.baseline.numTurns)} |`);
   lines.push("");
-  lines.push(`**Lift:** ${Math.round(r.delta.pass_rate * 100)}% pass rate (candidate − baseline).`);
+  lines.push(`**Lift (candidate − baseline, mean over the cases):** ${lift(report)}.`);
+  for (const n of report.notes) lines.push("", `**Note:** ${n}`);
   lines.push("");
   lines.push("## Per-practice matrix");
   lines.push("");
   lines.push("| test / practice | candidate | baseline |");
   lines.push("|---|---|---|");
-  for (const id of nodeids) {
-    const short = id.split(" > ").slice(-1)[0];
-    lines.push(`| **${short}** | ${rateCell(candAgg[id]?.pass)} | ${rateCell(baseAgg[id]?.pass)} |`);
-    const texts = [...new Set([...Object.keys(candAgg[id]?.practices ?? {}), ...Object.keys(baseAgg[id]?.practices ?? {})])];
-    for (const t of texts) {
-      lines.push(`| ${t} | ${rateCell(candAgg[id]?.practices[t])} | ${rateCell(baseAgg[id]?.practices[t])} |`);
+  for (const [id, t] of Object.entries(report.tests)) {
+    const apart = t.environment === null ? " (not compared: each side by itself)" : "";
+    lines.push(`| **${shortName(id)}**${apart} | ${rateCell(t.candidate?.pass)} | ${rateCell(t.baseline?.pass)} |`);
+    for (const text of practiceTexts(t)) {
+      lines.push(`| ${text} | ${rateCell(t.candidate?.practices[text])} | ${rateCell(t.baseline?.practices[text])} |`);
     }
   }
   lines.push("");
   lines.push("## Flags");
   lines.push("");
-  if (!r.flags.length) lines.push("_none_");
-  for (const f of r.flags as { nodeid: string; practice?: string; flags: Flag[] }[]) {
-    const where = f.practice ? `${f.nodeid.split(" > ").slice(-1)[0]} — ${f.practice}` : f.nodeid.split(" > ").slice(-1)[0];
-    lines.push(`- \`${f.flags.join(", ")}\` — ${where}`);
+  if (!report.flags.length) lines.push("_none_");
+  for (const f of report.flags) {
+    lines.push(`- \`${f.flags.join(", ")}\` — ${shortName(f.nodeid)}${f.practice ? ` — ${f.practice}` : ""}`);
   }
   lines.push("");
   return lines.join("\n");
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+// Only as a script: importing it for a test must not start sessions.
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

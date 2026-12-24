@@ -5,14 +5,23 @@
 
 import { describe, expect, test } from "vitest";
 import {
+  NO_SKILLS,
+  UNRECORDED,
   activationFloorBreaches,
   activationSeries,
   aggregate,
   calcStats,
+  comparable,
   computeFlags,
   engagementByOutcome,
+  evidenceKey,
+  isConfirmed,
+  relation,
+  skillEnvironment,
   skillRefsUsed,
+  withEvidence,
   type EvalRecord,
+  type ListingEvidence,
 } from "./stats.js";
 
 const series = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -31,14 +40,209 @@ const rec = (over: Partial<EvalRecord>): EvalRecord => ({
   practices: [],
   num_turns: 1,
   metrics: { durationMs: 0, inputTokens: 0, outputTokens: 0, toolCallCount: 0 },
-  trace: { tools: [], subagents: [], skills: [], reads: [] },
+  trace: { tools: [], subagents: [], reads: [] },
   output_file: "outputs/r/a-case.md",
   ...over,
 });
 
+/** The three skill environments a row can come from; a row without them is an old one. */
+const CONFIRMED = { skill_source: "project", skill_listing_mode: "full", skill_listing_visibility: "complete" } as const;
+const NAMES_ONLY = { skill_source: "project", skill_listing_mode: "cli", skill_listing_visibility: "partial" } as const;
+const OLD = {
+  skill_source: undefined, skill_listing_mode: undefined, skill_listing_visibility: undefined, skill_listing_id: undefined,
+};
+/** In the skill tier no session has skills, so there is no list. */
+const CONTENT = { nodeid: "f.eval.ts > skill:x > a case" };
+
 /** An activation row: `activated` is the raw fact, `outcome` folds the polarity in. */
 const act = (over: Partial<EvalRecord>): EvalRecord =>
-  rec({ case_kind: "activation", skill: "s", should_activate: true, indicative: true, ...over });
+  rec({ case_kind: "activation", skill: "s", should_activate: true, indicative: true, ...CONFIRMED, skill_listing_id: "aaa", ...over });
+
+describe("skill environments", () => {
+  test("mode and visibility are told apart, and a missing field is unknown, not a guess by model", () => {
+    expect(skillEnvironment(rec(CONFIRMED))).toBe("project/complete");
+    expect(skillEnvironment(rec(NAMES_ONLY))).toBe("project/cli/partial");
+    expect(skillEnvironment(rec({ ...CONFIRMED, skill_listing_visibility: "unknown" }))).toBe("project/full/unknown");
+    expect(skillEnvironment(rec({ ...CONFIRMED, skill_source: "plugins" }))).toBe("plugins/complete");
+    for (const model of ["claude-haiku-4-5", "claude-sonnet-5"]) {
+      expect(skillEnvironment(rec({ model }))).toBe("unrecorded");
+      expect(isConfirmed(skillEnvironment(rec({ model })))).toBe(false);
+    }
+  });
+
+  test("a complete list is the same measurement whichever limit produced it", () => {
+    expect(skillEnvironment(rec({ ...CONFIRMED, skill_listing_mode: "cli" }))).toBe("project/complete");
+  });
+
+  test("two partial lists are one environment only when the same descriptions are missing", () => {
+    const partial = (gaps: string[], over: Partial<EvalRecord> = {}) =>
+      rec({ ...NAMES_ONLY, plugins_digest: "1", skill_listing_gaps: gaps, ...over });
+    expect(skillEnvironment(partial(["a", "b"]))).toBe(skillEnvironment(partial(["b", "a"])));
+    expect(skillEnvironment(partial(["a"]))).not.toBe(skillEnvironment(partial(["security"])));
+    const [agg] = Object.values(aggregate([partial(["a"]), partial(["security"], { outcome: false })]));
+    expect(agg).toMatchObject({ leftOut: 1, pass: series(0, 1) });
+  });
+
+  test("the id of the list decides, and a change of the plugins that no list shows splits nothing", () => {
+    const row = (id: string, digest: string) => rec({ ...CONFIRMED, skill_listing_id: id, plugins_digest: digest });
+    expect(skillEnvironment(row("aaa", "1"))).toBe(skillEnvironment(row("aaa", "2")));
+    expect(skillEnvironment(row("aaa", "1"))).not.toBe(skillEnvironment(row("bbb", "1")));
+    // Without an id, only the same revision is known to have had the same list.
+    const noId = (digest: string) => skillEnvironment(rec({ ...CONFIRMED, plugins_digest: digest }));
+    expect(noId("1")).toBe(noId("1"));
+    expect(noId("1")).not.toBe(noId("2"));
+  });
+
+  test("an activation case is split by whether the description under test was there", () => {
+    const [there, absent] = [true, false].map((skill_described) => act({ skill_described }));
+    expect(skillEnvironment(there)).not.toBe(skillEnvironment(absent));
+    expect([there, absent].map((r) => isConfirmed(skillEnvironment(r)))).toEqual([true, false]);
+    // In any other tier no single description is under test.
+    expect(skillEnvironment(rec({ ...CONFIRMED, skill_described: false }))).toBe("project/complete");
+  });
+
+  test("what a difference between two environments can mean", () => {
+    for (const e of [NO_SKILLS, "project/complete#a", "project/complete~a+target", "project/cli/partial#a", "project/cli/partial~a-target"]) {
+      expect(relation(e, e), e).toBe("same");
+    }
+    expect(relation("project/complete#a", "project/complete#b")).toBe("other-list");
+    expect(relation("project/complete#a+target", "project/complete#b+target")).toBe("other-list");
+    for (const [a, b] of [
+      ["project/complete#a", "plugins/complete#a"],
+      ["project/complete#a", "project/cli/partial#b"],
+      ["project/cli/partial#a", "project/cli/partial#b"],
+      ["project/unknown/unknown#a", "project/unknown/unknown#b"],
+      ["project/complete#a+target", "project/complete#b-target"],
+      ["project/complete", "project/complete#a"],
+      [UNRECORDED, "project/complete#a"],
+      [NO_SKILLS, "project/complete#a"],
+      [NO_SKILLS, UNRECORDED],
+    ]) {
+      expect(relation(a, b), `${a} vs ${b}`).toBe("different");
+      expect(relation(b, a), `${b} vs ${a}`).toBe("different");
+    }
+  });
+
+  test("what is not confirmed does not compare even with itself, whatever else is known of it", () => {
+    const suffixes = ["", "#aaa", "#aaa+target", "#aaa-target", "~aaa", "+target", "-target"];
+    for (const how of ["project/unknown/unknown", "project/full/unknown", "plugins/cli/unknown"]) {
+      for (const e of suffixes.map((s) => how + s)) expect(relation(e, e), e).toBe("different");
+    }
+    // Neither does a list nobody can name, a row nobody can vouch for, or a value of another version.
+    for (const e of ["project/complete", "project/complete+target", "project/cli/partial", UNRECORDED, "", "something else"]) {
+      expect(relation(e, e), e).toBe("different");
+    }
+  });
+
+  test("a row without skills by design is told from one that nobody can vouch for", () => {
+    expect(skillEnvironment(rec(CONTENT))).toBe(NO_SKILLS);
+    // A row that names its session is of a harness that would have named the source of its skills.
+    expect(skillEnvironment(rec({ session_id: "x" }))).toBe(NO_SKILLS);
+    for (const tier of ["agent:x", "retrieval:x", "workflow:x trigger", "workflow:skill:x"]) {
+      expect(skillEnvironment(rec({ nodeid: `f.eval.ts > ${tier} > skill: a case` })), tier).toBe(UNRECORDED);
+    }
+    // What a row says about itself goes before its tier.
+    expect(skillEnvironment(rec({ ...CONTENT, ...CONFIRMED, skill_listing_id: "a" }))).toBe("project/complete#a");
+  });
+
+  test("comparable keeps the confirmed rows and counts the others, whatever came last", () => {
+    const rows = [rec({}), rec(CONFIRMED), rec(CONFIRMED), rec(NAMES_ONLY)];
+    expect(comparable(rows)).toMatchObject({ environment: "project/complete", leftOut: 2 });
+    expect(comparable([rec({}), rec(NAMES_ONLY)])).toMatchObject({ environment: "project/cli/partial", leftOut: 1 });
+    expect(comparable([])).toEqual({ rows: [], environment: "unrecorded", leftOut: 0 });
+  });
+
+  test("a tier without skills has one environment, so its old and new rows still share a rate", () => {
+    const [agg] = Object.values(aggregate([rec(CONTENT), rec({ ...CONTENT, plugins_digest: "x", session_id: "y" })]));
+    expect(agg).toMatchObject({ environment: NO_SKILLS, leftOut: 0, pass: series(2, 2) });
+  });
+
+  test("an agent case never pools runs that had the skills with runs that had none", () => {
+    const now = { ...CONFIRMED, skill_source: "plugins" as const };
+    const [agg] = Object.values(aggregate([rec({ outcome: false }), rec({ outcome: false }), rec({ ...now, outcome: true })]));
+    expect(agg).toMatchObject({ environment: "plugins/complete", leftOut: 2, pass: series(1, 1) });
+  });
+
+  test("loading, refusal and reading of a skill are counted apart from the outcome", () => {
+    const row = (trace: Partial<EvalRecord["trace"]>, outcome: boolean) =>
+      rec({ ...CONFIRMED, skill_source: "plugins", outcome, trace: { tools: [], subagents: [], reads: [], ...trace } });
+    const [agg] = Object.values(
+      aggregate([
+        row({ skills_loaded: ["p:a"] }, false),
+        row({ skills_attempted: ["a"], skills_failed: ["a"], skill_files_read: ["/ws/skills/a/SKILL.md", "/ws/skills/a/references/x.md"] }, true),
+      ]),
+    );
+    expect(agg.skillUse).toEqual({ a: { loaded: 1, failed: 1, read: 1 } });
+    expect(agg.pass).toEqual(series(1, 2));
+  });
+});
+
+describe("evidence for old rows", () => {
+  const old = act({ ...OLD, run_id: "r1" });
+  const found = (visibility: "complete" | "partial" | "unknown", described: string[], gaps: string[] = []) => ({
+    session: "x",
+    id: "aaa",
+    facts: { visibility, described, gaps },
+  });
+  const evidence: Record<string, ListingEvidence> = { [evidenceKey(old)]: found("partial", [], ["s"]) };
+
+  test("is laid over the row it belongs to, and the mode stays unknown", () => {
+    expect(withEvidence(old, evidence)).toMatchObject({
+      skill_source: "project",
+      skill_listing_mode: "unknown",
+      skill_listing_visibility: "partial",
+      skill_listing_gaps: ["s"],
+      skill_listing_id: "aaa",
+      skill_described: false,
+    });
+    expect(withEvidence(act({ ...OLD, run_id: "r2" }), evidence).skill_source).toBeUndefined();
+  });
+
+  test("a list that may lack skills of its day is not pooled with a confirmed one, nor heard by its floor", () => {
+    const row = act({ ...OLD, run_id: "r1", skill: "security", activated: false, outcome: false });
+    const laid = withEvidence(row, { [evidenceKey(row)]: found("unknown", ["a"]) });
+    expect(skillEnvironment(laid)).toBe("project/unknown/unknown#aaa-target");
+    const now = act({ skill: "security", skill_listing_id: "bbb", skill_described: true, activated: false, outcome: false });
+    expect(comparable([laid, now])).toMatchObject({ leftOut: 1, rows: [now] });
+    expect(activationFloorBreaches([now], [laid, laid, laid, laid, now], 5)).toEqual([]);
+    expect(activationFloorBreaches([now], [now, now, now, now, now], 5)).toHaveLength(1);
+  });
+
+  test("a transcript names the list, which does not make an unknown one comparable", () => {
+    for (const described of [["s"], ["a"]]) {
+      const environment = skillEnvironment(withEvidence(old, { [evidenceKey(old)]: found("unknown", described) }));
+      expect(environment).toMatch(/^project\/unknown\/unknown#aaa[+-]target$/);
+      expect(relation(environment, environment)).toBe("different");
+    }
+    const partial = skillEnvironment(withEvidence(old, evidence));
+    expect(relation(partial, partial)).toBe("same");
+    // No transcript at all.
+    expect(relation(skillEnvironment(old), skillEnvironment(old))).toBe("different");
+  });
+
+  test("word for word a confirmed list, an old row joins the rows of that list", () => {
+    const laid = withEvidence(old, { [evidenceKey(old)]: found("complete", ["s"]) });
+    expect(skillEnvironment(laid)).toBe(skillEnvironment(act({ skill_listing_id: "aaa", skill_described: true })));
+  });
+
+  test("a row with a check of its own only learns the id it was recorded without", () => {
+    const own = act({ session_id: "x", skill_described: true, skill_listing_id: undefined });
+    const byId = { [evidenceKey(own)]: { session: "x", id: "aaa" } };
+    expect(withEvidence(own, byId)).toEqual({ ...own, skill_listing_id: "aaa" });
+    const complete = { ...own, skill_listing_id: "bbb" };
+    expect(withEvidence(complete, byId)).toBe(complete);
+  });
+
+  test("evidence of the first version, without an id, is not used", () => {
+    expect(withEvidence(old, { [evidenceKey(old)]: { visibility: "complete", gaps: [] } as never })).toBe(old);
+  });
+
+  test("never overrides what a row says about itself", () => {
+    expect(withEvidence(act({ run_id: "r1" }), evidence).skill_listing_visibility).toBe("complete");
+    const sessionWithoutSkills = rec({ ...old, session_id: "x" });
+    expect(withEvidence(sessionWithoutSkills, evidence)).toBe(sessionWithoutSkills);
+  });
+});
 
 describe("aggregate and rows without a verdict", () => {
   const judged = (passed: boolean) =>
@@ -210,6 +414,16 @@ describe("engagementByOutcome", () => {
     });
   });
 
+  test("history is taken from one skill environment only", () => {
+    const id = "f.eval.ts > d > a case";
+    const rows = [act({ activated: true }), act({ ...NAMES_ONLY, activated: false }), act({ ...OLD, activated: false })];
+    expect(engagementByOutcome(rows, { [id]: true }, { [id]: "project/complete#aaa" })[id]).toEqual(series(1, 1));
+    expect(engagementByOutcome(rows, { [id]: true })[id]).toEqual(series(1, 3));
+    // A case whose own list is not confirmed has no history, also when older rows look just like it.
+    const unconfirmed = act({ skill_listing_visibility: "unknown", activated: false });
+    expect(engagementByOutcome([unconfirmed, unconfirmed], { [id]: true }, { [id]: skillEnvironment(unconfirmed) })).toEqual({});
+  });
+
   test("a nodeid with unknown polarity is skipped, never assumed positive", () => {
     expect(engagementByOutcome([rec({ outcome: false })], {})).toEqual({});
     expect(engagementByOutcome([rec({ nodeid: "other" })], { "f.eval.ts > d > a case": true })).toEqual({});
@@ -257,7 +471,27 @@ describe("activationFloorBreaches", () => {
 
   test("lifetime engagement is recovered from rows predating the metadata", () => {
     // Old rows carry neither case_kind nor `activated`; polarity comes from the in-scope rows.
-    const old = Array.from({ length: 6 }, () => rec({ outcome: true }));
+    const old = Array.from({ length: 6 }, () => rec({ ...CONFIRMED, skill_listing_id: "aaa", outcome: true }));
     expect(activationFloorBreaches(zeros(2), old, 5)).toEqual([]);
+    expect(activationFloorBreaches(zeros(2), old.map((r) => ({ ...r, outcome: false })), 5)).toHaveLength(1);
+  });
+
+  test("a session that was not shown the descriptions convicts nobody", () => {
+    expect(activationFloorBreaches(zeros(5, NAMES_ONLY), zeros(9, NAMES_ONLY), 5)).toEqual([]);
+    const unconfirmed = { ...CONFIRMED, skill_listing_visibility: "unknown" as const };
+    expect(activationFloorBreaches(zeros(5, unconfirmed), zeros(9, unconfirmed), 5)).toEqual([]);
+  });
+
+  test("a revision without the skill convicts nobody, and neither do the rows of another list", () => {
+    const absent = { skill_described: false };
+    expect(activationFloorBreaches(zeros(5, absent), zeros(9, absent), 5)).toEqual([]);
+    const [here, elsewhere] = ["aaa", "bbb"].map((skill_listing_id) => ({ skill_listing_id, skill_described: true }));
+    expect(activationFloorBreaches(zeros(2, here), [...zeros(2, here), ...zeros(9, elsewhere)], 5)).toEqual([]);
+  });
+
+  test("unconfirmed old rows neither fill up the minimum nor save the case", () => {
+    expect(activationFloorBreaches(zeros(2), [...zeros(2), ...zeros(9, OLD)], 5)).toEqual([]);
+    const engagedOnce = act({ ...OLD, activated: true, outcome: true });
+    expect(activationFloorBreaches(zeros(2), [...zeros(5), engagedOnce], 5)).toHaveLength(1);
   });
 });

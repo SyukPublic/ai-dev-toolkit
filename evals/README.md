@@ -45,16 +45,66 @@ In this repo the assets are **plugin payloads** (`plugins/<plugin>/skills/<name>
   temp project once per process — it copies `workspace-template/` (a small neutral host
   project: `CLAUDE.md` with a "Read when" routing table, `docs/` with documented layer
   contracts, a stub `server/` module) and then copies **every** plugin's skills and agents
-  into the workspace's `.claude/`. Sessions run with `cwd` = that workspace and
-  `settingSources: ["project"]`. An agent case that needs documents the shared template should
+  into the workspace's `.claude/`. Sessions run with `cwd` = that workspace; `workflowTask` loads it as
+  a project (`settingSources: ["project"]`), `agentTask` loads no settings and gets the skills by loading
+  every plugin **as a plugin**, from a second throwaway copy (`evalPlugins()`). An agent case that needs documents the shared template should
   not carry (decision records, an imported specification) names a host project of its own with
   `hostProject: fixturePath(import.meta.url)("<directory>")`; it replaces the template for that case.
 
 Note on namespacing: installed as plugins, these skills are invoked namespaced
-(`engineering-paved-path:security`). In the eval workspace they run as **plain project
+(`engineering-paved-path:security`). In the workflow and retrieval tiers they run as **plain project
 skills** (unnamespaced) — a documented simplification that measures the artifacts' behavior
-without a `claude plugin install` step per run. (`skillEngaged` in `src/dsl/case.ts` accepts
-both the bare and the `plugin:skill` form, so cases stay valid either way.)
+without a `claude plugin install` step per run. (`skillEngaged` in `src/runtime/skill-trace.ts` accepts
+both the bare and the `plugin:skill` form, so cases stay valid either way.) In the agent tier they have
+their real names, and the bare one works as well.
+
+### Another revision of the plugins
+
+`EVAL_PLUGINS_DIR=<path to a plugins/ directory>` puts another revision under test, e.g. that of a second
+worktree. Harness and cases stay the same, so before and after differ in the plugins alone. Every tier
+resolves its artifacts from there, the expected skill list follows it, and each record carries
+`plugins_digest`, a hash of the files under test.
+
+### The skill list of a session
+
+The CLI gives the list of skills 1% of the model's context window: about 8000 characters at 200k tokens,
+most of it taken by the built-in skills. With all plugins loaded, `claude-haiku-4-5` then sees most of
+our skills by **name only** (16 of 19 on 2026-12-24), and a trigger case tests the name. A model with a 1M
+window has room for all of them, but only where the account and the backend give it that window. So the harness
+sets the limit itself:
+
+- `EVAL_SKILL_LISTING=full` (default) sends `SLASH_COMMAND_TOOL_CHAR_BUDGET=60000`; the list of all plugins
+  takes about 18,500 characters. `cli` removes the variable and measures what the CLI does by itself. A
+  value exported in your shell decides in neither mode.
+- **Asking is not getting.** After each session the harness reads the list from the session's transcript and
+  compares it with the descriptions of the very copy it loaded. The record has both facts:
+  `skill_listing_mode` (`full`, `cli`) and `skill_listing_visibility` (`complete`, `partial`, `unknown`), with
+  the names concerned in `skill_listing_gaps`. On an activation row `skill_described` says whether the description
+  under test was there; it is `false` as well when the revision has no such skill, although that list is
+  `complete`. Anything but `complete` is printed with the trace and in the summaries.
+- `skill_listing_id` is a hash of the very list. Rows are pooled only when it is the same: in the activation
+  summary, the floor and `eval:repeat`. Two `partial` lists with different descriptions missing are two lists. A
+  change of the plugins that touches no name or description (`plugins_digest` changes, the list does not) splits
+  nothing; a changed description starts the rates of the activation cases anew. The floor judges only cases whose
+  list was confirmed complete, with the description under test in it. What is left out is counted and printed.
+- **A difference is a number only where it can mean the change.** `eval:benchmark` computes the lift over the runs
+  both configurations share: per case the same list, and a verdict on both sides. Of several shared lists a confirmed
+  one goes first, then the one with more runs. If none is left, or more than one equally good, the lift is `N/A`
+  (`null` in the JSON) with the reason. `eval:delta` and the lifetime rates of `eval:compare` compare versions, so
+  there two complete lists with different texts do compare; an incomplete list compares only with the very same one.
+- **An unconfirmed list compares with none, not even with itself**, and knowing its id changes nothing. A series of
+  such runs still gets its rate in `eval:repeat`, marked as not confirmed, but no history, lift, delta or norm.
+- Rows from before 2026-12-24 have no such fields and count as **unknown**, whatever their model (`unrecorded`). The
+  skill tier is the exception (`no-skills`): it gives a session no skills by design, so its rows compare as ever.
+- `pnpm eval:listing-evidence` looks for the transcripts of those unknown rows, which the CLI keeps for a while, and
+  writes what they prove to `results/skill-listing-evidence.json`. It rewrites no row. A row is linked only to the one
+  session it can come from, and only if that session can belong to no other row. Which skills the plugins had that day
+  is in no transcript, so a list without visible gaps stays `unknown` unless it is, word for word, one that a later
+  session confirmed. On 2026-12-24 it linked 354 of 4017 rows: 9 complete, 169 partial, 176 unknown.
+
+`src/runtime/session-skills.test.ts` checks all of this against the installed CLI and a local stub of the API,
+without a model, in about ten seconds. Its negative control makes the limit too small on purpose; the `cli`
+mode is only measured, so a future CLI that lists everything breaks nothing.
 
 ## Four tiers
 
@@ -62,7 +112,7 @@ both the bare and the `plugin:skill` form, so cases stay valid either way.)
 |---|---|---|---|
 | skill | `skillTask` | what SKILL.md itself teaches | SKILL.md injected as system prompt, **no tools** |
 | retrieval | `runSkillRetrievalCases` | whether guidance living in `references/` is **reachable** and applied | judged exactly like the skill tier, but run against the on-disk workspace with tools — the model must consult the skill and `Read` the reference file itself |
-| agent | `agentTask` | the agent definition end-to-end | definition injected, frontmatter tools granted (mutating tools stripped), runs from the workspace |
+| agent | `agentTask` | what the agent definition makes of a task, with the plugins' skills at hand | definition injected as the system prompt, plugins loaded as plugins, mutating tools blocked, runs from the workspace ([not a real agent run](#agent-tier-and-a-real-run)) |
 | workflow | `workflowTask` | the systemic effect: routing, skill activation, subagent dispatch | real on-disk config loaded from the workspace |
 
 The skill tier injects **`SKILL.md` only**; `EVAL_SKILL_REFS=1` adds every `references/*.md`, which is
@@ -79,6 +129,31 @@ already read, do not ask for tool access" preamble is backwards here), keep the 
 the mechanism ("this project ships a skill … consult it and any reference file it points you to") so
 the case measures retrieval rather than selection — selection is the activation tier's question — and
 raise `maxTurns` to ~10, because `Skill` + `Read` come before the answer.
+
+### Agent tier and a real run
+
+The agent tier shows what a **definition** does with a task. It is not the agent as `run-plan` or a user
+starts it. Measured on 2026-12-24 with `implementer`, CLI 2.1.211 and the stub, by comparing what is sent:
+
+| | Agent eval | Real subagent |
+|---|---|---|
+| The definition | system prompt of the main session | system prompt of a subagent, started by a session that wrote its task |
+| Model | `EVAL_MODEL` (haiku by default) | the declared one (`model: opus`) |
+| Effort | `EVAL_EFFORT`, unset by default | the declared one (`effort: high`) |
+| Skills in the definition's `skills:` | **not loaded**; the agent has to call them | their full text is in the context from the start |
+| Other plugin skills | on demand, by full or bare name | on demand |
+| Project `CLAUDE.md` | not loaded | loaded |
+| Tools | mutating ones blocked, and `Agent` unless the definition declares it; other undeclared ones (`WebSearch`) are there, because an allow-list is inert under `bypassPermissions` | exactly the declared ones, `Write`, `Edit` and `Bash` included |
+| Room for the skill list | set by the harness | the CLI's own, by the model's window |
+
+So a red can come from guidance the real agent has preloaded, and a green says nothing about edits, builds or
+commands it would run. **Loading a skill and following it are two results**: the trace has the first
+(`skills_attempted`, `skills_loaded`, `skills_failed`, `skill_files_read`), the judge the second, and
+`eval:repeat` prints them apart. A call the tool refused is in `skills_failed` and is no use of a skill.
+
+Until 2026-12-24 this tier had no plugin skill at all: every call answered `Unknown skill`, 192 of 883
+recorded runs made one, and the trace showed it as a skill that was invoked. Rows since then carry
+`skill_source: "plugins"` and are not pooled with those.
 
 Two scorers: a deterministic **grounding gate** (substring slots, `patternMatch`) runs first;
 the **LLM judge** (binary PASS/FAIL per practice, verbatim-evidence rule, stronger judge
@@ -105,6 +180,7 @@ pnpm eval:repeat <pattern> -n 2 --label before    # stability across N runs
 pnpm eval:delta before after                      # per-practice diff of two labeled series
 pnpm eval:benchmark <pattern> -n 5                # lift: with vs without the artifact
 pnpm eval:compare                                 # pass/fail flips between the last two runs
+pnpm eval:listing-evidence                        # what old rows' transcripts say about their skill list
 
 pnpm typecheck        # what CI runs
 ```
@@ -132,6 +208,8 @@ Run them one after another.
 | `EVAL_MAX_TURNS` | `8` | default turn cap per session |
 | `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark) |
 | `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases |
+| `EVAL_SKILL_LISTING` | `full` | room for the list of skills: `full` fits every description, `cli` leaves the CLI's own limit (see *The skill list of a session*) |
+| `EVAL_PLUGINS_DIR` | `../plugins` | another revision of the plugins to put under test |
 | `EVAL_EFFORT` | unset | reasoning effort for the model under test (`low`…`max`). Unset = the SDK default for that model, which is what every row predating the knob was taken at. It exists because an agent definition can DECLARE one (`effort: xhigh` on four agents here) and the agent tier cannot honour it — `agentTask` injects the definition as a system prompt, so frontmatter is prose to the session, not configuration. Pair it with `EVAL_MODEL` to measure an agent as it actually runs: `EVAL_MODEL=claude-opus-5 EVAL_EFFORT=xhigh`. Stamped on every row and diffed by `eval:compare`, which warns on a mixed pair — the SDK **silently downgrades** an unsupported level, so a green run is not proof the level applied |
 | `EVAL_BACKEND` | `subscription` | `openrouter` = route inference via OpenRouter |
 | `OPENROUTER_API_KEY` | — | required when `EVAL_BACKEND=openrouter` |
@@ -150,11 +228,12 @@ pass/fail useless on its own — "engaged 4 times in 5" and "never engaged once"
 green suite. Two things close that gap:
 
 - Every run ends with an **activation summary**: per case, how often the skill engaged this run and
-  across every row recorded for the same `EVAL_MODEL`. Negatives are shown with their polarity
-  folded in, so *not* engaging reads as the pass. It reports; it never fails a run.
+  across every row recorded for the same `EVAL_MODEL` with the same skill list. Negatives are shown with their
+  polarity folded in, so *not* engaging reads as the pass. It reports; it never fails a run.
 - `eval:repeat` enforces the **activation floor**: an indicative positive that has **never** engaged
   exits non-zero. The verdict is computed over the case's whole recorded **lifetime** at the current
-  `EVAL_MODEL` (at least `EVAL_ACTIVATION_FAIL_N` rows), not over the series you just ran.
+  `EVAL_MODEL`, over rows with the same skill list, confirmed complete (at least `EVAL_ACTIVATION_FAIL_N`), not
+  over the series you just ran.
 
 Judging the lifetime is what makes the gate worth trusting. A skill that engages 1 run in 17 —
 measured, `onion-architecture`, whose workspace `CLAUDE.md` routes most architectural questions
@@ -162,7 +241,9 @@ away — produces an all-zero series of 5 about 73% of the time. Failing on that
 noise, and a gate that cries wolf gets ignored, which is how an invalid case survived unnoticed for
 the life of the repo. "Not once, ever" is a different claim, and it is the one worth blocking on.
 The activation summary still flags a zero in the current run from `EVAL_ACTIVATION_FLOOR_N`, marking
-it as a miss rather than a verdict when the lifetime disagrees.
+it as a miss rather than a verdict when the lifetime disagrees. After a changed description that lifetime is short
+again, so for a skill known to engage rarely run more than five before believing a zero. On the default activation
+model none is known: 181 of 181 recorded positives engaged.
 
 When the floor trips, suspect the **case** before the skill. The prompt may name a path that does
 not exist in `workspace-template/` (a skill cannot engage on a missing file, and the model is often
@@ -171,26 +252,38 @@ elsewhere. `results/outputs/` holds the trace that settles it.
 
 ### Why activation runs on a stronger model
 
-Activation asks whether a skill gets **selected**, which is a judgement task, and the cheap default
-cannot perform it for broad subjects. Measured across every activation row recorded at
-`claude-haiku-4-5`: framework- and version-specific skills engage in **every** run
+Activation asks whether a skill gets **selected**, which is a judgement task. The choice was made on the
+rows recorded at `claude-haiku-4-5` until August 2026: framework- and version-specific skills engage in **every** run
 (`react-best-practices` 11/11, `react-testing-library` 9/9, `fastify` 4/4, `next` 4/4,
 `workflow-retro` 6/6), while broad foundational ones sit at **11-32%** (`security` 12/37,
-`typescript-expert` 3/13, `run-plan` 5/27, `onion-architecture` 2/18). A miss there is not a trigger
-failure: median **967** output tokens and no tool calls at all in 29 of 78 misses — the model writing
-a full competent answer instead of consulting anything. An engagement is a median of 12 tokens.
+`typescript-expert` 3/13, `run-plan` 5/27, `onion-architecture` 2/18). A miss was a median of **967**
+output tokens with no tool calls at all in 29 of 78 misses, the model writing a full answer instead of
+consulting anything. On the `security` pair haiku scored **4/20** correct outcomes and sonnet **10/10**.
 
-On the `security` pair, one variable changed: haiku scored **4/20** correct outcomes, sonnet
-**10/10**, same description. Those reds measured the model.
+**What that does not show is why.** This page used to say that one variable had changed and that the reds
+measured the model. But haiku has 200k tokens, so it may have had the names without the descriptions, and
+sonnet had them all. No transcript of those runs is left, and the cause of those failures stays unproven. A
+repeat on 2026-12-24 (haiku, same day, same cases, the list confirmed in every session) cannot settle it
+either:
 
-So `EVAL_ACTIVATION_MODEL` defaults to `claude-sonnet-5` for this tier only. Two reasons it is safe
+| `security` pair, haiku | description visible | engages on the app review | stays out of the VPC question |
+|---|---|---|---|
+| `full` | 3 of 3 sessions | 1/3 | 3/3 |
+| `cli` | 0 of 2 sessions | 0/2 | 2/2 |
+
+Too few runs for a rate. What can be read from the replies: with the description, all three runs on the review
+named the skill, and the two misses ended before calling it, one at the turn cap, one asking for code that the
+workspace does not have; without it, neither run mentioned the skill. The old false activations (9 of 10 on the
+VPC question) did not come back in either mode.
+
+`EVAL_ACTIVATION_MODEL` still defaults to `claude-sonnet-5` for this tier only. Two reasons it is safe
 here and not for the rest: activation runs **no judge** (its cases have no `practices` — the verdict
 is the trace), so a stronger model cannot create the self-preference that `EVAL_JUDGE_MODEL` exists
 to avoid; and activation is the cheaper half — 26 short cases that early-stop on engagement, against
 51 judged quality cases with 4k+ token outputs. Raising `EVAL_MODEL` itself would put the model under
 test in the judge's own family for all 51.
 
-Two consequences worth knowing. The floor and the summary pool history **per model**, so switching
+Two consequences worth knowing. The floor and the summary pool history **per model** (and per skill list), so switching
 this makes them start from n=0 on the new model — the gate stays quiet until a case has
 `EVAL_ACTIVATION_FAIL_N` rows on it. And a red in the judged tiers is still worth a
 `EVAL_MODEL=claude-sonnet-5` probe before you treat it as a content gap: `security`'s NoSQL

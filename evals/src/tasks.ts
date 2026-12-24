@@ -12,11 +12,11 @@
  * become loadable project assets without a plugin-install step.
  */
 
-import { IS_BASELINE, MUTATING_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS } from "./config.js";
+import { IS_BASELINE, MUTATING_TOOLS, SPAWN_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS } from "./config.js";
 import { runClaude, type RunOptions } from "./runtime/run-claude.js";
 import { runContent } from "./runtime/dispatch.js";
 import { skillContent, agentContent, agentTools } from "./artifacts/load.js";
-import { evalWorkspace } from "./workspace.js";
+import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
 
 /**
  * Run a prompt with a skill's content injected (the 'candidate' condition). Under
@@ -38,22 +38,36 @@ export function skillTask(prompt: string, skillName: string, opts: RunOptions = 
  * frontmatter and run it from the assembled workspace, where the documented contracts
  * (docs/architecture.md) and the paved-path skills it consults are on disk — the way production
  * does. Both conditions (candidate + baseline) get the same tools so the measured lift stays fair.
+ *
+ * The plugins are loaded as plugins, from a throwaway copy and in both conditions alike, so the Skill tool
+ * knows `engineering-paved-path:security`, the name the definitions use, and `security`. The session still
+ * loads no settings and no CLAUDE.md. Until 2026-12-24 it had no plugin skill at all and every call answered
+ * `Unknown skill`; records made since carry `skill_source: "plugins"` and never pool with the older ones.
+ * What this tier still does not reproduce of a real agent run: evals/README.md, "Agent tier and a real run".
  */
 export function agentTask(prompt: string, agentName: string, opts: RunOptions = {}) {
   const systemPrompt = IS_BASELINE ? undefined : agentContent(agentName);
   const allowedTools = agentTools(agentName);
+  const { plugins, skills } = evalPlugins();
   // Stripping mutating tools from the DECLARED list is not a guard on its own: bypassPermissions
   // ignores allowedTools (same reason workflowTask carries a blocklist). `implementer` declares
   // Write/Edit/Bash and its entire purpose is to use them, so without this an implementer eval
   // would run a real shell and write real files. Not overridable via opts — placed after the
   // spread deliberately.
+  // The same goes for starting other agents, which the plugins now bring along: an `architecture-reviewer`
+  // without `Agent` in its tools started a second architecture-reviewer, whose reads and skills then counted
+  // as its own.
+  const spawns = allowedTools.some((t) => SPAWN_TOOLS.has(t));
+  const blocked = [...MUTATING_TOOLS, ...(spawns ? [] : SPAWN_TOOLS), ...(opts.disallowedTools ?? [])];
   return runClaude(prompt, {
     allowedTools,
     cwd: evalWorkspace(),
     ...opts,
     systemPrompt,
+    plugins,
+    skills: { source: "plugins", expected: skills },
     // Union, not replacement: a caller may ADD restrictions but can never drop the mandatory ones.
-    disallowedTools: [...new Set([...MUTATING_TOOLS, ...(opts.disallowedTools ?? [])])],
+    disallowedTools: [...new Set(blocked)],
   });
 }
 
@@ -73,10 +87,12 @@ export function agentTask(prompt: string, agentName: string, opts: RunOptions = 
  * dispatched subagent's own preloaded skills showed up in the PARENT trace as a false activation.
  */
 export function workflowTask(prompt: string, opts: RunOptions = {}) {
+  const cwd = opts.cwd ?? evalWorkspace();
   return runClaude(prompt, {
     allowedTools: WORKFLOW_ALLOWED_TOOLS,
-    cwd: evalWorkspace(),
     ...opts,
+    cwd,
+    skills: { source: "project", expected: workspaceSkills(cwd) },
     disallowedTools: [...new Set([...WORKFLOW_DISALLOWED_TOOLS, ...(opts.disallowedTools ?? [])])],
     settingSources: ["project"],
   });

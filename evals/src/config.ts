@@ -37,16 +37,20 @@ export const EVAL_EFFORT = process.env.EVAL_EFFORT as
 /**
  * Model for ACTIVATION cases only, defaulting to a stronger one than the tiers under judgement.
  *
- * Activation asks "does this skill get selected", which is a judgement task, and the cheap default
- * cannot perform it for broad subjects. Measured across every activation row recorded at
- * claude-haiku-4-5: framework- and version-specific skills engage in 100% of runs (react-best-
+ * Activation asks "does this skill get selected", which is a judgement task, and the cheap default did
+ * badly at it for broad subjects. Measured across the activation rows recorded at
+ * claude-haiku-4-5 until August 2026: framework- and version-specific skills engage in 100% of runs (react-best-
  * practices 11/11, react-testing-library 9/9, fastify 4/4, next 4/4, workflow-retro 6/6) while broad
  * foundational ones sit at 11-32% (security 12/37, typescript-expert 3/13, run-plan 5/27,
  * onion-architecture 2/18) — and a miss there is the model writing a full competent answer from its
  * own knowledge instead of consulting anything (median 967 output tokens on a miss, 12 on an
- * engagement; no tool calls at all in 29 of 78 misses). On the security pair, one variable changed,
- * haiku scored 4/20 correct outcomes and sonnet 10/10 with no content change. Those reds measured
- * the model, not the descriptions.
+ * engagement; no tool calls at all in 29 of 78 misses). On the security pair haiku scored 4/20 correct
+ * outcomes and sonnet 10/10 with no content change.
+ *
+ * WHY is not proven. This note used to say "one variable changed" and "those reds measured the model". But the
+ * CLI cuts the skill list to 1% of the context window, so haiku may have seen names where sonnet saw
+ * descriptions (src/runtime/skill-listing.ts), and no transcript of those runs is left to tell. evals/README.md
+ * has the repeat of 2026-12-24.
  *
  * Raised for THIS tier only, for two reasons. Activation runs no judge (its cases have no
  * `practices`; the verdict is the trace), so a stronger model here cannot create the self-preference
@@ -165,6 +169,20 @@ export const IS_BASELINE = EVAL_CONFIG === "baseline";
  * suites, and the retrieval tier absorbed it.
  */
 export const EVAL_SKILL_REFS = (process.env.EVAL_SKILL_REFS ?? "0") !== "0";
+
+/**
+ * How much room the list of skills gets in a session: `full` (default) fits every description, `cli` leaves the
+ * CLI's own limit, 1% of the context window. Why it matters, and why asking for `full` is not yet proof that the
+ * descriptions arrived: src/runtime/skill-listing.ts. A misspelled value stops the run: read as either mode, it
+ * would label the rows with something nobody asked for.
+ */
+export const EVAL_SKILL_LISTING = parseListingMode(process.env.EVAL_SKILL_LISTING);
+
+export function parseListingMode(value: string | undefined): "full" | "cli" {
+  if (value === undefined || value === "" || value === "full") return "full";
+  if (value === "cli") return "cli";
+  throw new Error(`EVAL_SKILL_LISTING must be "full" or "cli", not "${value}"`);
+}
 
 // --- Scoring / statistics thresholds ---------------------------------------
 export const DEFAULT_THRESHOLD = 0.6; // judge score gate for a quality case

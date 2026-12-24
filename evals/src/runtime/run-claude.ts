@@ -3,10 +3,18 @@
  * extracts what the session ACTUALLY did (tools, subagents, skills, reads) — not its prose.
  */
 
-import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
-import { EVAL_EFFORT, EVAL_MODEL, MAX_TURNS, SPAWN_TOOLS } from "../config.js";
+import { query, type Options, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
+import { EVAL_EFFORT, EVAL_MODEL, EVAL_SKILL_LISTING, MAX_TURNS, SPAWN_TOOLS } from "../config.js";
 import { REPO_ROOT } from "../artifacts/paths.js";
 import { subscriptionEnv } from "./env.js";
+import {
+  confirmListing,
+  withListingBudget,
+  type ExpectedSkill,
+  type ListingCheck,
+  type SkillListingMode,
+} from "./skill-listing.js";
+import { SkillTrace, type SkillUse } from "./skill-trace.js";
 
 export interface Metrics {
   durationMs: number;
@@ -16,12 +24,15 @@ export interface Metrics {
   toolCallCount: number;
 }
 
-export interface Result {
+/** How the plugins' skills got into a session: as project files, or as installed plugins. */
+export type SkillSource = "project" | "plugins";
+
+/** What a session did about skills (attempted, loaded, failed, files read) comes from SkillUse. */
+export interface Result extends SkillUse {
   text: string;
   toolsUsed: string[];
   subagents: string[];
-  /** Skills activated via the Skill tool (workflow mode); name may be "plugin:skill". */
-  skillsInvoked: string[];
+  /** Every path given to Read, whether or not the read succeeded. */
   filesRead: string[];
   numTurns: number;
   isError: boolean;
@@ -40,6 +51,14 @@ export interface Result {
    * SDK silently downgrades a level the model does not support, so this is what was ASKED for.
    */
   effort?: string;
+  /**
+   * The skills this session was given, and how much of their descriptions it was shown. Both are absent when it
+   * was given none (the skill tier, the judge, the control arm of a contrast case).
+   */
+  skillSource?: SkillSource;
+  skillListing?: ListingCheck & { mode: SkillListingMode };
+  /** The CLI's id of the session, which names its transcript. */
+  sessionId?: string;
   metrics: Metrics;
 }
 
@@ -55,13 +74,20 @@ export interface RunOptions {
   settingSources?: Array<"user" | "project" | "local">;
   /** Tools hard-blocked even under bypassPermissions (mutation guard for the workflow tier). */
   disallowedTools?: string[];
+  /** Plugins to load as an installation does, under their namespaces (the agent tier; see evalPlugins). */
+  plugins?: SdkPluginConfig[];
+  /** The skills this session loads, and from where. Without it nothing is said about the skill list. */
+  skills?: { source: SkillSource; expected: ExpectedSkill[] };
+  /** Overrides EVAL_SKILL_LISTING; `budget` replaces the limit of `full`, so a test can make it too small. */
+  skillListing?: { mode?: SkillListingMode; budget?: number };
   /**
-   * Early-stop hook. Called after every tool_use with the trace collected SO FAR; return true to
-   * end the session immediately. Lets a dispatch/trace case stop the moment its evidence is in
-   * (e.g. the subagent was launched) instead of waiting for a heavy nested subagent to finish.
+   * Early-stop hook. Called after every tool_use, and again once a skill call or the read of a skill's file is
+   * answered, with the trace collected SO FAR; return true to end the session immediately. Lets a
+   * dispatch/trace case stop the moment its evidence is in (e.g. the subagent was launched) instead of
+   * waiting for a heavy nested subagent to finish.
    * On an early stop the run is NOT an error and metrics reflect only what ran before the stop.
    */
-  stopWhen?: (partial: Pick<Result, "subagents" | "filesRead" | "skillsInvoked" | "toolsUsed">) => boolean;
+  stopWhen?: (partial: Pick<Result, "subagents" | "filesRead" | "toolsUsed"> & SkillUse) => boolean;
 }
 
 /**
@@ -144,6 +170,9 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
 
   const model = opts.model ?? EVAL_MODEL;
   const effort = opts.effort ?? EVAL_EFFORT;
+  const cwd = opts.cwd ?? REPO_ROOT;
+  const listingMode = opts.skillListing?.mode ?? EVAL_SKILL_LISTING;
+  const { settings, env } = memoryIsolation();
   const options: Options = {
     model,
     // Omitted entirely when unset, so every pre-existing row's conditions stay reproducible —
@@ -156,17 +185,20 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     allowedTools,
     ...noToolsOption(allowedTools),
     disallowedTools: opts.disallowedTools,
-    cwd: opts.cwd ?? REPO_ROOT,
+    cwd,
     // Default: do NOT load on-disk config — isolates the injected artifact. workflowTask overrides.
     settingSources: opts.settingSources ?? [],
-    ...memoryIsolation(),
+    ...(opts.plugins ? { plugins: opts.plugins } : {}),
+    settings,
+    env: withListingBudget(env as Record<string, string>, listingMode, opts.skillListing?.budget),
   };
 
   const textParts: string[] = [];
   const tools: string[] = [];
   const subagents: string[] = [];
-  const skills: string[] = [];
+  const skills = new SkillTrace();
   const reads: string[] = [];
+  let sessionId: string | undefined;
   let resultText = "";
   let isError = false;
   let errorSubtype: string | undefined;
@@ -183,11 +215,19 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   // duration_ms/usage, so those stay 0. Stamp duration ourselves, and accumulate output tokens
   // off each assistant message, so an early-stopped case still reports meaningful metrics.
   const startedAt = Date.now();
+  const enough = (): boolean =>
+    opts.stopWhen?.({
+      subagents: [...new Set(subagents)],
+      filesRead: reads,
+      toolsUsed: [...new Set(tools)],
+      ...skills.use(),
+    }) ?? false;
 
   // The SDK throws on an error result (e.g. max-turns). We still want the partial output
   // and the tool/subagent trace we collected, so catch and fall through with isError=true.
   try {
     loop: for await (const msg of query({ prompt, options })) {
+      sessionId ??= (msg as { session_id?: string }).session_id;
       if (msg.type === "assistant") {
         numTurns++;
         outputTokens += (msg.message as any).usage?.output_tokens ?? 0;
@@ -196,6 +236,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
           else if (block.type === "tool_use") {
             tools.push(block.name);
             toolCallCount++;
+            skills.call(block);
             const input = block.input ?? {};
             if (SPAWN_TOOLS.has(block.name)) {
               const sub = input.subagent_type ?? input.agent_type ?? input.name;
@@ -207,23 +248,23 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
               // (filesRead .includes("a/b/c.md")) match on Windows too; no-op on Linux/WSL.
               if (fp) reads.push(fp.replace(/\\/g, "/"));
             }
-            if (block.name === "Skill") {
-              const s = input.skill ?? input.command;
-              if (s) skills.push(s);
-            }
             // Evidence is in — break the loop before a heavy nested subagent runs to completion.
             // Breaking the async iterator triggers its return()/abort, tearing down the subprocess.
-            if (
-              opts.stopWhen?.({
-                subagents: [...new Set(subagents)],
-                filesRead: reads,
-                skillsInvoked: [...new Set(skills)],
-                toolsUsed: [...new Set(tools)],
-              })
-            ) {
+            if (enough()) {
               stoppedEarly = true;
               break loop;
             }
+          }
+        }
+      } else if (msg.type === "user") {
+        // The answers to the tool calls. A Skill call is evidence only once the tool has loaded the skill, so
+        // an activation case stops here and not at the call; the model has not acted on the skill's text yet.
+        const content = msg.message.content;
+        if (!Array.isArray(content)) continue;
+        for (const block of content as any[]) {
+          if (skills.result(block) && enough()) {
+            stoppedEarly = true;
+            break loop;
           }
         }
       } else if (msg.type === "result") {
@@ -257,12 +298,17 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   // Early stop never reached the result message, so fall back to the wall-clock duration.
   if (stoppedEarly && durationMs === 0) durationMs = Date.now() - startedAt;
 
+  const given = opts.skills;
+  const listing = given && { mode: listingMode, ...(await confirmListing(sessionId, cwd, given.expected)) };
+
   return {
     text: assembleText(textParts, resultText),
     toolsUsed: [...new Set(tools)],
     subagents: [...new Set(subagents)],
-    skillsInvoked: [...new Set(skills)],
+    ...skills.use(),
     filesRead: reads,
+    ...(given ? { skillSource: given.source, skillListing: listing } : {}),
+    sessionId,
     numTurns,
     isError,
     errorSubtype,
