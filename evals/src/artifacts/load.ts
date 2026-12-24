@@ -7,9 +7,10 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { MUTATING_TOOLS, EVAL_SKILL_REFS } from "../config.js";
+import { frontmatter } from "./frontmatter.js";
 import { skillDir, agentFile } from "./paths.js";
 
-function stripFrontmatter(md: string): string {
+export function stripFrontmatter(md: string): string {
   if (md.startsWith("---")) {
     const end = md.indexOf("\n---", 3);
     if (end !== -1) return md.slice(end + 4).replace(/^\n+/, "");
@@ -51,6 +52,24 @@ export function skillContent(
 export function agentContent(agentName: string): string {
   const f = agentFile(agentName);
   return stripFrontmatter(readFileSync(f, "utf8"));
+}
+
+export interface DeclaredAgent {
+  model?: string;
+  effort?: string;
+  /** Preloaded skills, under the names the definition gives them. */
+  skills: string[];
+  /** Whether it is offered the Skill tool; without it there is no skill list and nothing to load. */
+  skillTool: boolean;
+}
+
+/** What an agent's frontmatter asks the CLI for. */
+export function declaredAgent(agentName: string): DeclaredAgent {
+  const { model, effort, skills, tools } = frontmatter(readFileSync(agentFile(agentName), "utf8"));
+  const list = (value: unknown): string[] =>
+    (typeof value === "string" ? value.split(",") : ((value as unknown[]) ?? [])).map((s) => String(s).trim()).filter(Boolean);
+  const offered = list(tools);
+  return { model, effort, skills: list(skills), skillTool: offered.length === 0 || offered.some((t) => t === "*" || t === "Skill") };
 }
 
 // Tools the eval refuses to hand a subagent: evals run with bypassPermissions, so a mutating

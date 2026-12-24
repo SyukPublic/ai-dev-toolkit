@@ -4,7 +4,7 @@
  */
 
 import { query, type Options, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
-import { EVAL_EFFORT, EVAL_MODEL, EVAL_SKILL_LISTING, MAX_TURNS, SPAWN_TOOLS } from "../config.js";
+import { EVAL_EFFORT, EVAL_MODEL, EVAL_SKILL_LISTING, MAX_TURNS } from "../config.js";
 import { REPO_ROOT } from "../artifacts/paths.js";
 import { subscriptionEnv } from "./env.js";
 import {
@@ -14,7 +14,8 @@ import {
   type ListingCheck,
   type SkillListingMode,
 } from "./skill-listing.js";
-import { SkillTrace, type SkillUse } from "./skill-trace.js";
+import { SessionTrace } from "./session-trace.js";
+import type { SkillUse } from "./skill-trace.js";
 
 export interface Metrics {
   durationMs: number;
@@ -59,7 +60,30 @@ export interface Result extends SkillUse {
   skillListing?: ListingCheck & { mode: SkillListingMode };
   /** The CLI's id of the session, which names its transcript. */
   sessionId?: string;
+  cliVersion?: string;
+  /** The model that answered, by the answers themselves; several names are joined. Absent when nothing answered. */
+  modelUsed?: string;
+  /** The effort the CLI reported for the run, after any silent downgrade. Absent when it reported none. */
+  effortUsed?: string;
+  /** Set when a real agent was run (run-subagent.ts), not its definition injected into a session. */
+  agentRun?: AgentRun;
+  /**
+   * Why this run measured nothing: the agent's transcript is missing or not surely its own, the configuration could not
+   * be confirmed, or the time was up. The empty lists above then mean "not known" and never "did not".
+   */
+  measurementError?: string;
   metrics: Metrics;
+}
+
+export interface AgentRun {
+  /** `<plugin>:<name>`. */
+  type: string;
+  /** The CLI's id of the agent, which names its transcript. */
+  id?: string;
+  /** What the definition declares; an absent value is not declared. */
+  declared: { model?: string; effort?: string };
+  /** The skills whose text was in the context from the start, each confirmed against the revision under test. */
+  preloaded?: string[];
 }
 
 export interface RunOptions {
@@ -154,6 +178,9 @@ export const memoryIsolation = (): Pick<Options, "settings" | "env"> => ({
   env: { ...subscriptionEnv(), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
 });
 
+/** The model name on a message the CLI wrote itself, such as an API error. */
+export const SYNTHETIC = "<synthetic>";
+
 /** Run one headless Claude turn-loop and extract what it ACTUALLY did (not its prose). */
 export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<Result> {
   const allowedTools = opts.allowedTools ?? [];
@@ -173,6 +200,9 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   const cwd = opts.cwd ?? REPO_ROOT;
   const listingMode = opts.skillListing?.mode ?? EVAL_SKILL_LISTING;
   const { settings, env } = memoryIsolation();
+  let effortUsed: string | undefined;
+  let cliVersion: string | undefined;
+  const modelsUsed = new Set<string>();
   const options: Options = {
     model,
     // Omitted entirely when unset, so every pre-existing row's conditions stay reproducible —
@@ -191,19 +221,17 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     ...(opts.plugins ? { plugins: opts.plugins } : {}),
     settings,
     env: withListingBudget(env as Record<string, string>, listingMode, opts.skillListing?.budget),
+    // Only reads what the CLI says about the turn; the model sees nothing of it.
+    hooks: { Stop: [{ hooks: [async (input) => ((effortUsed = input.effort?.level ?? effortUsed), {})] }] },
   };
 
-  const textParts: string[] = [];
-  const tools: string[] = [];
-  const subagents: string[] = [];
-  const skills = new SkillTrace();
-  const reads: string[] = [];
+  const trace = new SessionTrace();
+  const { textParts, tools, subagents, skills, reads } = trace;
   let sessionId: string | undefined;
   let resultText = "";
   let isError = false;
   let errorSubtype: string | undefined;
   let numTurns = 0;
-  let toolCallCount = 0;
   // Resource metrics, read defensively off the result message (field names verified against the
   // installed SDK's types). On the subscription path total_cost_usd is meaningless, so we ignore
   // it and surface tokens only. Fall back to 0 whenever a field is absent — never throw.
@@ -228,32 +256,17 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   try {
     loop: for await (const msg of query({ prompt, options })) {
       sessionId ??= (msg as { session_id?: string }).session_id;
+      if (msg.type === "system" && msg.subtype === "init") cliVersion = msg.claude_code_version;
       if (msg.type === "assistant") {
         numTurns++;
+        if (!msg.parent_tool_use_id && msg.message.model !== SYNTHETIC) modelsUsed.add(msg.message.model);
         outputTokens += (msg.message as any).usage?.output_tokens ?? 0;
         for (const block of msg.message.content as any[]) {
-          if (block.type === "text") textParts.push(block.text);
-          else if (block.type === "tool_use") {
-            tools.push(block.name);
-            toolCallCount++;
-            skills.call(block);
-            const input = block.input ?? {};
-            if (SPAWN_TOOLS.has(block.name)) {
-              const sub = input.subagent_type ?? input.agent_type ?? input.name;
-              if (sub) subagents.push(sub);
-            }
-            if (block.name === "Read") {
-              const fp = input.file_path ?? input.path;
-              // Normalize to POSIX separators so downstream forward-slash substring checks
-              // (filesRead .includes("a/b/c.md")) match on Windows too; no-op on Linux/WSL.
-              if (fp) reads.push(fp.replace(/\\/g, "/"));
-            }
-            // Evidence is in — break the loop before a heavy nested subagent runs to completion.
-            // Breaking the async iterator triggers its return()/abort, tearing down the subprocess.
-            if (enough()) {
-              stoppedEarly = true;
-              break loop;
-            }
+          // Evidence is in — break the loop before a heavy nested subagent runs to completion.
+          // Breaking the async iterator triggers its return()/abort, tearing down the subprocess.
+          if (trace.said(block) && enough()) {
+            stoppedEarly = true;
+            break loop;
           }
         }
       } else if (msg.type === "user") {
@@ -314,6 +327,9 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     errorSubtype,
     model,
     effort,
-    metrics: { durationMs, inputTokens, outputTokens, toolCallCount },
+    cliVersion,
+    modelUsed: [...modelsUsed].join(", ") || undefined,
+    effortUsed,
+    metrics: { durationMs, inputTokens, outputTokens, toolCallCount: tools.length },
   };
 }

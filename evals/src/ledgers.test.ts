@@ -34,7 +34,7 @@ function start(dir: string, args: string[], more: Record<string, string> = {}): 
 const run = [VITEST, "run", ...CONFIG];
 const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src/ledger-fixture/two.eval.ts", ...CONFIG, ...args];
 
-const dirs = { plain: "", manual: "", series: "", temp: "" };
+const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "" };
 const out: Record<string, string> = {};
 const read = <T,>(dir: string, file: string): T[] =>
   readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
@@ -45,7 +45,7 @@ const name = (nodeid: string) => nodeid.split(" > ").pop();
 
 beforeAll(async () => {
   // Here and not above: `vitest list` loads this file and runs no afterAll.
-  for (const key of ["plain", "manual", "series", "temp"] as const) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
+  for (const key of ["plain", "manual", "series", "temp", "refused", "lost"] as const) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
   // Every process of these two finds a folder in its way, under the name that only its pid tells apart, with a file in it.
   const inTheWay = join(dirs.temp, "in-the-way.mjs");
   writeFileSync(inTheWay, `
@@ -65,6 +65,9 @@ beforeAll(async () => {
     d: start(dirs.manual, run, { EVAL_RUN_ID: "mine" }),
     left: start(dirs.series, tool("src/repeat.ts", "-n", "2", "--label", "left"), { EVAL_RUN_ID: "mine" }),
     right: start(dirs.series, tool("src/repeat.ts", "-n", "2", "--label", "right"), { EVAL_RUN_ID: "mine" }),
+    lost: start(dirs.lost, ["--import", "tsx", "src/repeat.ts", FILE, ...CONFIG, "-t", "nothing measured", "-n", "2", "--label", "lost"]),
+    noLift: start(dirs.refused, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_AGENT_RUN: "subagent" }),
+    noBaseline: start(dirs.refused, run, { EVAL_AGENT_RUN: "subagent", EVAL_CONFIG: "baseline" }),
     lift: start(dirs.series, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_RUN_ID: "mine" }),
   };
   for (const [key, job] of Object.entries(jobs)) out[key] = await job;
@@ -114,7 +117,7 @@ test("what became of the cases without a score is told apart", () => {
       const u = unscored(own(rows), own(seen));
       expect({ ...u, unclear: Object.values(u.unclear).flat(), judge: u.judge.map(name) }, dir).toEqual({
         failed: [`${FILE} > skill:one > dies`, `${FILE} > skill:one > scored and cannot be written`],
-        judge: ["judge fails"],
+        judge: ["judge fails", "nothing measured"],
         skipped: [`${FILE} > skill:one > skipped`, `${FILE} > skill:one > to do`],
         unclear: [`${FILE} > skill:hook > never ran`],
         unknown: [],
@@ -123,10 +126,33 @@ test("what became of the cases without a score is told apart", () => {
   }
 });
 
+test("a run that measured nothing is not judged, and its row says why and not what the agent did", () => {
+  const row = (label: string) => records(dirs.plain).find((r) => r.label === label)!;
+  expect(row("nothing measured")).toMatchObject({ outcome: false, measurement_error: "the time was up", trace: false, practices: [] });
+  expect(row("nothing measured")).not.toHaveProperty("judge_calls");
+  expect(row("nothing measured")).not.toHaveProperty("score");
+  expect(row("judge fails")).toMatchObject({ outcome: false, judge_error: "no JSON", judge_calls: 2, trace: { tools: [] } });
+  expect(out.a).toContain("not measured: the time was up");
+});
+
+test("a series in which no run measured anything has no verdict, no metrics and no environment", () => {
+  expect(records(dirs.lost).map((r) => r.measurement_error)).toEqual(["the time was up", "the time was up"]);
+  const [agg] = Object.values<any>(JSON.parse(readFileSync(join(dirs.lost, "repeat-lost.json"), "utf8")).tests);
+  expect(agg).toMatchObject({ pass: { total: 0 }, unscored: 2, leftOut: 0, environment: "unrecorded", metrics: { durationMs: { n: 0 }, numTurns: { n: 0 } } });
+  const summary = out.lost.split("Repeat summary")[1];
+  expect(summary).toMatch(/no verdict\s+nothing measured\n\s+2 run\(s\) not scored/);
+  expect(summary).not.toMatch(/ ± |not confirmed|left out/); // nothing was measured, so there is nothing to say of it
+});
+
+test("a real agent without its definition is refused before anything runs", () => {
+  for (const key of ["noLift", "noBaseline"]) expect(out[key], key).toMatch(/EVAL_AGENT_RUN=subagent has no baseline/);
+  expect(readdirSync(dirs.refused)).toEqual([]);
+});
+
 test("eval:compare sees one run under a shared id, takes no row for the result, and names what has no record", async () => {
   const said = await start(dirs.manual, ["--import", "tsx", "src/compare.ts", "mine", "mine"]);
   expect(said).toContain("2 vitest processes wrote records under this run id");
-  expect(said).toMatch(/several records of one case in mine: 7/);
+  expect(said).toMatch(/several records of one case in mine: 8/);
   expect(said).toMatch(/failed without a record in mine: 4/);
 });
 

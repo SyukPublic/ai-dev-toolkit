@@ -26,7 +26,7 @@ export interface HistoryRow {
 export interface Unscored {
   /** Failed, was to leave a record, and left none. Not known at which step, so it may have been scored. */
   failed: string[];
-  /** Recorded, but the judge gave no verdict. */
+  /** Recorded, but without a verdict: the judge gave none, or the run could not be measured. */
   judge: string[];
   /** Skipped or to do, on purpose. */
   skipped: string[];

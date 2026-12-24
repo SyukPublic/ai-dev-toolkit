@@ -1,5 +1,5 @@
 /**
- * Pins the tool blocklist. Free — no model, no session.
+ * Pins the tool blocklist, and what a real agent is run with. Free — no model, no session.
  *
  * It exists because the blocklist is a DENYLIST OF NAMES and its failure mode is silence: a tool
  * that runs commands but is not named here is simply allowed, and nothing anywhere says so. That
@@ -13,7 +13,7 @@
  */
 
 import { test, expect } from "vitest";
-import { MUTATING_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS } from "./config.js";
+import { MUTATING_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS, agentSettings, parseAgentRun } from "./config.js";
 
 const EXECUTES = ["Bash", "PowerShell", "Monitor"];
 const WRITES = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -58,4 +58,32 @@ test("researcher's method survives the blocklist — WebSearch and WebFetch stay
     expect(MUTATING_TOOLS, `agent tier blocks ${tool}`).not.toContain(tool);
     expect(WORKFLOW_DISALLOWED_TOOLS, `workflow tier blocks ${tool}`).not.toContain(tool);
   }
+});
+
+test("EVAL_AGENT_RUN: the default is the old mode, and what cannot be a real agent is refused", () => {
+  expect([undefined, "", "injected", "subagent"].map((v) => parseAgentRun({ EVAL_AGENT_RUN: v }))).toEqual([
+    "injected", "injected", "injected", "subagent",
+  ]);
+  expect(() => parseAgentRun({ EVAL_AGENT_RUN: "real" })).toThrow(/"injected" or "subagent", not "real"/);
+  expect(() => parseAgentRun({ EVAL_AGENT_RUN: "subagent", EVAL_CONFIG: "baseline" })).toThrow(/no baseline/);
+  expect(() => parseAgentRun({ EVAL_AGENT_RUN: "subagent", EVAL_BACKEND: "openrouter" })).toThrow(/openrouter/);
+  expect(parseAgentRun({ EVAL_CONFIG: "baseline" })).toBe("injected");
+});
+
+test("a real agent runs as it declares, under a full model ID, unless told otherwise", () => {
+  const settings = (declared: object, override = {}) => {
+    const { model, effort, env } = agentSettings(declared, override);
+    return [model, effort, env.ANTHROPIC_DEFAULT_OPUS_MODEL, env.ANTHROPIC_DEFAULT_SONNET_MODEL, env.CLAUDE_CODE_EFFORT_LEVEL];
+  };
+  const [opus, sonnet] = ["claude-opus-5-6", "claude-sonnet-5-6"];
+  expect(settings({ model: "opus", effort: "xhigh" })).toEqual([opus, "xhigh", opus, sonnet, undefined]);
+  expect(settings({ model: "sonnet" })).toEqual([sonnet, "medium", opus, sonnet, undefined]);
+  expect(settings({ model: "claude-y", effort: "low" })).toEqual(["claude-y", "low", opus, sonnet, undefined]);
+  expect(settings({ model: "opus", effort: "xhigh" }, { model: "claude-y", effort: "low" })).toEqual(["claude-y", "low", "claude-y", sonnet, "low"]);
+
+  // Each of these would spend a session on something nobody could tell from what was asked for.
+  expect(() => settings({ model: "haiku" })).toThrow(/no full ID/);
+  expect(() => settings({})).toThrow(/no full ID/);
+  expect(() => settings({ model: "claude-y" }, { model: "claude-z" })).toThrow(/cannot replace/);
+  expect(() => settings({ model: "opus", effort: "high" }, { model: "claude-haiku-4-5" })).toThrow(/no effort setting/);
 });

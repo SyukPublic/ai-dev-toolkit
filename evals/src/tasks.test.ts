@@ -67,8 +67,9 @@ test("candidate and baseline differ in the injected definition and in nothing el
     // The mock writes no transcript, so the run has to say that nothing is confirmed.
     expect(result).toMatchObject({ skillSource: "plugins", skillListing: { mode: "full", visibility: "unknown" } });
   }
-  // Paths apart, which are per process: same tools, same limits, same environment.
-  const same = ({ systemPrompt, plugins: _p, cwd: _c, env, ...rest }: any) => ({ ...rest, limit: env.SLASH_COMMAND_TOOL_CHAR_BUDGET });
+  // Paths apart, which are per process, and the hook, a function of each run: same tools, same limits, same environment.
+  const same = ({ systemPrompt, plugins: _p, cwd: _c, env, hooks, ...rest }: any) =>
+    ({ ...rest, hooks: Object.keys(hooks), limit: env.SLASH_COMMAND_TOOL_CHAR_BUDGET });
   expect(same(baseline.options)).toEqual(same(candidate.options));
 });
 

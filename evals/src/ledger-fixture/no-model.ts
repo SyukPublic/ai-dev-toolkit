@@ -19,6 +19,7 @@ async function task(prompt: string): Promise<Result> {
     toolsUsed: [], subagents: [], filesRead: [],
     skillsAttempted: [], skillsLoaded: [], skillsFailed: [], skillFilesRead: [],
     numTurns: 1, isError: false, model: EVAL_ACTIVATION_MODEL,
+    ...(prompt === "not measured" ? { isError: true, measurementError: "the time was up" } : {}),
     metrics: { durationMs: 1, inputTokens: 1, outputTokens: 1, toolCallCount: 0 },
   };
 }

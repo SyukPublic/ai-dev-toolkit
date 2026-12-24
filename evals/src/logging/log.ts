@@ -37,8 +37,19 @@ export function listingWarning(listing: Result["skillListing"]): string | undefi
  */
 export function logTrace(label: string, result: Result): void {
   if (QUIET) return;
+  if (result.measurementError !== undefined) {
+    console.log(`\n  trace: ${label} — ${RED}NOT MEASURED${RESET}: ${result.measurementError}`);
+    return;
+  }
   const status = result.isError ? `${RED}ERROR${RESET}` : `${GREEN}ok${RESET}`;
   console.log(`\n  trace: ${label} — ${status} (${result.numTurns} turns)`);
+  if (result.agentRun) {
+    const { type, declared, preloaded } = result.agentRun;
+    console.log(
+      `    agent:     ${type} | declared ${declared.model}/${declared.effort ?? "no effort"} | ran on ${result.modelUsed}` +
+        ` with ${result.effortUsed}, CLI ${result.cliVersion} | preloaded: ${list(preloaded ?? [])}`,
+    );
+  }
   console.log(`    tools:     ${result.toolsUsed.join(", ") || "(none)"}`);
   console.log(`    subagents: ${result.subagents.join(", ") || "(none)"}`);
   console.log(`    ${skillReport(result)}`);

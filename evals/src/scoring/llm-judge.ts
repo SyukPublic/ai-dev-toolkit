@@ -21,6 +21,8 @@ export interface Verdict {
   passed: number;
   total: number;
   score: number;
+  /** Sessions the judge took: 2 when the first reply could not be read. */
+  calls: number;
 }
 
 /**
@@ -119,15 +121,18 @@ export async function llmJudge(output: string, practices: string[], model = EVAL
   // Only an UNREADABLE reply is asked again, never an unwelcome one: a retry that could see the verdict
   // would pick the better of two.
   let rows: JudgeRow[] | undefined;
-  for (let attempt = 1; rows === undefined; attempt++) {
+  let calls = 0;
+  while (rows === undefined) {
+    calls++;
     try {
       rows = await ask();
     } catch (e) {
-      if (!(e instanceof JudgeError) || attempt >= JUDGE_ATTEMPTS) throw e;
+      if (e instanceof Error) Object.assign(e, { calls }); // a session that failed was one as well
+      if (!(e instanceof JudgeError) || calls >= JUDGE_ATTEMPTS) throw e;
     }
   }
   const results = bindPractices(rows, practices);
   const total = results.length || 1;
   const passed = results.filter((r) => r.passed).length;
-  return { results, passed, total, score: passed / total };
+  return { results, passed, total, score: passed / total, calls };
 }

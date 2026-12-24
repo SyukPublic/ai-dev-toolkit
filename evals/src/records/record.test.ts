@@ -10,13 +10,18 @@ import { describe, expect, test } from "vitest";
 import { deriveOutcome, writeReply, type RecordData } from "./record.js";
 
 const result = { isError: false } as RecordData["result"];
-const verdict = (score: number): RecordData["verdict"] => ({ results: [], passed: 0, total: 1, score });
+const verdict = (score: number): RecordData["verdict"] => ({ results: [], passed: 0, total: 1, score, calls: 1 });
 
 describe("deriveOutcome", () => {
   test("a judge that gave no verdict is never a pass", () => {
     // The bug: gate passed, session fine, verdict missing -> fell through to !isError -> true.
     expect(deriveOutcome({ result, grounded: 1, threshold: 0.6, judgeError: "no JSON" })).toBe(false);
     expect(deriveOutcome({ result, threshold: 0.6, judgeError: "" })).toBe(false);
+  });
+
+  test("a run that measured nothing is never a pass, whatever else was said of it", () => {
+    const lost = { isError: false, measurementError: "" } as RecordData["result"];
+    expect(deriveOutcome({ result: lost, outcome: true, grounded: 1, threshold: 0.6, verdict: verdict(1) })).toBe(false);
   });
 
   test("a verdict is held against the threshold", () => {

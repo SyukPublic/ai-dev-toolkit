@@ -151,6 +151,11 @@ function runQualityCases(artifact: string, cases: QualityCase[], task: Task): vo
         ...(c.hostProject ? { cwd: evalWorkspace(c.hostProject) } : {}),
       });
       logTrace(c.name, result);
+      // Nothing was measured, so there is nothing to judge, and the record says so instead of giving a verdict.
+      if (result.measurementError !== undefined) {
+        record(c.name, { result, threshold });
+        throw new Error(`not measured: ${result.measurementError}`);
+      }
 
       // measure → record → assert. Everything measurable runs in the try; record() fires in the
       // finally with whatever accumulated; the asserts happen strictly after. A failing config
@@ -158,18 +163,21 @@ function runQualityCases(artifact: string, cases: QualityCase[], task: Task): vo
       let grounded: number | undefined;
       let verdict: Verdict | undefined;
       let judgeError: string | undefined;
+      let judgeCalls: number | undefined;
       try {
         // Cheap deterministic tier first — the grounding gate. When it fails the judge is skipped.
         if (c.grounding?.length) grounded = patternMatch(result.text, c.grounding);
         if (c.practices?.length && (grounded === undefined || grounded === 1)) {
           verdict = await llmJudge(result.text, c.practices).catch((e: unknown) => {
             judgeError = String(e instanceof Error ? e.message : e);
+            judgeCalls = (e as { calls?: number }).calls;
             throw e;
           });
+          judgeCalls = verdict.calls;
           logVerdict(c.name, verdict);
         }
       } finally {
-        record(c.name, { result, verdict, grounded, threshold, judgeError });
+        record(c.name, { result, verdict, grounded, threshold, judgeError, judgeCalls });
       }
 
       if (grounded !== undefined) {

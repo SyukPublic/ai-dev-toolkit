@@ -245,13 +245,17 @@ Key env vars: `EVAL_MODEL` (default `claude-haiku-4-5`), `EVAL_JUDGE_MODEL` (def
 list instead of one that fits every description), `EVAL_PLUGINS_DIR` (another revision of the plugins
 under test), `EVAL_SKILL_REFS=1` (skill tier also injects
 `references/*.md`, and registers the two index-shaped suites' content cases — off by default),
-`EVAL_EFFORT` (reasoning effort, unset = the SDK default), `EVAL_BACKEND=openrouter`,
+`EVAL_EFFORT` (reasoning effort, unset = the SDK default), `EVAL_AGENT_RUN=subagent` (agent tier: the real agent
+instead of its injected definition), `EVAL_BACKEND=openrouter`,
 `EVAL_MAX_TURNS`. Full table in `evals/README.md`.
 
-**Four agents declare `model:` and `effort:`, and the agent tier honours neither on its own** —
-`agentTask` injects the definition as a system prompt, so that frontmatter is prose to the
-session. Measure a red on the model the agent actually declares before believing it:
-`EVAL_MODEL=claude-opus-5 EVAL_EFFORT=xhigh`. Two `brainstormer` practices sat at 0/5 and 12/15
+**Every agent declares `model:`, most of them `effort:` and `skills:`, and the agent tier honours none of it by
+default** — `agentTask` injects the definition as a system prompt, so that frontmatter is prose to the
+session. Measure a red on the agent as it is declared before believing it: `EVAL_AGENT_RUN=subagent` has the CLI start
+it, with the declared model, effort and preloaded skills, each confirmed per run. A run that cannot be confirmed, or
+that ran out of time, is a `measurement_error`, never "did not use the skill"; there is no baseline in this mode. After
+a change of an agent's frontmatter, of the SDK or here, run `pnpm vitest run src/runtime/run-subagent.test.ts` (the
+real CLI against a stub, no model). Two `brainstormer` practices sat at 0/5 and 12/15
 across five haiku series and three rule revisions, and both went ~perfect at the declared model
 with no further wording change. Budget for it — that suite costs ~3x the tokens and 3-6x the wall
 clock of a haiku run.
@@ -264,7 +268,7 @@ Four tiers, each isolating a different failure mode:
 | ---- | ---- | -------- | --------- |
 | skill | `skillTask` | what `SKILL.md` itself teaches | `SKILL.md` injected as system prompt, **no tools** |
 | retrieval | `runSkillRetrievalCases` | whether guidance in `references/` is **reachable** and applied | judged like the skill tier, but run against the on-disk workspace with tools, so the model must consult the skill and `Read` the reference itself |
-| agent | `agentTask` | what the agent definition makes of a task | definition injected as system prompt, plugins loaded as plugins, mutating tools blocked, runs from the workspace |
+| agent | `agentTask` | what the agent definition makes of a task | definition injected as system prompt (or the agent started by the CLI: `EVAL_AGENT_RUN=subagent`), plugins loaded as plugins, mutating tools blocked, runs from the workspace |
 | workflow | `workflowTask` | routing, skill activation, subagent dispatch | real on-disk config loaded from the workspace |
 
 The skill tier injects **`SKILL.md` only** — `EVAL_SKILL_REFS=1` adds every `references/*.md`, which
@@ -296,8 +300,8 @@ Two adaptations worth knowing before debugging a surprising result:
   plugin's skills and agents into that workspace's `.claude/`. In the workflow and retrieval tiers skills
   consequently run **unnamespaced**, unlike a real install. The agent tier loads no project settings and gets
   the plugins as plugins, from a throwaway copy (`evalPlugins()`), so their real names work there. It is still
-  not a real agent run: no declared model, effort or preloaded `skills:`, no `CLAUDE.md` (table in
-  `evals/README.md`). `skillEngaged` accepts both the bare and `plugin:skill` forms. Only a skill the tool
+  not a real agent run: no declared model, effort or preloaded `skills:` unless `EVAL_AGENT_RUN=subagent`, and no
+  `CLAUDE.md` in either mode (table in `evals/README.md`). `skillEngaged` accepts both the bare and `plugin:skill` forms. Only a skill the tool
   **loaded** counts: a refused call goes to `trace.skills_failed`.
 
 **What a session was shown of the skills is measured, not assumed.** The CLI cuts the skill list to 1% of the

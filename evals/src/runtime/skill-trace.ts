@@ -78,8 +78,58 @@ export class SkillTrace {
   }
 }
 
-/** A skill is addressed bare in the workspace and as `plugin:skill` in an installation. */
-export const isSkill = (called: string, skill: string): boolean => called === skill || called.endsWith(`:${skill}`);
+/** The name of a skill that was called, as the CLI reads it: without spaces around it and one slash in front. */
+export const skillName = (called: string): string => called.trim().replace(/^\//, "");
+
+const isNamed = (name: string, skill: string): boolean => name === skill || name.endsWith(`:${skill}`);
+
+/**
+ * Whether a call was of this skill. A skill is addressed bare in the workspace and as `plugin:skill` in an installation,
+ * so its bare name covers both, and its full name is of one plugin only.
+ */
+export const isSkill = (called: string, skill: string): boolean => isNamed(skillName(called), skill);
+
+/** `Launching skill: <name>` and nothing more, or the name of a skill that forked, with its result after it. */
+const LOADED = /^(?:Launching skill: (.+)|Skill "(.+?)" completed \(forked execution\)\.)/;
+/** The refusals that name the skill. Others, like a denied call, name none. */
+const REFUSED = [
+  /^Unknown skill: (.+?)(?:\. (?:Did you mean|Directory-scoped variants exist).*)?$/,
+  /^Invalid skill format: (.*)$/,
+  /^Skill (.+?) (?:cannot be used with|is not in this session's|could not be downloaded|is already executing) /,
+  /^(.+?) is an? .+, not a skill\./,
+];
+const nameIn = (refusal: string): string[] => {
+  const reason = `${refusal.replace(/<\/?tool_use_error>/g, "").trim()} `;
+  return REFUSED.flatMap((form) => reason.match(form)?.[1].trim() ?? []).slice(0, 1);
+};
+/** What was said, a refusal apart from what follows it. A tag further on in a text is a quote, not a refusal. */
+const partsOf = (text: string): string[] => {
+  const [, refusal, rest] = text.match(/^\s*(<tool_use_error>[^]*?<\/tool_use_error>)([^]*)$/) ?? [];
+  return refusal ? [refusal, ...partsOf(rest)] : text.trim() ? [text.trim()] : [];
+};
+
+/**
+ * What the Skill tool answered to a call, by the answers the CLI has (2.1.211): that it loaded the skill, or a refusal,
+ * each with the `skillName` of the call. Undefined when the answer is neither, is both, or is about another skill: then
+ * nobody can say whether the skill was loaded.
+ */
+export function skillAnswer(called: unknown, answer: { is_error?: unknown; content?: unknown }): "loaded" | "failed" | undefined {
+  const { is_error, content } = answer;
+  if (is_error !== undefined && typeof is_error !== "boolean") return undefined;
+  const name = typeof called === "string" ? skillName(called) : undefined;
+  const isIt = (said: string): boolean => name !== undefined && (isNamed(said, name) || isNamed(name, said));
+
+  const parts = textsOf(content).flatMap(partsOf);
+  const loads = parts.flatMap((part) => part.match(LOADED) ?? []).length;
+  const refusals = parts.filter(isRefusal);
+  if (is_error || refusals.length) {
+    const isOne = !loads && is_error !== false;
+    return isOne && (refusals.length ? refusals : parts).flatMap(nameIn).every(isIt) ? "failed" : undefined;
+  }
+  const [line, launched, forked] = parts[0]?.match(LOADED) ?? [];
+  const isWhole = parts.length === 1 && (forked !== undefined || line === parts[0]);
+  return isWhole && isIt(forked ?? launched) ? "loaded" : undefined;
+}
 
 /** The SKILL.md itself: not a copy beside it (`SKILL.md.bak`), and not the way through it to another file. */
 const isSkillFile = (path: string, skill: string): boolean =>

@@ -15,24 +15,16 @@ export const MAX_TURNS = Number(process.env.EVAL_MAX_TURNS ?? "8");
  * which is what every row recorded before this knob existed was taken at.
  *
  * It exists because an AGENT DEFINITION CAN DECLARE ONE (`effort: xhigh` on four of this repo's
- * agents) and the agent tier cannot honour it: `agentTask` injects the definition as a system
- * prompt, so the frontmatter is prose to the session, not configuration. Without this the tier
- * structurally cannot measure the agent as it actually runs in production — a real gap for
- * `brainstormer`, whose two open reds are both judgement-shaped and were only ever measured on
- * haiku at default effort.
+ * agents) and the agent tier does not honour it by default: `agentTask` injects the definition as a system
+ * prompt, so the frontmatter is prose to the session, not configuration. `EVAL_AGENT_RUN=subagent` runs the
+ * real agent instead, with everything it declares.
  *
  * Available levels depend on the model and the SDK silently DOWNGRADES an unsupported one, so a
  * green run is not proof the level applied. `effort` is stamped on every record next to `model`
  * for the same reason `model` is: `records.jsonl` pools by case name, and a mixed-effort series
  * would otherwise pool silently.
  */
-export const EVAL_EFFORT = process.env.EVAL_EFFORT as
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max"
-  | undefined;
+export const EVAL_EFFORT = process.env.EVAL_EFFORT as Effort | undefined;
 
 /**
  * Model for ACTIVATION cases only, defaulting to a stronger one than the tiers under judgement.
@@ -183,6 +175,86 @@ export function parseListingMode(value: string | undefined): "full" | "cli" {
   if (value === "cli") return "cli";
   throw new Error(`EVAL_SKILL_LISTING must be "full" or "cli", not "${value}"`);
 }
+
+// --- Agent tier: a real agent, or its definition in a session ---------------
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+
+/**
+ * How the agent tier runs an agent. `injected` (default): the definition is the system prompt of a session on
+ * EVAL_MODEL; its declared model, effort and `skills:` are not applied. `subagent`: the CLI starts the agent itself,
+ * with all of that (src/runtime/run-subagent.ts). The two answer different questions and never share a rate.
+ */
+export const EVAL_AGENT_RUN = parseAgentRun(process.env);
+
+/**
+ * Also refuses what cannot be a real agent, here and not in the run, so that nothing has been spent by then: a
+ * baseline has no agent to start, and the pinned models exist on the subscription only.
+ */
+export function parseAgentRun(env: Record<string, string | undefined>): "injected" | "subagent" {
+  const value = env.EVAL_AGENT_RUN || "injected";
+  if (value !== "injected" && value !== "subagent") {
+    throw new Error(`EVAL_AGENT_RUN must be "injected" or "subagent", not "${value}"`);
+  }
+  if (value === "subagent" && env.EVAL_CONFIG === "baseline") {
+    throw new Error("EVAL_AGENT_RUN=subagent has no baseline: without its definition there is no agent to start. Use the default mode for a lift.");
+  }
+  if (value === "subagent" && env.EVAL_BACKEND === "openrouter") {
+    throw new Error("EVAL_AGENT_RUN=subagent runs the models the agents declare, on the subscription, not on openrouter");
+  }
+  return value;
+}
+
+/**
+ * The full IDs behind the aliases an agent can declare. The CLI resolves an alias by its own version: on 2026-12-24
+ * the installed 2.1.358 made `opus` claude-opus-5-6, the one bundled with the SDK here (2.1.211) claude-opus-4-8.
+ * Update them when the aliases of the current CLI move; every record has the model that answered.
+ */
+export const DECLARED_MODELS: Record<string, string> = {
+  opus: "claude-opus-5-6",
+  sonnet: "claude-sonnet-5-6",
+};
+/** For an agent that declares no effort: what the CLI 2.1.358 sends then. 2.1.211 would send `high`. */
+export const UNDECLARED_EFFORT: Effort = "medium";
+
+/**
+ * The model and effort of a real agent: what it declares, unless EVAL_MODEL or EVAL_EFFORT is set explicitly.
+ * Returns the variables that make the CLI apply them, and names those that must not come from the shell.
+ */
+export function agentSettings(
+  declared: { model?: string; effort?: string },
+  override: { model?: string; effort?: string } = { model: process.env.EVAL_MODEL, effort: process.env.EVAL_EFFORT },
+): { model: string; effort: Effort; env: Record<string, string>; clear: string[] } {
+  const alias = declared.model ?? "";
+  const pinned = DECLARED_MODELS[alias];
+  if (!pinned && !alias.startsWith("claude-")) {
+    throw new Error(`an agent declares model "${alias}", for which src/config.ts has no full ID`);
+  }
+  if (!pinned && override.model) {
+    throw new Error(`EVAL_MODEL cannot replace the model of an agent that declares a full ID (${alias})`);
+  }
+  const model = override.model || pinned || alias;
+  if (model.startsWith("claude-haiku-4-5")) {
+    // The CLI sends it no effort at all, so what the agent declares could be neither applied nor confirmed.
+    throw new Error(`${model} has no effort setting, and a real agent runs with one. Use another model, or the default mode.`);
+  }
+  const models = { ...DECLARED_MODELS, ...(pinned ? { [alias]: model } : {}) };
+  return {
+    model,
+    effort: (override.effort || declared.effort || UNDECLARED_EFFORT) as Effort,
+    env: {
+      ...Object.fromEntries(Object.entries(models).map(([a, id]) => [`ANTHROPIC_DEFAULT_${a.toUpperCase()}_MODEL`, id])),
+      // It outranks the definition, so it is set for an explicit override only.
+      ...(override.effort ? { CLAUDE_CODE_EFFORT_LEVEL: override.effort } : {}),
+    },
+    clear: ["ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_EFFORT", "MAX_THINKING_TOKENS"],
+  };
+}
+
+/**
+ * A real agent is stopped by the clock: `maxTurns` does not reach it (13 requests under a limit of 3). It has to
+ * leave room for the judge within the test timeout of vitest.config.ts (900 s), or the run leaves no record.
+ */
+export const AGENT_TIME_LIMIT_MS = Number(process.env.EVAL_AGENT_TIME_LIMIT_MS ?? "780000");
 
 // --- Scoring / statistics thresholds ---------------------------------------
 export const DEFAULT_THRESHOLD = 0.6; // judge score gate for a quality case

@@ -1,7 +1,7 @@
 /** A skill call is a request. Only the tool's answer says whether the skill was used. */
 
 import { describe, expect, test } from "vitest";
-import { SkillTrace, isSkill, skillEngaged } from "./skill-trace.js";
+import { SkillTrace, isSkill, skillAnswer, skillEngaged, skillName } from "./skill-trace.js";
 
 const skill = (id: string, name: string) => ({ id, name: "Skill", input: { skill: name } });
 const read = (id: string, file_path: string) => ({ id, name: "Read", input: { file_path } });
@@ -54,6 +54,71 @@ describe("SkillTrace", () => {
   });
 });
 
+describe("what the Skill tool answered", () => {
+  const refusal = (text: string) => ({ is_error: true, content: `<tool_use_error>${text}</tool_use_error>` });
+  const blocks = (...texts: string[]) => ({ content: texts.map((text) => ({ type: "text", text })) });
+
+  test.each<[string, unknown, object, "loaded" | "failed" | undefined]>([
+    // Word for word what CLI 2.1.211 answers.
+    ["a full name", "p:a", { content: "Launching skill: p:a" }, "loaded"],
+    ["a bare name", "a", { content: "Launching skill: a" }, "loaded"],
+    ["a slash in front", "/p:a", { content: "Launching skill: p:a" }, "loaded"],
+    ["spaces around it", " p:a ", { content: "Launching skill: p:a" }, "loaded"],
+    ["a skill that forks", "p:a", { content: 'Skill "p:a" completed (forked execution).\n\nResult:\ndone' }, "loaded"],
+    ["unknown", "p:b", refusal("Unknown skill: p:b"), "failed"],
+    ["unknown, with a slash in front", "/p:b", refusal("Unknown skill: p:b"), "failed"],
+    ["unknown, with a hint", "nope", refusal("Unknown skill: nope. Did you mean copy?"), "failed"],
+    ["not for the model", "p:h", refusal("Skill p:h cannot be used with Skill tool due to disable-model-invocation"), "failed"],
+    ["unknown here, but there are others", "a", refusal("Unknown skill: a. Directory-scoped variants exist: web:a, api:a — invoke the variant whose directory contains the files you are working on."), "failed"],
+    ["not among the skills of the session", "p:a", refusal("Skill p:a is not in this session's skills allowlist"), "failed"],
+    ["a command", "compact", refusal("compact is a built-in CLI command, not a skill. Ask the user to run it."), "failed"],
+    ["no name", "", refusal("Invalid skill format: "), "failed"],
+    ["a call that was denied", "p:a", { is_error: true, content: "Permission to use Skill has been denied." }, "failed"],
+    ["a call without the parameter", undefined, refusal("InputValidationError: Skill failed due to the following issue:"), "failed"],
+    // The same skill, in other words.
+    ["a bare name, answered with the full one", "a", { content: "Launching skill: p:a" }, "loaded"],
+    ["a full name, answered with the bare one", "p:a", { content: "Launching skill: a" }, "loaded"],
+    ["a list of text blocks", "a", { content: [{ type: "text", text: "Launching skill: a" }] }, "loaded"],
+    ["the error flag alone", "a", { is_error: true }, "failed"],
+    ["a refusal without the flag", "a", { content: "<tool_use_error>Unknown skill: a</tool_use_error>" }, "failed"],
+    ["a load that says it is no error", "a", { is_error: false, content: "Launching skill: a" }, "loaded"],
+    ["an empty text beside it", "a", blocks("", "Launching skill: a"), "loaded"],
+    // A quote is no answer.
+    ["a result that quotes a refusal and a load", "p:a", { content: `Skill "p:a" completed (forked execution).\n\nResult:\n${refusal("Unknown skill: p:a").content}\nLaunching skill: p:b` }, "loaded"],
+    ["a refusal that quotes a load", "p:a", refusal("InputValidationError: got\nLaunching skill: p:a"), "failed"],
+    ["a denied call that quotes a load", "p:a", { is_error: true, content: "Denied:\nLaunching skill: p:a" }, "failed"],
+    // Nobody can say.
+    ["nothing", "p:a", {}, undefined],
+    ["an empty text", "p:a", { content: "" }, undefined],
+    ["an empty list", "p:a", { content: [] }, undefined],
+    ["another text", "p:a", { content: "ok" }, undefined],
+    ["a text that only begins like it", "p:a", { content: "Launching skill: p:a\nand more" }, undefined],
+    ["another skill of the plugin", "p:a", { content: "Launching skill: p:b" }, undefined],
+    ["the skill of another plugin", "p:a", { content: "Launching skill: q:a" }, undefined],
+    ["a skill whose name ends alike", "a", { content: "Launching skill: p:ba" }, undefined],
+    ["another skill that forked", "p:a", { content: 'Skill "p:b" completed (forked execution).\n\nResult:\np:a' }, undefined],
+    ["the refusal of another skill", "p:a", refusal("Unknown skill: p:b"), undefined],
+    ["the refusal of another skill that is not for the model", "p:a", refusal("Skill p:h cannot be used with Skill tool due to disable-model-invocation"), undefined],
+    ["the refusal of a command", "p:a", refusal("compact is a built-in CLI command, not a skill. Ask the user to run it."), undefined],
+    ["a load that is an error", "p:a", { is_error: true, content: "Launching skill: p:a" }, undefined],
+    ["a load, and then more, that is an error", "p:a", { is_error: true, content: "Launching skill: p:a\nand more" }, undefined],
+    ["a load and a refusal", "p:a", blocks("Launching skill: p:a", refusal("Unknown skill: p:a").content), undefined],
+    ["a refusal and a load", "p:a", blocks(refusal("Unknown skill: p:a").content, "Launching skill: p:a"), undefined],
+    ["both, as an error", "p:a", { is_error: true, ...blocks("Launching skill: p:a", refusal("Unknown skill: p:a").content) }, undefined],
+    ["both in one text", "p:a", { content: `Launching skill: p:a\n${refusal("Unknown skill: p:a").content}` }, undefined],
+    ["both in one text, the refusal first", "p:a", refusal("Unknown skill: p:a</tool_use_error>\n<tool_use_error>denied</tool_use_error>\nLaunching skill: p:a"), undefined],
+    ["a skill that forked, and its refusal", "p:a", blocks('Skill "p:a" completed (forked execution).', refusal("Unknown skill: p:a").content), undefined],
+    ["the refusals of two skills", "p:a", blocks(refusal("Unknown skill: p:a").content, refusal("Unknown skill: p:b").content), undefined],
+    ["two loads", "p:a", blocks("Launching skill: p:a", "Launching skill: p:a"), undefined],
+    ["an error flag that is a text", "p:a", { is_error: "true", content: "Launching skill: p:a" }, undefined],
+    ["an error flag that is another text", "p:a", { is_error: "false", content: "Launching skill: p:a" }, undefined],
+    ["an error flag that is null", "p:a", { is_error: null, content: "Launching skill: p:a" }, undefined],
+    ["an error flag that is a number, on a refusal", "p:a", { ...refusal("Unknown skill: p:a"), is_error: 1 }, undefined],
+    ["a refusal that is no error", "p:a", { ...refusal("Unknown skill: p:a"), is_error: false }, undefined],
+    ["a load by a call without a name", undefined, { content: "Launching skill: p:a" }, undefined],
+  ])("%s", (_, called, said, what) => expect(skillAnswer(called, said)).toBe(what));
+});
+
 describe("skillEngaged", () => {
   const use = { skillsLoaded: [] as string[], skillFilesRead: [] as string[] };
 
@@ -61,6 +126,17 @@ describe("skillEngaged", () => {
     expect(skillEngaged({ ...use, skillsLoaded: ["security"] }, "security")).toBe(true);
     expect(skillEngaged({ ...use, skillsLoaded: ["paved:security"] }, "security")).toBe(true);
     expect(isSkill("app-security", "security")).toBe(false);
+  });
+
+  test.each(["b", "/b", "p:b", "/p:b", "p:b ", " /b\n"])("%j is a call of the skill, in the form the CLI takes for it too", (called) => {
+    expect(skillAnswer(called, { content: `Launching skill: ${skillName(called)}` })).toBe("loaded");
+    expect(skillEngaged({ ...use, skillsLoaded: [called] }, "b")).toBe(true);
+    for (const other of ["q:b", "a", "p", "/b"]) expect(skillEngaged({ ...use, skillsLoaded: [called] }, other), other).toBe(false);
+    expect(skillEngaged({ ...use, skillsLoaded: [called] }, "p:b")).toBe(called.includes("p:")); // a bare call does not say whose
+  });
+
+  test.each(["//b", "/ b", "p:/b", "p: b", "p/b"])("%j is none, and the CLI would not take it for one", (called) => {
+    expect(skillEngaged({ ...use, skillsLoaded: [called] }, "b")).toBe(false);
   });
 
   test("so does reading its SKILL.md, but not one of its references", () => {

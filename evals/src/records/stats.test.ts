@@ -16,6 +16,8 @@ import {
   engagementByOutcome,
   evidenceKey,
   isConfirmed,
+  isUnscored,
+  isWithoutSkills,
   ledgerRows,
   relation,
   skillEnvironment,
@@ -176,6 +178,107 @@ describe("skill environments", () => {
     );
     expect(agg.skillUse).toEqual({ a: { loaded: 1, failed: 1, read: 1 } });
     expect(agg.pass).toEqual(series(1, 2));
+  });
+
+  const useOf = (...runs: { loaded?: string[]; failed?: string[]; read?: string[] }[]) => {
+    const rows = runs.map(({ loaded, failed, read }) =>
+      rec({ ...CONFIRMED, skill_source: "plugins", trace: { tools: [], subagents: [], reads: [], skills_loaded: loaded, skills_failed: failed, skill_files_read: read } }));
+    const written = JSON.stringify(rows);
+    const [agg] = Object.values(aggregate(rows));
+    expect(JSON.stringify(rows)).toBe(written);
+    return agg.skillUse;
+  };
+
+  test("a skill has one line, in whatever form it was called, and one count a run", () => {
+    const forms = ["b", "/b", "p:b", "/p:b", "p:b "];
+    expect(useOf(...forms.map((form) => ({ loaded: [form] })))).toEqual({ b: { loaded: 5, failed: 0, read: 0 } });
+    expect(useOf(...forms.map((form) => ({ failed: [form] })))).toEqual({ b: { loaded: 0, failed: 5, read: 0 } });
+    expect(useOf({ loaded: forms, failed: forms, read: ["/ws/skills/b/SKILL.md"] })).toEqual({ b: { loaded: 1, failed: 1, read: 1 } });
+    expect(useOf({ loaded: ["p:a", "/b"] })).toEqual({ a: { loaded: 1, failed: 0, read: 0 }, b: { loaded: 1, failed: 0, read: 0 } }); // skillsAside()
+  });
+
+  test("skills of two plugins with one bare name are two skills, and a bare call does not say whose", () => {
+    expect(useOf({ loaded: ["p:b", "/p:b"] }, { loaded: ["/q:b"] }, { failed: ["q:b "] }, { loaded: ["/b"], read: ["/ws/skills/b/SKILL.md"] })).toEqual({
+      "p:b": { loaded: 1, failed: 0, read: 0 },
+      "q:b": { loaded: 1, failed: 1, read: 0 },
+      b: { loaded: 1, failed: 0, read: 1 },
+    });
+  });
+});
+
+describe("rows of a real agent", () => {
+  const LIST = { skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "aaa" } as const;
+  const REAL = { ...LIST, session_id: "x", agent_run: "subagent", cli_version: "2.1.211", model_used: "claude-opus-5-6", effort_used: "high" } as const;
+  const real = (over: Partial<EvalRecord> = {}) => rec({ ...REAL, ...over });
+
+  test("name the mode, the CLI, the model and the effort, and a confirmed list stays one", () => {
+    const e = skillEnvironment(real());
+    expect(e).toBe("subagent 2.1.211 claude-opus-5-6 high | plugins/complete#aaa");
+    expect(isConfirmed(e)).toBe(true);
+    expect(relation(e, e)).toBe("same");
+    expect(relation(e, skillEnvironment(real({ skill_listing_id: "bbb" })))).toBe("other-list");
+  });
+
+  test.each<[string, Partial<EvalRecord>]>([
+    ["the injected definition", { agent_run: undefined }],
+    ["another model", { model_used: "claude-sonnet-5-6" }],
+    ["another effort", { effort_used: "xhigh" }],
+    ["another CLI", { cli_version: "2.1.358" }],
+    ["an effort nobody confirmed", { effort_used: undefined }],
+  ])("neither pool nor compare with %s", (_, over) => {
+    expect(relation(skillEnvironment(real()), skillEnvironment(real(over)))).toBe("different");
+    const [agg] = Object.values(aggregate([real(), real(over)]));
+    expect(agg).toMatchObject({ leftOut: 1, pass: series(1, 1) });
+  });
+
+  test("an agent without the Skill tool has no list by design, and is a real agent all the same", () => {
+    const e = skillEnvironment(real({ skill_source: undefined, skill_listing_id: undefined }));
+    expect(e).toBe("subagent 2.1.211 claude-opus-5-6 high | no-skills");
+    expect([isWithoutSkills(e), isWithoutSkills(NO_SKILLS), isWithoutSkills(skillEnvironment(real()))]).toEqual([true, true, false]);
+    expect(relation(e, e)).toBe("same");
+    expect(relation(e, NO_SKILLS)).toBe("different");
+  });
+
+  test("a run that measured nothing is in no rate, no metric and no count of skills", () => {
+    const lost = rec({ outcome: false, agent_run: "subagent", measurement_error: "the time was up", trace: false, metrics: { durationMs: 999, inputTokens: 0, outputTokens: 0, toolCallCount: 0 } });
+    expect(isUnscored(lost)).toBe(true);
+    const [agg] = Object.values(aggregate([real(), lost, lost]));
+    expect(agg).toMatchObject({ pass: series(1, 1), unscored: 2, leftOut: 0, environment: skillEnvironment(real()), skillUse: {} });
+    expect(agg.metrics.durationMs).toMatchObject({ n: 1, max: 0 });
+  });
+
+  test("a case none of whose runs measured anything has no verdict, no environment and no metrics, in any order", () => {
+    const metrics = { durationMs: 999, inputTokens: 9, outputTokens: 9, toolCallCount: 9 };
+    const lost = (over: Partial<EvalRecord>) => real({ outcome: false, measurement_error: "the time was up", trace: false, metrics, ...over });
+    const [here, there] = [lost({}), lost({ cli_version: "9.9.9", model_used: undefined, effort_used: undefined, skill_listing_id: undefined })];
+    expect(skillEnvironment(here)).not.toBe(skillEnvironment(there));
+    expect(isConfirmed(skillEnvironment(here))).toBe(true); // it would pass for a confirmed one
+    const nothing = { mean: 0, stddev: 0, min: 0, max: 0, n: 0 };
+    for (const rows of [[here, there], [there, here], [here]]) {
+      const [agg] = Object.values(aggregate(rows));
+      expect(agg).toEqual({
+        nodeid: here.nodeid,
+        label: here.label,
+        pass: series(0, 0),
+        unscored: rows.length,
+        leftOut: 0,
+        environment: UNRECORDED,
+        skillUse: {},
+        practices: {},
+        metrics: { durationMs: nothing, inputTokens: nothing, outputTokens: nothing, numTurns: nothing, toolCallCount: nothing },
+      });
+    }
+  });
+
+  test("the order of the rows does not matter when some of them measured nothing", () => {
+    const lost = real({ outcome: false, cli_version: "9.9.9", measurement_error: "the time was up", trace: false });
+    const unjudged = real({ outcome: false, judge_error: "no JSON" });
+    const rows = [real(), lost, unjudged];
+    for (const [a, b, c] of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+      const [agg] = Object.values(aggregate([rows[a], rows[b], rows[c]]));
+      // A run whose judge failed did take place: it is in the metrics and in no rate.
+      expect(agg).toMatchObject({ pass: series(1, 1), unscored: 2, leftOut: 0, environment: skillEnvironment(real()), metrics: { numTurns: { n: 2 } } });
+    }
   });
 });
 
