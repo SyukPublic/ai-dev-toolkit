@@ -1,7 +1,7 @@
 {
   "name": "cpp-engineering",
   "displayName": "C++ Engineering",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "General C++ style skill for modern C++ (C++20): naming, headers, interfaces, ownership and lifetime, error handling, concepts, ranges and formatting, basic concurrency, and style review that puts the project's own rules first",
   "author": { "name": "Roman Halas" },
   "license": "MIT",

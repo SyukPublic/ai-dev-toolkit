@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 - 2026-12-23
+
+- `SKILL.md` points third-party dependencies in CMake (pinning a version and its hash, `FetchContent`,
+  a dependency's options, `SYSTEM` and `EXCLUDE_FROM_ALL`) to `build-engineering:build-dependencies`,
+  if it is installed. Nothing else changes: the description, and so when the skill engages, stay the
+  same, and no plugin is required.
+
 ## 1.2.0 - 2026-12-23
 
 A false pass in `tidy_check.py` fixed, and what clang-tidy, clang-format and the scripts around them

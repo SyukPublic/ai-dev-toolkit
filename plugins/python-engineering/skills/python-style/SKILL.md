@@ -49,6 +49,10 @@ query or `eval` built from outside data. Report those whoever approved them.
 | Review Python code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md) |
 | Set up or change ruff, mypy, pre-commit | [references/tooling.md](${CLAUDE_SKILL_DIR}/references/tooling.md) |
 
+Scripts that create, reuse or remove a venv, lock files, wheels for another interpreter and reports
+on the environment are not this skill's subject: use `build-engineering:build-dependencies` for them,
+if it is installed.
+
 For a small edit the defaults below are enough.
 
 ## Defaults

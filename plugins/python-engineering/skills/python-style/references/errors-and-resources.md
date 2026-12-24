@@ -257,6 +257,64 @@ The `try` / `finally` around the `yield` is what makes the teardown run when the
 - CSV files are opened with `newline=""`.
 - `pathlib.Path` in new code: `path.read_text(encoding="utf-8")`, `path / "name"`, `path.suffix`. A file
   that uses `os.path` keeps it.
+- **`exists()`, `is_file()`, `is_dir()` and `is_symlink()` changed in 3.14.** On 3.12 and 3.13 they
+  return `False` only for the errors that mean "not there" (`ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP`) and
+  raise any other `OSError`. From 3.14 they hand the question to `os.path` and return `False` for any
+  `OSError`. Measured with a path behind a directory the user may not search: `PermissionError` on
+  3.12 and 3.13, `False` on 3.14 and 3.15. So from 3.14 a `False` means "not there, or not checked",
+  and an error that 3.13 reported is lost.
+- Where a `False` is harmless either way, as for an optional file the code falls back from, `exists()`
+  stays the readable choice. Where the reason changes what happens next (before creating, deleting or
+  reporting something as absent), ask yourself and let the other errors through:
+  `stat()` (or `os.stat()`) for the object the path leads to, following a link, so a dangling link is
+  absent; `lstat()` (or `os.lstat()`) for the entry itself, so a dangling link is there.
+  `FileNotFoundError` means absent; any other `OSError` means the check failed. When the code opens
+  the file next anyway, skip the separate check: open or read it and catch `FileNotFoundError`. That
+  is one call, with no gap in which the file can disappear between the check and the read.
+
+```python
+import os
+import tempfile
+from pathlib import Path
+
+
+def entry_exists(path: Path) -> bool:
+    """Whether there is an entry at `path` itself; a dangling link counts.
+
+    Raises:
+        OSError: The path could not be checked, for example PermissionError.
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+with tempfile.TemporaryDirectory() as directory:
+    base = Path(directory)
+    link = base / "link"
+    link.symlink_to(base / "missing")
+    assert entry_exists(link)
+    assert not link.exists()
+    assert not entry_exists(base / "other")
+    closed = base / "closed"
+    (closed / "inner").mkdir(parents=True)
+    # Root reads through permission bits, so only an ordinary user sees the failure.
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        closed.chmod(0)
+        try:
+            entry_exists(closed / "inner")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("a path that could not be checked was reported")
+        finally:
+            closed.chmod(0o700)
+```
+
+Deciding whether a script may create, reuse or delete a virtual environment takes more than this
+check: `build-engineering:build-dependencies` covers it, if it is installed.
 - A file that others read while you write it is written to a temporary file in the same directory and
   moved into place:
 
