@@ -20,7 +20,7 @@ describe("llmJudge", () => {
 
   test("asks once more when the reply cannot be read", async () => {
     runContent.mockResolvedValueOnce(reply(unclosed)).mockResolvedValueOnce(reply(pass));
-    expect((await llmJudge("output", ["names the cause"])).score).toBe(1);
+    expect(await llmJudge("output", ["names the cause"])).toMatchObject({ score: 1, calls: 2 });
     expect(runContent).toHaveBeenCalledTimes(2);
   });
 
@@ -29,6 +29,7 @@ describe("llmJudge", () => {
     const error = await llmJudge("output", ["names the cause"]).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(JudgeError);
     expect((error as Error).message).toContain("names the cause");
+    expect(error).toMatchObject({ calls: 2 });
     expect(runContent).toHaveBeenCalledTimes(2);
   });
 
@@ -39,13 +40,15 @@ describe("llmJudge", () => {
 
   test("never asks again because it does not like the verdict", async () => {
     runContent.mockResolvedValue(reply(pass.replace("true", "false")));
-    expect((await llmJudge("output", ["names the cause"])).score).toBe(0);
+    expect(await llmJudge("output", ["names the cause"])).toMatchObject({ score: 0, calls: 1 });
     expect(runContent).toHaveBeenCalledTimes(1);
   });
 
   test("a failed session is passed on, not retried as an unreadable reply", async () => {
     runContent.mockRejectedValue(new Error("529 Overloaded"));
-    await expect(llmJudge("output", ["names the cause"])).rejects.toThrow("529");
+    await expect(llmJudge("output", ["names the cause"])).rejects.toMatchObject({ message: "529 Overloaded", calls: 1 });
     expect(runContent).toHaveBeenCalledTimes(1);
+    runContent.mockResolvedValueOnce(reply(unclosed));
+    await expect(llmJudge("output", ["names the cause"])).rejects.toMatchObject({ message: "529 Overloaded", calls: 2 });
   });
 });

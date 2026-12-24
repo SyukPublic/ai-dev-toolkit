@@ -119,13 +119,17 @@ function transcriptFile(sessionId: string, cwd: string): string | undefined {
     .find((f) => existsSync(f));
 }
 
+/** The text of the skill list, when this line of a transcript is the one with it. */
+export const listingOf = ({ attachment }: { attachment?: { type?: string; content?: unknown } }): string | undefined =>
+  attachment?.type === "skill_listing" && typeof attachment.content === "string" ? attachment.content : undefined;
+
 /** The text of the skill list recorded in a transcript, or undefined when it holds none. */
 export function listingInTranscript(jsonl: string): string | undefined {
   for (const line of jsonl.split("\n")) {
     if (!line.includes('"skill_listing"')) continue;
     try {
-      const { attachment } = JSON.parse(line);
-      if (attachment?.type === "skill_listing" && typeof attachment.content === "string") return attachment.content;
+      const list = listingOf(JSON.parse(line));
+      if (list !== undefined) return list;
     } catch {
       // the last line of a session that was stopped early can be cut short
     }

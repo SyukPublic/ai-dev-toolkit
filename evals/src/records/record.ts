@@ -74,6 +74,8 @@ export interface RecordData {
   outcome?: boolean;
   /** Set when the case should have been judged and the judge gave no verdict (see JudgeError). */
   judgeError?: string;
+  /** Sessions the judge took for this case. */
+  judgeCalls?: number;
   extra?: Record<string, unknown>;
 }
 
@@ -88,6 +90,7 @@ export interface RecordData {
  */
 export function deriveOutcome(data: RecordData): boolean {
   const { result, verdict, grounded, threshold, judgeError } = data;
+  if (result.measurementError !== undefined) return false;
   if (data.outcome !== undefined) return data.outcome;
   if (judgeError !== undefined) return false;
   if (grounded !== undefined && grounded < 1) return false;
@@ -101,7 +104,9 @@ export function deriveOutcome(data: RecordData): boolean {
  * from being silently empty.
  */
 export function record(label: string, data: RecordData): void {
-  const { result, verdict, grounded, threshold, judgeError, extra } = data;
+  const { result, verdict, grounded, threshold, judgeError, judgeCalls, extra } = data;
+  const { agentRun, measurementError } = result;
+  const measured = measurementError === undefined;
   const nodeid = owner.getStore() ?? currentTest(label);
 
   const outcome = deriveOutcome(data);
@@ -132,6 +137,20 @@ export function record(label: string, data: RecordData): void {
     // levels is not a rate. Note the SDK silently downgrades an unsupported level, so this records the
     // request, not the confirmed setting.
     effort: result.effort,
+    // What really ran, by the run's own evidence: the model on the answers, the effort the CLI reported after any
+    // downgrade, the CLI. Absent where there was no evidence, and on every row before 2026-12-24.
+    model_used: result.modelUsed,
+    effort_used: result.effortUsed,
+    cli_version: result.cliVersion,
+    // Set on a row of a real agent; without it the agent tier injected the definition into a session. Such rows never
+    // share a rate with the others (`skillEnvironment` in stats.ts).
+    agent_run: agentRun ? "subagent" : undefined,
+    agent_type: agentRun?.type,
+    agent_id: agentRun?.id,
+    declared_model: agentRun?.declared.model,
+    declared_effort: agentRun?.declared.effort,
+    // In the context from the start and confirmed against `plugins_digest`; such a skill needs no Skill call.
+    skills_preloaded: agentRun?.preloaded,
     // WHAT was injected for a skill-tier row: SKILL.md alone, or SKILL.md plus its references/.
     // Recorded for the same reason `model` is — those are two different measurements for the 5 skills
     // that ship a references/ directory (fastify injects 177,440 chars against SKILL.md's 4,574), and
@@ -171,13 +190,17 @@ export function record(label: string, data: RecordData): void {
     // Present only when the judge gave no verdict. `outcome` is false then, but the row is not a red:
     // every rate leaves it out (`isUnscored` in stats.ts).
     judge_error: judgeError,
+    // The same for a run that measured nothing about the agent, and why.
+    measurement_error: measurementError,
+    judge_calls: judgeCalls,
     score: verdict?.score,
     threshold,
     practices: verdict?.results ?? [],
     grounded,
     num_turns: result.numTurns,
     metrics: result.metrics,
-    trace: {
+    // What a run did that could not be measured is not known, so its row has no lists: an empty one says "did not".
+    trace: measured && {
       tools: result.toolsUsed,
       subagents: result.subagents,
       // Four facts, not one: a refused call is not a skill that was used, and neither is a file that was read.

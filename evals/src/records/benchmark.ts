@@ -20,7 +20,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GREEN, RED, YELLOW, DIM, RESET } from "../ansi.js";
 import { countTests, runVitestOnce } from "../run-vitest.js";
-import { EVAL_MODEL, EVAL_JUDGE_MODEL } from "../config.js";
+import { EVAL_AGENT_RUN, EVAL_MODEL, EVAL_JUDGE_MODEL } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
 import {
@@ -249,6 +249,11 @@ async function main(): Promise<void> {
   }
   if (vitestArgs.length === 0 || !Number.isFinite(times) || times < 1) {
     console.error("usage: pnpm eval:benchmark <vitest pattern> [-n runs] [--label name]");
+    process.exit(1);
+  }
+  if (EVAL_AGENT_RUN === "subagent") {
+    // Here and not in the child runs: those of the candidate come first and would be paid for.
+    console.error("EVAL_AGENT_RUN=subagent has no baseline: without its definition there is no agent to start.");
     process.exit(1);
   }
   if (vitestArgs.some((a) => a.includes("workflow"))) {

@@ -119,6 +119,13 @@ describe("loadRuns", () => {
     }
   });
 
+  it("knows no environment of a run that measured nothing, and warns of none", () => {
+    const run = loadRuns([row({ outcome: false, agent_run: "subagent", measurement_error: "the time was up" }), row({ nodeid: "b" })]).get("r")!;
+    expect([...run.environments.keys()]).toEqual(["b"]);
+    expect([...run.outcomes.keys()]).toEqual(["b"]);
+    expect(reportUnscored("r", run.rows, run.repeated, []).join("\n")).toMatch(/not scored in r: 1/);
+  });
+
   it("keeps the two arms of a contrast case apart, which share a test name", () => {
     const run = loadRuns([row({ label: "a [treatment]" }), row({ label: "a [control]", outcome: false })]).get("r")!;
     expect([...run.outcomes]).toEqual([["a [treatment]", true], ["a [control]", false]]);

@@ -34,10 +34,10 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import type { SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
 import { QUIET } from "./config.js";
-import { PLUGINS_DIR, WORKSPACE_TEMPLATE, listAgents, listSkills, pluginNames } from "./artifacts/paths.js";
+import { PLUGINS_DIR, WORKSPACE_TEMPLATE, agentFile, listAgents, listSkills, pluginNames } from "./artifacts/paths.js";
 import { expectedSkills, type ExpectedSkill } from "./runtime/skill-listing.js";
 
 const workspaces = new Map<string, string>();
@@ -81,6 +81,8 @@ export interface EvalPlugins {
   plugins: SdkPluginConfig[];
   /** Their skills under the full names, `<plugin>:<skill>`. */
   skills: ExpectedSkill[];
+  /** Where the copy of a plugin is, by the name in its manifest. */
+  dirs: Record<string, string>;
 }
 
 let loadedPlugins: EvalPlugins | undefined;
@@ -92,28 +94,39 @@ export function evalPlugins(): EvalPlugins {
   cpSync(PLUGINS_DIR, root, { recursive: true });
   const names = pluginNames();
   if (names.length === 0) throw new Error(`no plugins in ${PLUGINS_DIR}`);
+  // The digest on the records is of the plugins under test; what the sessions load is this copy of them.
+  if (digestOf(root) !== pluginsDigest()) throw new Error(`${PLUGINS_DIR} changed while it was copied; run again`);
+  const manifestName = (n: string): string =>
+    JSON.parse(readFileSync(join(root, n, ".claude-plugin", "plugin.json"), "utf8")).name;
   loadedPlugins = {
     plugins: names.map((n) => ({ type: "local", path: join(root, n), skipMcpDiscovery: true })),
-    skills: names.flatMap((n) => {
-      const manifest = JSON.parse(readFileSync(join(root, n, ".claude-plugin", "plugin.json"), "utf8"));
-      return expectedSkills(join(root, n, "skills"), `${manifest.name}:`);
-    }),
+    skills: names.flatMap((n) => expectedSkills(join(root, n, "skills"), `${manifestName(n)}:`)),
+    dirs: Object.fromEntries(names.map((n) => [manifestName(n), join(root, n)])),
   };
   return loadedPlugins;
+}
+
+/** `<plugin>:<name>` of an agent, as an installation names it. */
+export function agentType(agentName: string): string {
+  const file = relative(PLUGINS_DIR, agentFile(agentName)).replace(/\\/g, "/");
+  const root = Object.entries(evalPlugins().dirs).find(([, dir]) => basename(dir) === file.split("/")[0]);
+  return `${root![0]}:${agentName}`;
 }
 
 let digest: string | undefined;
 
 /** Which revision of the plugins a row was measured on: a hash of their files, so a dirty tree has one too. */
 export function pluginsDigest(): string {
-  if (digest) return digest;
+  return (digest ??= digestOf(PLUGINS_DIR));
+}
+
+function digestOf(dir: string): string {
   const hash = createHash("sha256");
-  const files = readdirSync(PLUGINS_DIR, { recursive: true, withFileTypes: true })
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => join(e.parentPath, e.name))
-    .map((file) => ({ file, name: relative(PLUGINS_DIR, file).replace(/\\/g, "/") }))
+    .map((file) => ({ file, name: relative(dir, file).replace(/\\/g, "/") }))
     .sort((a, b) => (a.name < b.name ? -1 : 1));
   for (const { file, name } of files) hash.update(`${name}\0`).update(readFileSync(file)).update("\0");
-  digest = hash.digest("hex").slice(0, 12);
-  return digest;
+  return hash.digest("hex").slice(0, 12);
 }

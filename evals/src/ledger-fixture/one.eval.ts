@@ -15,8 +15,8 @@ vi.mock("node:fs", async (original) => {
 vi.mock("../scoring/llm-judge.js", async (original) => ({
   ...(await original<object>()),
   llmJudge: async (_reply: string, [practice]: string[]) => {
-    if (practice === "met") return { results: [{ practice, passed: true, evidence: "a finished verdict" }], passed: 1, total: 1, score: 1 };
-    throw new (await original<typeof import("../scoring/llm-judge.js")>()).JudgeError("no JSON");
+    if (practice === "met") return { results: [{ practice, passed: true, evidence: "a finished verdict" }], passed: 1, total: 1, score: 1, calls: 1 };
+    throw Object.assign(new (await original<typeof import("../scoring/llm-judge.js")>()).JudgeError("no JSON"), { calls: 2 });
   },
 }));
 
@@ -28,6 +28,7 @@ describe("skill:one", () => {
     { name: `${long}second`, prompt: "work" },
     { name: "dies", prompt: "die" },
     { name: "judge fails", prompt: "work", practices: ["p"] },
+    { name: "nothing measured", prompt: "not measured", practices: ["met"] },
     { name: "scored and cannot be written", prompt: "work", practices: ["met"] },
   ]);
   test.skip("skipped", () => {});

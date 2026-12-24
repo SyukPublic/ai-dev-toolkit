@@ -12,8 +12,9 @@
  * become loadable project assets without a plugin-install step.
  */
 
-import { IS_BASELINE, MUTATING_TOOLS, SPAWN_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS } from "./config.js";
+import { EVAL_AGENT_RUN, IS_BASELINE, MUTATING_TOOLS, SPAWN_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS } from "./config.js";
 import { runClaude, type RunOptions } from "./runtime/run-claude.js";
+import { runSubagent } from "./runtime/run-subagent.js";
 import { runContent } from "./runtime/dispatch.js";
 import { skillContent, agentContent, agentTools } from "./artifacts/load.js";
 import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
@@ -43,7 +44,11 @@ export function skillTask(prompt: string, skillName: string, opts: RunOptions = 
  * knows `engineering-paved-path:security`, the name the definitions use, and `security`. The session still
  * loads no settings and no CLAUDE.md. Until 2026-12-24 it had no plugin skill at all and every call answered
  * `Unknown skill`; records made since carry `skill_source: "plugins"` and never pool with the older ones.
- * What this tier still does not reproduce of a real agent run: evals/README.md, "Agent tier and a real run".
+ *
+ * All of this is the default mode. Under EVAL_AGENT_RUN=subagent the CLI starts the agent itself, with the model, effort
+ * and `skills:` it declares, from the same workspace, with the same plugins and the same tools blocked
+ * (src/runtime/run-subagent.ts). What either mode does not reproduce of a real run: evals/README.md, "Agent tier and a
+ * real run".
  */
 export function agentTask(prompt: string, agentName: string, opts: RunOptions = {}) {
   const systemPrompt = IS_BASELINE ? undefined : agentContent(agentName);
@@ -58,7 +63,12 @@ export function agentTask(prompt: string, agentName: string, opts: RunOptions = 
   // without `Agent` in its tools started a second architecture-reviewer, whose reads and skills then counted
   // as its own.
   const spawns = allowedTools.some((t) => SPAWN_TOOLS.has(t));
-  const blocked = [...MUTATING_TOOLS, ...(spawns ? [] : SPAWN_TOOLS), ...(opts.disallowedTools ?? [])];
+  // Union, not replacement: a caller may ADD restrictions but can never drop the mandatory ones.
+  const disallowedTools = [...new Set([...MUTATING_TOOLS, ...(spawns ? [] : SPAWN_TOOLS), ...(opts.disallowedTools ?? [])])];
+  if (EVAL_AGENT_RUN === "subagent") {
+    // The CLI applies the rest, `opts.maxTurns` excepted: the clock takes its place (AGENT_TIME_LIMIT_MS).
+    return runSubagent(prompt, agentName, { cwd: opts.cwd ?? evalWorkspace(), disallowedTools, skillListing: opts.skillListing });
+  }
   return runClaude(prompt, {
     allowedTools,
     cwd: evalWorkspace(),
@@ -66,8 +76,7 @@ export function agentTask(prompt: string, agentName: string, opts: RunOptions = 
     systemPrompt,
     plugins,
     skills: { source: "plugins", expected: skills },
-    // Union, not replacement: a caller may ADD restrictions but can never drop the mandatory ones.
-    disallowedTools: [...new Set(blocked)],
+    disallowedTools,
   });
 }
 

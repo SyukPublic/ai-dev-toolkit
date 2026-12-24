@@ -19,11 +19,11 @@ import { gitInfo } from "./git.js";
 import { countTests, runVitestOnce } from "./run-vitest.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
 import {
-  NO_SKILLS,
   activationFloorBreaches,
   aggregate,
   isConfirmed,
   isUnscored,
+  isWithoutSkills,
   loadRecords,
   writtenBy,
   type NodeAggregate,
@@ -72,11 +72,12 @@ function printTest(agg: NodeAggregate, times: number): void {
   console.log(`\n  ${rateColor(agg.pass.rate)}${agg.pass.passed}/${agg.pass.total} ${agg.pass.total ? pct(agg.pass.rate) : "no verdict"}${RESET}  ${shortId}`);
   if (agg.unscored) {
     console.log(
-      `      ${RED}${agg.unscored} run(s) not scored${RESET} ${DIM}— the judge gave no verdict; they are in no` +
-        ` rate. See judge_error in results/records.jsonl${RESET}`,
+      `      ${RED}${agg.unscored} run(s) not scored${RESET} ${DIM}— the judge gave no verdict, or the run could not be measured; they are` +
+        ` in no rate. See judge_error and measurement_error in results/records.jsonl${RESET}`,
     );
   }
-  if (agg.environment !== NO_SKILLS && !isConfirmed(agg.environment)) {
+  if (agg.metrics.durationMs.n === 0) return; // no run was measured, so nothing else is known of the case
+  if (!isWithoutSkills(agg.environment) && !isConfirmed(agg.environment)) {
     console.log(`      ${RED}skill descriptions not confirmed complete${RESET} ${DIM}(${agg.environment})${RESET}`);
   }
   if (agg.leftOut) {

@@ -142,7 +142,8 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
         run.repeated.set(id, rows);
         continue;
       }
-      run.environments.set(id, skillEnvironment(r));
+      // A run that measured nothing has no environment, so there is none to warn about.
+      if (r.measurement_error === undefined) run.environments.set(id, skillEnvironment(r));
       // A row without a verdict has no outcome to compare. Left out here, it shows up below among the
       // cases that were run and not scored.
       if (!isUnscored(r)) run.outcomes.set(id, r.outcome);
@@ -191,7 +192,7 @@ export function reportUnscored(id: string, rows: EvalRecord[], repeated: Run["re
   };
   const u = unscored(rows, history);
   list("failed without a record", "not known at which step; see the output of that run.", u.failed, "!");
-  list("not scored", "the judge gave no verdict (judge_error).", u.judge, "?");
+  list("not scored", "the judge gave no verdict (judge_error), or the run could not be measured (measurement_error).", u.judge, "?");
   for (const [why, nodeids] of Object.entries(u.unclear)) list("no record, reason not proven", `${why}.`, nodeids, "?");
   const counts = [...repeated].map(([node, rs]) => {
     const scored = rs.filter((r) => !isUnscored(r));

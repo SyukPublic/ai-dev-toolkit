@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { FLAKY_LOW, FLAKY_HIGH, COST_REGRESSION_RATIO } from "../config.js";
-import { isSkill } from "../runtime/skill-trace.js";
+import { isSkill, skillName } from "../runtime/skill-trace.js";
 
 const RECORDS = join(RESULTS_DIR, "records.jsonl");
 /** What listing-evidence.ts found about rows that could not check their own skill list. */
@@ -56,6 +56,17 @@ export interface EvalRecord {
   judge_model?: string;
   /** Reasoning effort requested; absent on rows taken before the knob existed (= SDK default). */
   effort?: string;
+  /** What really ran, where the run left evidence of it. Absent on rows before 2026-12-24. */
+  model_used?: string;
+  effort_used?: string;
+  cli_version?: string;
+  /** A real agent started by the CLI (run-subagent.ts). Absent: the definition was injected, or another tier. */
+  agent_run?: "subagent";
+  agent_type?: string;
+  agent_id?: string;
+  declared_model?: string;
+  declared_effort?: string;
+  skills_preloaded?: string[];
   /**
    * Whether the skill tier injected `references/*.md` alongside `SKILL.md` for this row. Absent on
    * rows written before it was recorded — see `skillRefsUsed`, which reports those as "unknown"
@@ -102,6 +113,10 @@ export interface EvalRecord {
   error_subtype?: string;
   /** The judge gave no verdict. Such a row is neither a pass nor a fail; see `isUnscored`. */
   judge_error?: string;
+  /** The run measured nothing about the agent, and why. Neither a pass nor a fail either, and `trace` is false. */
+  measurement_error?: string;
+  /** Sessions the judge took. */
+  judge_calls?: number;
   num_turns: number;
   metrics: { durationMs: number; inputTokens: number; outputTokens: number; toolCallCount: number };
   trace: {
@@ -114,25 +129,28 @@ export interface EvalRecord {
     skill_files_read?: string[];
     /** Rows before 2026-12-24 only: the names the Skill tool was CALLED with, refused calls included. */
     skills?: string[];
-  };
+  } | false;
   output_file: string;
 }
 
 /**
- * A row whose judge failed. It carries real metrics and a real output, but nothing was measured about the
- * content, so every pass rate leaves it out and reports it on its own. Counting it as a pass was the bug;
- * counting it as a fail would blame the artifact for the judge.
+ * A row whose judge failed, or whose run could not be measured. The first carries real metrics and a real output, but
+ * nothing was measured about the content; the second (`measurement_error`: no transcript that is surely the agent's,
+ * another configuration than the one asked for, the time was up) says nothing about the agent at all. So every pass
+ * rate leaves both out and reports them on their own. Counting a failed judge as a pass was the bug; counting it as a
+ * fail would blame the artifact for the judge.
  *
  * Rows from before the field cannot be told apart reliably and stay as they were written (5 of 2600 in the
  * ledger where this was found): `outcome: true`, a `threshold`, no `score` and no `practices` is also what a
  * passing case with only a grounding gate looks like.
  */
-export const isUnscored = (r: Pick<EvalRecord, "judge_error">): boolean => r.judge_error !== undefined;
+export const isUnscored = (r: Pick<EvalRecord, "judge_error" | "measurement_error">): boolean =>
+  r.judge_error !== undefined || r.measurement_error !== undefined;
 
 type ListingFields = Pick<
   EvalRecord,
   | "skill_source" | "skill_listing_mode" | "skill_listing_visibility" | "skill_listing_gaps" | "skill_listing_id"
-  | "plugins_digest" | "case_kind" | "skill_described" | "session_id"
+  | "plugins_digest" | "case_kind" | "skill_described" | "session_id" | "agent_run" | "cli_version" | "model_used" | "effort_used"
 > &
   Pick<EvalRecord, "nodeid">;
 
@@ -161,17 +179,27 @@ const withoutSkills = (r: ListingFields): boolean =>
  * change of the plugins that no list shows is none. An activation row adds whether the description under test was
  * there: `+target` or `-target`, the latter also when the revision has no such skill.
  *
+ * A row of a real agent begins with how it ran, `subagent <CLI> <model> <effort> | `: another mode, model, effort or CLI
+ * is another environment. The rows of the other modes stay as they were, so they go on comparing with older ones.
+ *
  * An older row says only what its own transcript proves (listing-evidence.ts). It is never inferred from the model:
  * haiku-4-5 has had complete lists, and a sonnet on 200k tokens has incomplete ones.
  */
 export function skillEnvironment(r: ListingFields): string {
-  if (!r.skill_source) return withoutSkills(r) ? NO_SKILLS : UNRECORDED;
+  const agent = r.agent_run ? `${r.agent_run} ${r.cli_version ?? "?"} ${r.model_used ?? "?"} ${r.effort_used ?? "?"} | ` : "";
+  if (!r.skill_source) return withoutSkills(r) ? agent + NO_SKILLS : UNRECORDED;
   const visibility = r.skill_listing_visibility ?? "unknown";
   const how = visibility === "complete" ? "complete" : `${r.skill_listing_mode ?? "unknown"}/${visibility}`;
   const target =
     r.case_kind !== "activation" || r.skill_described === undefined ? "" : r.skill_described ? "+target" : "-target";
-  return `${r.skill_source}/${how}${listOf(r)}${target}`;
+  return `${agent}${r.skill_source}/${how}${listOf(r)}${target}`;
 }
+
+/** An environment without the part about the agent. */
+const skillsPart = (environment: string): string => environment.split(" | ").at(-1)!;
+
+/** No skills by design, a real agent without the Skill tool included. */
+export const isWithoutSkills = (environment: string): boolean => skillsPart(environment) === NO_SKILLS;
 
 /** The list by its id. Without one: the same revision with the same descriptions missing had the same list. */
 function listOf(r: ListingFields): string {
@@ -183,7 +211,7 @@ function listOf(r: ListingFields): string {
 
 /** Every description confirmed, the one under test included. Only such rows say something about a description. */
 export const isConfirmed = (environment: string): boolean =>
-  /^\w+\/complete(?![\w/])/.test(environment) && !environment.endsWith("-target");
+  /^\w+\/complete(?![\w/])/.test(skillsPart(environment)) && !environment.endsWith("-target");
 
 /** An environment that can be compared: what was visible in its list is known, and so is which list it was. */
 const KNOWN_LIST = /^\w+\/(\w+\/)?(complete|partial)[#~]\w+([+-]target)?$/;
@@ -197,8 +225,9 @@ const KNOWN_LIST = /^\w+\/(\w+\/)?(complete|partial)[#~]\w+([+-]target)?$/;
  *               here even against themselves, with an id or a target or without
  */
 export function relation(a: string, b: string): "same" | "other-list" | "different" {
-  if (a === b) return a === NO_SKILLS || KNOWN_LIST.test(a) ? "same" : "different";
-  if (![a, b].every((e) => isConfirmed(e) && KNOWN_LIST.test(e))) return "different";
+  const known = (e: string) => KNOWN_LIST.test(skillsPart(e));
+  if (a === b) return isWithoutSkills(a) || known(a) ? "same" : "different";
+  if (![a, b].every((e) => isConfirmed(e) && known(e))) return "different";
   const kind = (e: string) => e.replace(/[#~]\w+/, "");
   return kind(a) === kind(b) ? "other-list" : "different";
 }
@@ -291,7 +320,7 @@ export interface NodeAggregate {
   label: string;
   /** Over the scored rows only. */
   pass: Series;
-  /** Rows without a verdict because the judge failed; they are in `metrics` but in no rate. */
+  /** Rows without a verdict, in no rate. Where the judge failed they are in `metrics`; a run not measured is not. */
   unscored: number;
   /** The skill environment of the rows counted here, and how many rows of another one were left out. */
   environment: string;
@@ -320,7 +349,9 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
 
   const out: Record<string, NodeAggregate> = {};
   for (const [nodeid, all] of byNode) {
-    const { rows, environment, leftOut } = comparable(all);
+    // A run that measured nothing has no environment to compare: it counts as not scored, not as left out. When all are
+    // like that, there are no rows to count and no environment.
+    const { rows, environment, leftOut } = comparable(all.filter((r) => r.measurement_error === undefined));
     const scored = rows.filter((r) => !isUnscored(r));
     const passed = scored.filter((r) => r.outcome).length;
 
@@ -338,9 +369,9 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
 
     out[nodeid] = {
       nodeid,
-      label: rows[rows.length - 1].label,
+      label: (rows.at(-1) ?? all[0]).label,
       pass: series(passed, scored.length),
-      unscored: rows.length - scored.length,
+      unscored: all.length - leftOut - scored.length,
       environment,
       leftOut,
       skillUse: skillUse(rows),
@@ -359,14 +390,22 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
 
 /** The last part of a skill's name or path, so `plugin:skill`, `skill` and a file of it land on one line. */
 const bareSkill = (nameOrPath: string): string =>
-  nameOrPath.match(/(?:^|\/)skills\/([^/]+)\//)?.[1] ?? nameOrPath.split(":").at(-1)!;
+  nameOrPath.match(/(?:^|\/)skills\/([^/]+)\//)?.[1] ?? skillName(nameOrPath).split(":").at(-1)!;
 
 function skillUse(rows: EvalRecord[]): NodeAggregate["skillUse"] {
   const out: NodeAggregate["skillUse"] = {};
+  const called = new Set(rows.flatMap(({ trace }) => (trace ? [...(trace.skills_loaded ?? []), ...(trace.skills_failed ?? [])] : [])).map(skillName));
+  /** Skills of two plugins with one bare name are two skills, and each keeps its full one. */
+  const lineOf = (nameOrPath: string): string => {
+    const [bare, name] = [bareSkill(nameOrPath), skillName(nameOrPath)];
+    const full = [...called].filter((c) => c !== bare && isSkill(c, bare));
+    return full.length > 1 && full.includes(name) ? name : bare;
+  };
   const count = (names: string[] | undefined, what: "loaded" | "failed" | "read") => {
-    for (const s of new Set((names ?? []).map(bareSkill))) (out[s] ??= { loaded: 0, failed: 0, read: 0 })[what]++;
+    for (const s of new Set((names ?? []).map(lineOf))) (out[s] ??= { loaded: 0, failed: 0, read: 0 })[what]++;
   };
   for (const { trace } of rows) {
+    if (!trace) continue;
     count(trace?.skills_loaded, "loaded");
     count(trace?.skills_failed, "failed");
     count(trace?.skill_files_read, "read");

@@ -112,7 +112,7 @@ mode is only measured, so a future CLI that lists everything breaks nothing.
 |---|---|---|---|
 | skill | `skillTask` | what SKILL.md itself teaches | SKILL.md injected as system prompt, **no tools** |
 | retrieval | `runSkillRetrievalCases` | whether guidance living in `references/` is **reachable** and applied | judged exactly like the skill tier, but run against the on-disk workspace with tools — the model must consult the skill and `Read` the reference file itself |
-| agent | `agentTask` | what the agent definition makes of a task, with the plugins' skills at hand | definition injected as the system prompt, plugins loaded as plugins, mutating tools blocked, runs from the workspace ([not a real agent run](#agent-tier-and-a-real-run)) |
+| agent | `agentTask` | what the agent definition makes of a task, with the plugins' skills at hand | definition injected as the system prompt, plugins loaded as plugins, mutating tools blocked, runs from the workspace; or the agent started by the CLI, with `EVAL_AGENT_RUN=subagent` ([what differs from a real run](#agent-tier-and-a-real-run)) |
 | workflow | `workflowTask` | the systemic effect: routing, skill activation, subagent dispatch | real on-disk config loaded from the workspace |
 
 The skill tier injects **`SKILL.md` only**; `EVAL_SKILL_REFS=1` adds every `references/*.md`, which is
@@ -132,24 +132,60 @@ raise `maxTurns` to ~10, because `Skill` + `Read` come before the answer.
 
 ### Agent tier and a real run
 
-The agent tier shows what a **definition** does with a task. It is not the agent as `run-plan` or a user
-starts it. Measured on 2026-12-24 with `implementer`, CLI 2.1.211 and the stub, by comparing what is sent:
+By default the agent tier shows what a **definition** does with a task. That is not the agent as `run-plan` or a user
+starts it. `EVAL_AGENT_RUN=subagent` has the CLI start the agent itself, which comes closer. Measured on 2026-12-24
+with CLI 2.1.211 and the stub, by comparing what is sent:
 
-| | Agent eval | Real subagent |
-|---|---|---|
-| The definition | system prompt of the main session | system prompt of a subagent, started by a session that wrote its task |
-| Model | `EVAL_MODEL` (haiku by default) | the declared one (`model: opus`) |
-| Effort | `EVAL_EFFORT`, unset by default | the declared one (`effort: high`) |
-| Skills in the definition's `skills:` | **not loaded**; the agent has to call them | their full text is in the context from the start |
-| Other plugin skills | on demand, by full or bare name | on demand |
-| Project `CLAUDE.md` | not loaded | loaded |
-| Tools | mutating ones blocked, and `Agent` unless the definition declares it; other undeclared ones (`WebSearch`) are there, because an allow-list is inert under `bypassPermissions` | exactly the declared ones, `Write`, `Edit` and `Bash` included |
-| Room for the skill list | set by the harness | the CLI's own, by the model's window |
+| | Default (`injected`) | `EVAL_AGENT_RUN=subagent` | Real run |
+|---|---|---|---|
+| The definition | system prompt of the main session | system prompt of a subagent; the case is its task, word for word | system prompt of a subagent, started by a session that wrote its task |
+| Model | `EVAL_MODEL` (haiku by default) | the declared one, under a pinned full ID | the declared one, by the aliases of the user's CLI |
+| Effort | `EVAL_EFFORT`, unset by default | the declared one; `medium` where none is declared | the declared one, or the session's |
+| Skills in the definition's `skills:` | **not loaded**; the agent has to call them | their full text is in the context from the start | the same |
+| Other plugin skills | on demand, by full or bare name | on demand | on demand |
+| Project `CLAUDE.md` | not loaded | not loaded | loaded |
+| Tools | mutating ones blocked, and `Agent` unless the definition declares it; other undeclared ones (`WebSearch`) are there, because an allow-list is inert under `bypassPermissions` | the declared ones without the mutating ones | exactly the declared ones, `Write`, `Edit` and `Bash` included |
+| Agents it starts | in the background if the CLI chooses so | always waited for | in the background if the CLI chooses so |
+| Room for the skill list | set by the harness | set by the harness | the CLI's own, by the model's window |
+| Stopped by | `maxTurns` | the clock, `EVAL_AGENT_TIME_LIMIT_MS`: `maxTurns` does not reach a subagent | the user |
 
-So a red can come from guidance the real agent has preloaded, and a green says nothing about edits, builds or
-commands it would run. **Loading a skill and following it are two results**: the trace has the first
+So in the default mode a red can come from guidance the real agent has preloaded, and in neither a green says anything
+about edits, builds or commands it would run. The two modes never share a rate and never compare.
+
+A run under `subagent` is **confirmed, or it is no measurement** (`src/runtime/run-subagent.ts`):
+
+- **It ended well.** The SDK gave one result, a success without `is_error`, and no error. The end of the agent alone does
+  not say so. The stream, the agent's start, its one end and its transcript name the same session and agent.
+- **It answered.** The CLI also calls a run a success whose last message has no words. That one is not measured.
+- **The trace is its own.** It is read from the transcript of that one agent, never from the session or from an agent it
+  started. The lines have to be one tree without gaps, cycles or repeated ids. Every message is on the way to the answer,
+  or beside it where the CLI writes parallel calls. Every tool call has one result and every result its call, and that of a
+  `Skill` call says what became of this skill (`src/runtime/agent-transcript.ts`).
+- **It ran as asked:** the model on the answers, the effort the CLI reports after any downgrade, and the text of every
+  preloaded skill against the plugins under test.
+
+Anything else gives the row a `measurement_error` with the reason, an error of the API, the end of the time and a file
+that cannot be read included. Such a case fails in vitest, goes to no judge and is in no rate, metric or environment, and
+its `trace` is `false`, since what the agent did is not known. A mistake of the harness itself is thrown instead. A
+preloaded skill needs no call: it is in `skills_preloaded`, and `skills_attempted` stays empty.
+
+The row keeps what was declared, asked for and found apart: `declared_model` / `model` / `model_used`,
+`declared_effort` / `effort` / `effort_used`, beside `cli_version`, `agent_run`, `agent_type` and `agent_id`. The rows of
+the other modes have `model_used`, `effort_used` and `cli_version` as well, where the session left evidence of them.
+`EVAL_MODEL` and `EVAL_EFFORT` replace the declared values, but only when set. The full IDs behind `opus` and `sonnet`
+are in `src/config.ts` (`DECLARED_MODELS`), because each version of the CLI has its own; update them when they move.
+Refused before any session: a baseline (`EVAL_CONFIG=baseline`, `eval:benchmark`), since without its definition there is
+no agent to start; `EVAL_BACKEND=openrouter`; `claude-haiku-4-5`, which has no effort setting; and a task with text the CLI
+would replace on the way to the agent (``!`command` ``, a fence that opens with `!`, `$ARGUMENTS`, `${CLAUDE_…}`).
+`src/runtime/run-subagent.test.ts` checks the configuration of every agent of every plugin on the installed SDK, without
+a model, in about a minute. Run it after a change here, in an agent's frontmatter, or of the SDK. The ends that contradict
+themselves are played by a stand-in for the SDK in `src/runtime/run-subagent-end.test.ts`.
+
+**Loading a skill and following it are two results**: the trace has the first
 (`skills_attempted`, `skills_loaded`, `skills_failed`, `skill_files_read`), the judge the second, and
 `eval:repeat` prints them apart. A call the tool refused is in `skills_failed` and is no use of a skill.
+The trace keeps each name as it was called. `b`, `/b`, `p:b` and `/p:b` are one skill where they are counted, unless the
+rows also have a `b` of another plugin (`skillName` in `src/runtime/skill-trace.ts`).
 
 Until 2026-12-24 this tier had no plugin skill at all: every call answered `Unknown skill`, 192 of 883
 recorded runs made one, and the trace showed it as a skill that was invoked. Rows since then carry
@@ -159,7 +195,8 @@ Two scorers: a deterministic **grounding gate** (substring slots, `patternMatch`
 the **LLM judge** (binary PASS/FAIL per practice, verbatim-evidence rule, stronger judge
 model) runs only when the gate passes. A judge whose reply cannot be read is asked once more. If that
 fails too, the case fails in vitest and its record carries `judge_error`: the row is **not scored**, so it
-is in no pass rate, and `eval:repeat`, `eval:benchmark` and `eval:compare` report it apart.
+is in no pass rate, and `eval:repeat`, `eval:benchmark` and `eval:compare` report it apart. `judge_calls` says how many
+sessions the judge took.
 
 ## Running
 
@@ -218,7 +255,9 @@ no `invocation_id`; parallel jobs could share a `run_id` then, and a series save
 | `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases |
 | `EVAL_SKILL_LISTING` | `full` | room for the list of skills: `full` fits every description, `cli` leaves the CLI's own limit (see *The skill list of a session*) |
 | `EVAL_PLUGINS_DIR` | `../plugins` | another revision of the plugins to put under test |
-| `EVAL_EFFORT` | unset | reasoning effort for the model under test (`low`…`max`). Unset = the SDK default for that model, which is what every row predating the knob was taken at. It exists because an agent definition can DECLARE one (`effort: xhigh` on four agents here) and the agent tier cannot honour it — `agentTask` injects the definition as a system prompt, so frontmatter is prose to the session, not configuration. Pair it with `EVAL_MODEL` to measure an agent as it actually runs: `EVAL_MODEL=claude-opus-5 EVAL_EFFORT=xhigh`. Stamped on every row and diffed by `eval:compare`, which warns on a mixed pair — the SDK **silently downgrades** an unsupported level, so a green run is not proof the level applied |
+| `EVAL_EFFORT` | unset | reasoning effort for the model under test (`low`…`max`). Unset = the SDK default for that model, which is what every row predating the knob was taken at. It exists because an agent definition can DECLARE one (`effort: xhigh` on five agents here) and the agent tier does not honour it by default — `agentTask` injects the definition as a system prompt, so frontmatter is prose to the session, not configuration. `EVAL_AGENT_RUN=subagent` measures an agent with all it declares. Stamped on every row and diffed by `eval:compare`, which warns on a mixed pair — the SDK **silently downgrades** an unsupported level, so a green run is not proof the level applied |
+| `EVAL_AGENT_RUN` | `injected` | agent tier: `subagent` = the CLI starts the agent with its declared model, effort and `skills:` (see *Agent tier and a real run*) |
+| `EVAL_AGENT_TIME_LIMIT_MS` | `780000` | when such an agent is stopped. It has to leave the judge time within the 900 s of a test |
 | `EVAL_BACKEND` | `subscription` | `openrouter` = route inference via OpenRouter |
 | `OPENROUTER_API_KEY` | — | required when `EVAL_BACKEND=openrouter` |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api` | point at `http://localhost:4000` for the LiteLLM proxy |
