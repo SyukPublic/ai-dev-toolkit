@@ -119,9 +119,33 @@ relevant skill via the `Skill` tool at that point:
 - Server routes / services / repositories → `engineering-paved-path:fastify-best-practices`
 - Client UI → `engineering-paved-path:react-best-practices`, `engineering-paved-path:next-best-practices`
 - Architecture layer placement → `engineering-paved-path:onion-architecture`
+- Third-party dependencies and build environments (CMake, Python) →
+  `build-engineering:build-dependencies`, if it is installed (see below)
 - Other surfaces (shared contracts/validation, ORM, …) → any project-provided
   skill for that surface, if the host project ships one
 Loading a skill is an option to improve accuracy, not a mandatory step for every run.
+
+**Dependencies and environments.** For requirements that add, pin or upgrade a
+dependency, or that concern a provisioning script, a lock file or an environment
+report, use `build-engineering:build-dependencies` to judge whether the code does what
+the approved plan asks and whether the evidence is enough: a matching hash proves the
+archive, not that the build used it. A `CMakeLists.txt`, `pyproject.toml`, lock file or
+`.venv` in the project is not by itself a reason to load it. It adds no requirements: a
+check it lists that the plan does not ask for is at most a note under Follow-ups. Do not
+repeat a check whose result for the current code is already in the evidence.
+
+**Skills marked "if it is installed"** come from plugins this one does not require, so
+they may be missing.
+- A skill whose subject the requirements do not touch is not loaded, and neither its
+  presence nor its absence is mentioned.
+- It applies and is in your list of available skills: load it with `Skill` and apply it.
+- It applies but is not in that list: one line under Follow-ups, then verify with the
+  project's rules and what you have. Write "not available", never "not installed": all
+  you can see is that it is not offered to you.
+- The project's policy makes the skill or one of its checks mandatory and it cannot be
+  done: the part of the audit that depends on it is blocked. Name those requirements and
+  the reason in their Notes, and never mark them `IMPLEMENTED` on evidence you could not
+  check. The rest of the audit goes on.
 
 ## Working loop
 

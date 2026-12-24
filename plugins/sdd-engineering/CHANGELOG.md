@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.12.0 - 2026-12-24
+
+Third-party dependencies and build environments through `build-engineering`, if it is installed, and
+one rule for every optional skill.
+
+- **Four agents name `build-engineering:build-dependencies`**: `implementation-planner`,
+  `implementer`, `test-writer` and `plan-verifier`, in their skill tables, for a task that adds, pins,
+  upgrades or audits a dependency, or changes a provisioning script, a lock file or an environment
+  report. A `CMakeLists.txt`, `pyproject.toml`, lock file or `.venv` in the project is not by itself a
+  reason. Nothing is preloaded, no dependency is declared, and `run-plan` is unchanged.
+- **The planner** plans only the checks the change, its risks and the project's requirements call
+  for, each with its task or its line in "How to test"; the skill's list is a list to choose from,
+  never a set every plan must carry. A check that deletes or recreates an environment, or that needs
+  an ordinary user, runs on a throwaway copy, and the plan says where.
+- **The implementer** runs the checks of the skill's "Before you say it is done" that its change
+  touches, runs a script that creates, reuses or deletes an environment only on a throwaway copy, takes
+  its evidence from the code as it now is, and does not repeat a check whose inputs have not changed
+  since it passed.
+- **The test-writer** keeps tests that create, clear or delete an environment, or take a permission
+  away, inside a temporary directory they create, never touches the project's own or the user's
+  environments, caches or configuration, and does not count a permission test that ran as root as
+  passed. Its working loop looks for the skill when the code under test sets up an environment or
+  checks a dependency.
+- **`plan-verifier`** uses the skill to judge whether the code does what the approved plan asks and
+  whether the evidence is enough (a matching hash proves the archive, not that the build used it). It
+  adds no requirements: a check the plan does not ask for is at most a note. It does not repeat a
+  check whose result for the current code is already in the evidence.
+- **One rule for every "if it is installed" row** (C/C++, Python, DPDK, dependencies), written out in
+  each of the four agents: a skill whose subject the task does not touch is neither loaded nor
+  mentioned; one that applies and is available is loaded and applied; one that applies but is missing
+  costs one line in the report, "not available", never "not installed", and the work goes on; a skill
+  or check that the project's policy makes mandatory and that cannot be done blocks only the work
+  that depends on it, and a check that did not run is never passed.
+- The README and the dependency graph follow: four dotted edges to `build-dependencies`.
+
+Checked: claude plugin validate . --strict, eval tsc, skill-quality 18/0, site index, tag dry-run
+(sdd-engineering--v1.12.0 only).
+
+Twelve real sessions, 2026-12-24, one agent each through `claude -p --agent` (a check of single
+agents, not a run of `run-plan`), on the declared models and effort, in a synthetic offline Python
+project with every optional plugin installed and `build-engineering` only where the skill was to be
+available. Relevant task with the skill: all four agents loaded it (Skill tool events) and read one or
+two of its references; the planner kept only the checks the change needed. Unrelated task: no agent
+loaded or mentioned it or another optional skill. Relevant task without it: the skill was absent from
+the session, and each report gave one line, "not available". No session changed the project's
+environment.
+
+Evals: the four agent suites on claude-haiku-4-5, 1 run: 17/21. The four red cases (three C++ cases
+never run on haiku before, and one at 14/15 there) passed on the declared models, opus with xhigh or
+high effort, 1 run each.
+
 ## 1.11.0 - 2026-12-23
 
 Reviewers chosen by what a change does, added by the plan, and replaced only with the owner's consent.

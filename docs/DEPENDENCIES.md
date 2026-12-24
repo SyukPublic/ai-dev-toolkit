@@ -50,7 +50,8 @@ by name. Once they are there, three `sdd-engineering` agents use their skills fo
 code, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; see the runtime graph.
 `build-engineering` (third-party dependencies and build environments for CMake and Python) is
 disconnected in the same way. `cpp-style` and `python-style` point to it for dependency and
-environment tasks when it is installed; no agent uses it yet, so it has no edge in either graph.
+environment tasks when it is installed, and four `sdd-engineering` agents load it for such tasks;
+see the runtime graph.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -125,6 +126,10 @@ flowchart LR
     PSTYLE["python-style<br/><i>skill - optional, installed separately</i>"]
   end
 
+  subgraph BLDP["build-engineering"]
+    BDEP["build-dependencies<br/><i>skill - optional, installed separately</i>"]
+  end
+
   SI -->|"reference spec"| IP
   SI -.->|"source without criteria"| SC
   SI -->|"Skill tool"| IMS
@@ -178,6 +183,11 @@ flowchart LR
   IMPL -.->|"Python code, if installed"| PSTYLE
   TW -.->|"Python code, if installed"| PSTYLE
 
+  IP -.->|"dependencies, environments, if installed"| BDEP
+  IMPL -.->|"dependencies, environments, if installed"| BDEP
+  TW -.->|"dependencies, environments, if installed"| BDEP
+  PV -.->|"dependencies, environments, if installed"| BDEP
+
   BRS -.->|"Skill tool, nothing preloaded"| CORE
   BRS -.->|"Skill tool, nothing preloaded"| SURF
 
@@ -190,9 +200,11 @@ flowchart LR
   classDef dpe fill:#fbe3e3,stroke:#c0504d,color:#4a1414,stroke-width:1.5px;
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
   classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
+  classDef bld fill:#ececec,stroke:#6b6b6b,color:#202020,stroke-width:1.5px;
   class DPDK,DPR dpe
   class CSTYLE cpp
   class PSTYLE py
+  class BDEP bld
   class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,AW,INS,MMD sdd
   class RES,BRS rt
   class ARV ar
@@ -237,12 +249,17 @@ Reading the graph:
   only when an agent touches that surface. This keeps agent contexts lean.
   The core tier is written for TypeScript services: on C/C++ and Python code the
   agents keep `security` and follow the project's own architecture and coding rules.
-- **The edges to `python-style`, `cpp-style` and `dpdk-dataplane-engineering` are
-  best-effort.** `sdd-engineering` does not declare their plugins, so most users never
-  download them. The planner, the implementer and the test-writer name them for Python,
-  C++ and DPDK code, and go on without them when they are missing. Where the C++ and the
-  DPDK skill both apply, the DPDK skill governs the packet path. The project's own coding
-  rules come before all of them.
+- **The edges to `python-style`, `cpp-style`, `dpdk-dataplane-engineering` and
+  `build-dependencies` are best-effort.** `sdd-engineering` does not declare their plugins,
+  so most users never download them. The planner, the implementer and the test-writer name
+  the first three for Python, C++ and DPDK code; those three and `plan-verifier` name
+  `build-dependencies` when the task is about a dependency or a build environment, not
+  because a build file is in the project. One rule covers all of them: a skill that does
+  not apply is neither loaded nor mentioned, one that applies but is missing costs one line
+  in the agent's report and the work goes on, and only a project policy that makes it
+  mandatory blocks the work that depends on it. Where the C++ and the DPDK skill both
+  apply, the DPDK skill governs the packet path. The project's own coding rules come
+  before all of them.
 - **`workflow-retro` sits outside the pipeline** — the user invokes it manually
   after a run; confirmed non-obvious findings flow into the host project's
   insights file via `engineering-insights`.

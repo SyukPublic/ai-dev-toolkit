@@ -196,9 +196,24 @@ touches so implementers apply the same subset.
 | Fastify / Node backend | `engineering-paved-path:fastify-best-practices` — `engineering-paved-path:onion-architecture` is already preloaded |
 | C/C++ | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both. Plan per "C/C++ and Python projects" below |
 | Python | `python-engineering:python-style`, if it is installed. The project's coding rules come before it. Plan per the same section |
+| Third-party dependencies and build environments (CMake, Python) | `build-engineering:build-dependencies`, if it is installed, for a phase that adds, pins, upgrades or audits a dependency, or changes a provisioning script, a lock file or an environment report. A `CMakeLists.txt`, `pyproject.toml`, lock file or `.venv` in the project is not by itself a reason. The project's build and package-manager rules come before it. Plan per the same section |
 | Cross-cutting (untrusted input, secrets, authz) | `engineering-paved-path:security` is already preloaded |
 | Plan diagrams (optional) | `sdd-engineering:mermaid-diagram` — when a flow / architecture / ER diagram clarifies the plan |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
+
+### Skills marked "if it is installed"
+
+They come from plugins this one does not require, so any of them may be missing.
+
+- **The task's subject decides**, not the files around it. A skill whose subject the task does not
+  touch is not loaded, and neither its presence nor its absence is mentioned.
+- **It applies and is in your list of available skills:** load it with `Skill` and apply it.
+- **It applies but is not in that list:** one line in your report, then go on with the project's
+  rules and what you have. Write "not available", never "not installed": all you can see is that it
+  is not offered to you.
+- **The project's policy makes the skill or one of its checks mandatory** and it cannot be done: the
+  work that depends on it is blocked, and a check that could not run is `NOT RUN`, never passed.
+  Work that does not depend on it goes on.
 
 ### C/C++ and Python projects
 
@@ -221,6 +236,13 @@ project uses it. What such a plan has to settle:
 - **A check that needs another build or another machine** (a sanitizer, a benchmark, a
   target operating system, hardware) is a task of its own with its own row. "How to
   test" names the build and where it runs.
+- **Dependencies and environments.** For a phase that adds, pins or upgrades a dependency,
+  or changes a provisioning script, a lock file or an environment report, plan the checks
+  that this change, its risks and the project's requirements call for, each with its task
+  or its line in "How to test". `build-engineering:build-dependencies` lists such checks to
+  choose from; never copy its whole list into a plan as a set every change must pass. A check
+  that deletes or recreates an environment, or that needs an ordinary user, runs on a
+  throwaway copy: "How to test" says where.
 
 ## Execution mode — two plan profiles
 
