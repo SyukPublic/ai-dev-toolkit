@@ -18,8 +18,10 @@ import { gitInfo } from "./git.js";
 import { countTests, runVitestOnce } from "./run-vitest.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
 import {
+  NO_SKILLS,
   activationFloorBreaches,
   aggregate,
+  isConfirmed,
   isUnscored,
   loadRecords,
   recordCount,
@@ -71,6 +73,19 @@ function printTest(agg: NodeAggregate, times: number): void {
     console.log(
       `      ${RED}${agg.unscored} run(s) not scored${RESET} ${DIM}— the judge gave no verdict; they are in no` +
         ` rate. See judge_error in results/records.jsonl${RESET}`,
+    );
+  }
+  if (agg.environment !== NO_SKILLS && !isConfirmed(agg.environment)) {
+    console.log(`      ${RED}skill descriptions not confirmed complete${RESET} ${DIM}(${agg.environment})${RESET}`);
+  }
+  if (agg.leftOut) {
+    console.log(`      ${RED}${agg.leftOut} run(s) left out${RESET} ${DIM}— their skill environment is not ${agg.environment}${RESET}`);
+  }
+  for (const [skill, u] of Object.entries(agg.skillUse)) {
+    console.log(
+      `      ${DIM}skill ${skill}: loaded in ${u.loaded} run(s)` +
+        `${u.failed ? `, ${RESET}${RED}refused in ${u.failed}${RESET}${DIM}` : ""}` +
+        `${u.read ? `, a file of it read in ${u.read}` : ""} (loading is not following)${RESET}`,
     );
   }
   const practices = Object.entries(agg.practices);
@@ -191,7 +206,8 @@ async function main(): Promise<void> {
   // Judged on the case's whole recorded LIFETIME at this model, not on this series: a skill that
   // engages 1 run in 17 (measured: onion-architecture) produces an all-zero series of 5 about 73%
   // of the time, and failing on that would make the gate noise. Scoped to the cases this invocation
-  // actually ran, so it never fails on an unrelated old series.
+  // actually ran, so it never fails on an unrelated old series. And only on rows whose skill descriptions were
+  // confirmed complete: a session shown the bare name cannot convict the description.
   const lifetime = loadRecords(0).filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL);
   const breaches = activationFloorBreaches(records, lifetime, ACTIVATION_FLOOR_FAIL_N);
   if (breaches.length) {

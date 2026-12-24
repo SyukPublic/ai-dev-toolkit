@@ -26,7 +26,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
-import { isUnscored, loadRecords, skillRefsUsed, type EvalRecord } from "./records/stats.js";
+import { UNRECORDED, isUnscored, loadRecords, relation, skillEnvironment, skillRefsUsed, type EvalRecord } from "./records/stats.js";
 
 const HISTORY = join(dirname(fileURLToPath(import.meta.url)), "..", "results", "history.jsonl");
 
@@ -85,6 +85,10 @@ interface Run {
   configs: Set<string>;
   /** Skill-payload settings behind the run: "refs" / "skill-only" / "unknown". See skillRefsUsed. */
   skillRefs: Set<string>;
+  /** Revisions of the plugins under test; empty on rows predating `plugins_digest`. */
+  plugins: Set<string>;
+  /** nodeid → what its session was given to choose skills from. See skillEnvironment. */
+  environments: Map<string, string>;
   outcomes: Map<string, boolean>;
   labels: Map<string, string>;
   /** nodeids whose session failed to RUN (not a bad answer). Absent on rows predating the field. */
@@ -103,6 +107,8 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
         efforts: new Set<string>(),
         configs: new Set<string>(),
         skillRefs: new Set<string>(),
+        plugins: new Set<string>(),
+        environments: new Map<string, string>(),
         outcomes: new Map<string, boolean>(),
         labels: new Map<string, string>(),
         failedToRun: new Set<string>(),
@@ -111,6 +117,8 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
     run.efforts.add(r.effort ?? "default");
     if (r.config) run.configs.add(r.config);
     for (const s of skillRefsUsed([r])) run.skillRefs.add(s);
+    if (r.plugins_digest) run.plugins.add(r.plugins_digest);
+    run.environments.set(r.nodeid, skillEnvironment(r));
     // A row without a verdict has no outcome to compare. Left out here, it shows up below among the cases
     // that were run and not scored.
     if (!isUnscored(r)) run.outcomes.set(r.nodeid, r.outcome);
@@ -177,10 +185,20 @@ function suiteLabels(records: EvalRecord[]): Set<string> {
   return out;
 }
 
-/** Pooled lifetime pass rate for a case AT ONE MODEL. Pooling across models compares nothing. */
-function lifetime(records: EvalRecord[], nodeid: string, model: string | undefined) {
+/**
+ * Pooled lifetime pass rate for a case AT ONE MODEL, over the rows that can say what is normal in this skill
+ * environment. Pooling across models compares nothing, and neither does pooling a session that had the skills with
+ * one that had not. Rows with another list count when both lists are confirmed complete: this tool compares versions,
+ * and against the runs of the very same list a description that got worse would have no norm to fall from. A run whose
+ * environment is not known has no history: nothing shows which rows are like it.
+ */
+export function lifetime(records: EvalRecord[], nodeid: string, model: string | undefined, environment: string) {
   const rows = records.filter(
-    (r) => r.nodeid === nodeid && (r.model ?? "unknown") === (model ?? "unknown") && !isUnscored(r),
+    (r) =>
+      r.nodeid === nodeid &&
+      (r.model ?? "unknown") === (model ?? "unknown") &&
+      relation(skillEnvironment(r), environment) !== "different" &&
+      !isUnscored(r),
   );
   const passed = rows.filter((r) => r.outcome).length;
   return { passed, total: rows.length, rate: rows.length ? passed / rows.length : 0 };
@@ -220,7 +238,11 @@ function main() {
 
   console.log(`A ${ids[0]}  sha ${a.sha}${a.dirty ? "-dirty" : ""}  ${[...a.models].join(",")}`);
   console.log(`B ${ids[1]}  sha ${b.sha}${b.dirty ? "-dirty" : ""}  ${[...b.models].join(",")}`);
-  if (a.sha === b.sha) {
+  const samePlugins = [...a.plugins].join(",") === [...b.plugins].join(",");
+  if (!samePlugins) {
+    console.log(`${DIM}plugins under test: ${[...a.plugins].join(",") || "not recorded"} vs ${[...b.plugins].join(",") || "not recorded"}${RESET}`);
+  }
+  if (a.sha === b.sha && samePlugins) {
     console.log(`${DIM}note: same git sha — differences are run-to-run noise, not a version change.${RESET}`);
   }
   // A model switch restarts every pooled statistic, so a cross-model diff measures the model rather
@@ -254,6 +276,23 @@ function main() {
         `references/, this diff measures what was injected, not the change.${RESET}`,
     );
   }
+  const shared = [...b.environments].filter(([id]) => a.environments.has(id));
+  const relations = shared.map(([id, env]) => relation(a.environments.get(id)!, env));
+  const otherList = relations.filter((r) => r === "other-list").length;
+  if (otherList) {
+    console.log(
+      `${DIM}note: ${otherList} case(s) saw another list of skills, both complete: names or descriptions ` +
+        `changed between the runs.${RESET}`,
+    );
+  }
+  const moved = shared.filter((_, i) => relations[i] === "different");
+  if (moved.length) {
+    const kinds = [...new Set(moved.map(([id, env]) => `${a.environments.get(id)} vs ${env}`))].sort();
+    console.log(
+      `${YELLOW}warning: ${moved.length} case(s) were given other skills, or a skill list that differs or is not ` +
+        `confirmed (${kinds.join("; ")}) — for them this diff may measure that, not the change.${RESET}`,
+    );
+  }
   const configs = new Set([...a.configs, ...b.configs]);
   if (configs.size > 1) {
     console.log(`${YELLOW}warning: mixed configs (${[...configs].join(", ")}) — candidate and baseline are not comparable.${RESET}`);
@@ -272,8 +311,8 @@ function main() {
     const label = b.labels.get(node) ?? a.labels.get(node) ?? node;
     // Lifetime is taken at B's model, since B is the run being judged. When the two runs used
     // different models the comparison is suspect anyway and the warning above says so.
-    const lt = lifetime(records, node, [...b.models][0]);
-    const pct = `${lt.passed}/${lt.total} ${Math.round(lt.rate * 100)}%`;
+    const lt = lifetime(records, node, [...b.models][0], b.environments.get(node) ?? UNRECORDED);
+    const pct = lt.total ? `${lt.passed}/${lt.total} ${Math.round(lt.rate * 100)}%` : "unknown, no comparable rows";
     const bFailedToRun = b.failedToRun.has(node);
     const why = bFailedToRun ? `${DIM} [session errored, not a bad answer]${RESET}` : "";
     const line = `${shortNode(node, label)}  ${DIM}lifetime ${pct}${RESET}${why}`;

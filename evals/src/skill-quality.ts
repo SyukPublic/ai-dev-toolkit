@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import matter from "gray-matter";
+import { tolerantYaml } from "./artifacts/frontmatter.js";
 import { REPO_ROOT, EVALS_DIR, listSkills, type SkillRef } from "./artifacts/paths.js";
 
 const REQUIRED = ["name", "description"];
@@ -58,23 +59,6 @@ function* internalLinks(body: string): Generator<[string, string, "skill" | "plu
     }
     if (path) yield [target, path, base];
   }
-}
-
-/**
- * Frontmatter parsed the way Claude Code tolerates it — NOT strict YAML. Each top-level
- * `key: value` line becomes key → the rest of the line, so an unquoted value containing ": "
- * (e.g. "Trigger terms: x") is kept verbatim instead of throwing. gray-matter's default js-yaml
- * engine rejects such a plain scalar, and — unguarded — one bad file aborts the whole run. This
- * covers the flat, single-line frontmatter every SKILL.md uses; it does NOT support folded /
- * multiline (`>` / `|`) values.
- */
-function tolerantYaml(block: string): Record<string, any> {
-  const fm: Record<string, any> = {};
-  for (const line of block.split(/\r?\n/)) {
-    const i = line.indexOf(": ");
-    if (i > 0 && /^[A-Za-z][\w-]*$/.test(line.slice(0, i))) fm[line.slice(0, i)] = line.slice(i + 2);
-  }
-  return fm;
 }
 
 function evaluate(ref: SkillRef): Report {

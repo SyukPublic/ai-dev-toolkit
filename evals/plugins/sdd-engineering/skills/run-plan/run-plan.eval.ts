@@ -94,7 +94,7 @@ describeWorkflow("run-plan trigger", () => {
     try {
       expect(
         engaged,
-        `run-plan not engaged | skills: ${result.skillsInvoked.join(", ")} | reads: ${result.filesRead.join(", ")}`,
+        `run-plan not engaged | skills: ${result.skillsLoaded.join(", ")} | reads: ${result.filesRead.join(", ")}`,
       ).toBe(true);
       expect(readPlan, `plan not read | reads: ${result.filesRead.join(", ")}`).toBe(true);
       expect(

@@ -241,7 +241,9 @@ pnpm typecheck            # the only eval-side check CI would run
 
 Key env vars: `EVAL_MODEL` (default `claude-haiku-4-5`), `EVAL_JUDGE_MODEL` (default
 `claude-sonnet-5` — a stronger family, to soften self-preference), `EVAL_CONFIG=baseline`
-(skip artifact injection, for benchmarks), `EVAL_SKILL_REFS=1` (skill tier also injects
+(skip artifact injection, for benchmarks), `EVAL_SKILL_LISTING=cli` (the CLI's own limit for the skill
+list instead of one that fits every description), `EVAL_PLUGINS_DIR` (another revision of the plugins
+under test), `EVAL_SKILL_REFS=1` (skill tier also injects
 `references/*.md`, and registers the two index-shaped suites' content cases — off by default),
 `EVAL_EFFORT` (reasoning effort, unset = the SDK default), `EVAL_BACKEND=openrouter`,
 `EVAL_MAX_TURNS`. Full table in `evals/README.md`.
@@ -262,7 +264,7 @@ Four tiers, each isolating a different failure mode:
 | ---- | ---- | -------- | --------- |
 | skill | `skillTask` | what `SKILL.md` itself teaches | `SKILL.md` injected as system prompt, **no tools** |
 | retrieval | `runSkillRetrievalCases` | whether guidance in `references/` is **reachable** and applied | judged like the skill tier, but run against the on-disk workspace with tools, so the model must consult the skill and `Read` the reference itself |
-| agent | `agentTask` | the agent definition end-to-end | definition injected, frontmatter tools granted minus mutating ones, runs from the workspace |
+| agent | `agentTask` | what the agent definition makes of a task | definition injected as system prompt, plugins loaded as plugins, mutating tools blocked, runs from the workspace |
 | workflow | `workflowTask` | routing, skill activation, subagent dispatch | real on-disk config loaded from the workspace |
 
 The skill tier injects **`SKILL.md` only** — `EVAL_SKILL_REFS=1` adds every `references/*.md`, which
@@ -291,9 +293,22 @@ Two adaptations worth knowing before debugging a surprising result:
   plugins are therefore ambiguous.
 - Tool tiers run in a throwaway temp workspace assembled once per process by
   `src/workspace.ts`: it copies `workspace-template/` (a neutral host project) and then every
-  plugin's skills and agents into that workspace's `.claude/`. Skills consequently run
-  **unnamespaced** there, unlike a real install. `skillEngaged` accepts both the bare and
-  `plugin:skill` forms, so cases stay valid either way.
+  plugin's skills and agents into that workspace's `.claude/`. In the workflow and retrieval tiers skills
+  consequently run **unnamespaced**, unlike a real install. The agent tier loads no project settings and gets
+  the plugins as plugins, from a throwaway copy (`evalPlugins()`), so their real names work there. It is still
+  not a real agent run: no declared model, effort or preloaded `skills:`, no `CLAUDE.md` (table in
+  `evals/README.md`). `skillEngaged` accepts both the bare and `plugin:skill` forms. Only a skill the tool
+  **loaded** counts: a refused call goes to `trace.skills_failed`.
+
+**What a session was shown of the skills is measured, not assumed.** The CLI cuts the skill list to 1% of the
+context window, which leaves most of our skills their bare names on haiku. The harness sets the limit
+(`EVAL_SKILL_LISTING`, `full` by default), then reads the list back from the session's transcript
+(`src/runtime/skill-listing.ts`) and records `skill_listing_mode`, `skill_listing_visibility` and the list itself
+as `skill_listing_id`. Rates never pool rows of different `skillEnvironment()`s, and a lift or delta between two
+that do not compare (`relation()`) is N/A, never a number. An unconfirmed list does not compare even with itself,
+whatever id it has. A row without the fields is unknown (`unrecorded`), never inferred from its model, unless its tier
+gives no skills by design (`no-skills`, the skill tier). After a change here, or a CLI update, run
+`pnpm vitest run src/runtime/session-skills.test.ts`: the real CLI against a local stub, no model.
 
 Safety invariants: sessions run with `bypassPermissions`, so `disallowedTools` is the only guard of the
 tool tiers — an allow-list is inert under bypass, and an EMPTY one means every tool. The skill tier and

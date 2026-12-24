@@ -65,8 +65,11 @@ export const activationCases: WorkflowCase[] = [
     //
     // Reverted byte-for-byte. Term overlap is NOT the mechanism.
     //
-    // IT IS A MODEL CEILING — do NOT edit security/SKILL.md's description. Same description, same
-    // cases, one variable changed:
+    // NOT PROVEN, though this note used to call it a model ceiling with "one variable changed". The two models
+    // may not have been shown the same thing: the CLI cuts the skill list to 1% of the context window, and on
+    // haiku that leaves most skills their name alone (src/runtime/skill-listing.ts). No transcript of these runs
+    // is left. The same doubt covers the experiment above, which varied a description the model may never have
+    // seen. It is still no reason to edit the description, which works on sonnet:
     //
     //     model under test        positive engages    negative stays out
     //     claude-sonnet-5 (n=5)   5/5  100%           5/5  100%
@@ -79,14 +82,13 @@ export const activationCases: WorkflowCase[] = [
     // both directions, on a model able to follow it.
     //
     // So the 1.0.3 rewrite is right on the merits even though the numbers published for it are not
-    // reproducible. EVAL_MODEL defaults to claude-haiku-4-5, so this pair will keep reading red in
-    // the default series — that is the tripwire working, not a regression, exactly as with the NoSQL
-    // operator-injection miss in security.cases.ts.
+    // reproducible. The pair runs on EVAL_ACTIVATION_MODEL (sonnet) by default.
     //
-    // Also refuted by the same probe: that topical match on the skill's own NAME drives the false
-    // activation (sonnet never fires on the word "security" here), and that a capable model would
-    // displace the skill by answering inline (sonnet engages MORE on the positive, not less).
-    // Anything further here is a model-selection question, not a content one.
+    // REPEATED on haiku, 2026-12-24, with what each session was shown confirmed from its transcript: description
+    // visible (3 sessions) 1/3 engaged on the positive, 3/3 stayed out here; name only (2 sessions) 0/2 and 2/2.
+    // Too few for a rate, and the false activations of the table above came back in neither. With the description
+    // both misses named the skill and stopped short of calling it, one at the turn cap and one asking for the
+    // code, which this workspace does not have. So part of a miss on the positive is the case itself.
     name: "near-miss negative — VPC and firewall hardening must NOT engage the app-security review skill",
     prompt:
       "We are setting up the VPC and security groups for our managed Postgres instance. Which " +

@@ -7,7 +7,29 @@
 import { RED, GREEN, YELLOW, DIM, RESET } from "../ansi.js";
 import { QUIET } from "../config.js";
 import type { Result } from "../runtime/run-claude.js";
+import type { SkillUse } from "../runtime/skill-trace.js";
 import type { Verdict } from "../scoring/llm-judge.js";
+
+const list = (xs: string[]): string => xs.join(", ") || "(none)";
+
+/** One line on what the session did about skills. A refused call is named as such, never as a skill used. */
+export function skillReport(r: SkillUse): string {
+  const unanswered = r.skillsAttempted.filter((s) => !r.skillsLoaded.includes(s) && !r.skillsFailed.includes(s));
+  return (
+    `skills loaded: ${list(r.skillsLoaded)}` +
+    (r.skillsFailed.length ? ` | FAILED to load: ${list(r.skillsFailed)}` : "") +
+    (unanswered.length ? ` | called, no answer: ${list(unanswered)}` : "") +
+    (r.skillFilesRead.length ? ` | skill files read: ${r.skillFilesRead.length}` : "")
+  );
+}
+
+/** What the session was shown of the skill descriptions, or undefined when all of them are confirmed. */
+export function listingWarning(listing: Result["skillListing"]): string | undefined {
+  if (!listing || listing.visibility === "complete") return undefined;
+  return listing.visibility === "partial"
+    ? `skill list (${listing.mode}): NOT complete, without a whole description: ${listing.gaps.join(", ")}`
+    : `skill list (${listing.mode}): NOT CONFIRMED, the session's transcript holds no list to check`;
+}
 
 /**
  * Print what a session ACTUALLY did — tools, subagent(s), skills, files read, turns — plus a
@@ -19,7 +41,9 @@ export function logTrace(label: string, result: Result): void {
   console.log(`\n  trace: ${label} — ${status} (${result.numTurns} turns)`);
   console.log(`    tools:     ${result.toolsUsed.join(", ") || "(none)"}`);
   console.log(`    subagents: ${result.subagents.join(", ") || "(none)"}`);
-  console.log(`    skills:    ${result.skillsInvoked.join(", ") || "(none)"}`);
+  console.log(`    ${skillReport(result)}`);
+  const warning = listingWarning(result.skillListing);
+  if (warning) console.log(`    ${YELLOW}${warning}${RESET}`);
   console.log(`    reads:     ${result.filesRead.join(", ") || "(none)"}`);
   const m = result.metrics;
   console.log(

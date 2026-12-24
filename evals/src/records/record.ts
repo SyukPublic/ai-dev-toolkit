@@ -14,6 +14,7 @@ import { EVAL_CONFIG, EVAL_JUDGE_MODEL, EVAL_SKILL_REFS } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
 import { currentRunId } from "../run-id.js";
+import { pluginsDigest } from "../workspace.js";
 import type { Result } from "../runtime/run-claude.js";
 import type { Verdict } from "../scoring/llm-judge.js";
 
@@ -109,6 +110,20 @@ export function record(label: string, data: RecordData): void {
     // accurate, not a gap: they were all taken with references injected, but the ledger cannot prove
     // that per row, so `skillRefsUsed` reports them as "unknown" rather than assuming.
     skill_refs: EVAL_SKILL_REFS,
+    // Which revision of the plugins: `git_sha` names the harness, and EVAL_PLUGINS_DIR can point elsewhere.
+    plugins_digest: pluginsDigest(),
+    // How the plugins' skills reached the session, how much room their list was to get, and whether every
+    // description was confirmed in the session's own transcript (src/runtime/skill-listing.ts). Absent on a
+    // session that was given no skills, and on every row before 2026-12-24. The first compares with its like, the
+    // second reads as unknown and compares with nothing; `session_id` and the tier tell them apart
+    // (`skillEnvironment` in stats.ts).
+    skill_source: result.skillSource,
+    skill_listing_mode: result.skillListing?.mode,
+    skill_listing_visibility: result.skillListing?.visibility,
+    skill_listing_gaps: result.skillListing?.gaps.length ? result.skillListing.gaps : undefined,
+    // The very list, as a hash of its text: `partial` alone does not say which descriptions were there.
+    skill_listing_id: result.skillListing?.id,
+    session_id: result.sessionId,
     nodeid,
     label,
     outcome,
@@ -133,7 +148,12 @@ export function record(label: string, data: RecordData): void {
     trace: {
       tools: result.toolsUsed,
       subagents: result.subagents,
-      skills: result.skillsInvoked,
+      // Four facts, not one: a refused call is not a skill that was used, and neither is a file that was read.
+      // Older rows have a single `skills`, which held the CALLS.
+      skills_attempted: result.skillsAttempted,
+      skills_loaded: result.skillsLoaded,
+      skills_failed: result.skillsFailed,
+      skill_files_read: result.skillFilesRead,
       reads: result.filesRead,
     },
     output_file: outputFile,

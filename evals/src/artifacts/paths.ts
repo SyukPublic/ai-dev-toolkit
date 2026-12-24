@@ -10,12 +10,19 @@
 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const EVALS_DIR = join(HERE, "..", "..");
 export const REPO_ROOT = join(EVALS_DIR, "..");
-export const PLUGINS_DIR = join(REPO_ROOT, "plugins");
+/**
+ * The plugins under test: this checkout's, or another revision's through EVAL_PLUGINS_DIR. With the variable one
+ * harness and one set of cases measure two revisions, so a before/after comparison differs in the plugins alone.
+ * Every tier resolves its artifacts from here, and each record carries `plugins_digest`.
+ */
+export const PLUGINS_DIR = process.env.EVAL_PLUGINS_DIR
+  ? resolve(process.env.EVAL_PLUGINS_DIR)
+  : join(REPO_ROOT, "plugins");
 export const RESULTS_DIR = join(EVALS_DIR, "results");
 /** Template for the assembled eval workspace (see src/workspace.ts). */
 export const WORKSPACE_TEMPLATE = join(EVALS_DIR, "workspace-template");
@@ -34,7 +41,7 @@ export interface AgentRef {
   file: string;
 }
 
-function pluginNames(): string[] {
+export function pluginNames(): string[] {
   if (!existsSync(PLUGINS_DIR)) return [];
   return readdirSync(PLUGINS_DIR)
     .filter((d) => statSync(join(PLUGINS_DIR, d)).isDirectory())

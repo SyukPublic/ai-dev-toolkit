@@ -18,9 +18,10 @@ import {
 } from "../config.js";
 import { skillTask, agentTask, workflowTask } from "../tasks.js";
 import { runClaude, type Result, type RunOptions } from "../runtime/run-claude.js";
+import { isSkill, skillEngaged } from "../runtime/skill-trace.js";
 import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js";
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
-import { logTrace, logVerdict } from "../logging/log.js";
+import { logTrace, logVerdict, skillReport } from "../logging/log.js";
 import { record } from "../records/record.js";
 import { evalWorkspace } from "../workspace.js";
 
@@ -103,14 +104,18 @@ export type WorkflowCase =
       maxTurns?: number;
     };
 
-/** Did a skill engage? Either an explicit Skill tool-call, or reading its SKILL.md. */
-function skillEngaged(p: { skillsInvoked: string[]; filesRead: string[] }, skill: string): boolean {
-  return (
-    p.skillsInvoked.some((s) => s === skill || s.endsWith(`:${skill}`)) ||
-    p.filesRead.some((f) => f.includes(`skills/${skill}/SKILL.md`))
-  );
-}
+/** Did a skill engage? Either the Skill tool loaded it, or its SKILL.md was read. A refused call is neither. */
 export const activated = (result: Result, skill: string): boolean => skillEngaged(result, skill);
+
+/**
+ * Whether a skill's whole description was in the session's list; undefined when that is not known. A complete list
+ * is no yes by itself: a revision of the plugins without that skill has a complete list too.
+ */
+export function describedIn(result: Pick<Result, "skillListing">, skill: string): boolean | undefined {
+  const listing = result.skillListing;
+  if (!listing || listing.visibility === "unknown") return undefined;
+  return listing.described.some((s) => isSkill(s, skill));
+}
 
 // --- Runners ----------------------------------------------------------------
 
@@ -254,7 +259,7 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
           } else {
             expect(
               didActivate,
-              `skills: ${result.skillsInvoked.join(", ")} | reads: ${result.filesRead.join(", ")}`,
+              `${skillReport(result)} | reads: ${result.filesRead.join(", ")}`,
             ).toBe(c.shouldActivate);
           }
         } finally {
@@ -274,6 +279,8 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
               should_activate: c.shouldActivate,
               indicative: Boolean(c.indicative),
               activated: didActivate,
+              // Was the description under test in front of the model? Without it the row tests the name.
+              skill_described: describedIn(result, c.skill),
             },
           });
         }
@@ -299,7 +306,7 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
           for (const skill of c.expectSkills ?? []) {
             expect(
               activated(result, skill),
-              `skill ${skill} not engaged | skills: ${result.skillsInvoked.join(", ")} | reads: ${result.filesRead.join(", ")}`,
+              `skill ${skill} not engaged | ${skillReport(result)} | reads: ${result.filesRead.join(", ")}`,
             ).toBe(true);
           }
           for (const file of c.expectFilesRead ?? []) {

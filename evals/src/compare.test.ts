@@ -6,8 +6,8 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { classifyFlip, crossKey, loadRuns } from "./compare.js";
-import type { EvalRecord } from "./records/stats.js";
+import { classifyFlip, crossKey, lifetime, loadRuns } from "./compare.js";
+import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
 
@@ -83,6 +83,47 @@ describe("crossKey", () => {
 
   it("survives a nodeid with no describe level at all", () => {
     expect(crossKey("x/b.eval.ts > only case")).toBe("b.eval.ts|only case");
+  });
+});
+
+describe("lifetime", () => {
+  it("pools one model in one skill environment", () => {
+    const row = (over: Partial<EvalRecord>) => ({ nodeid: "a", model: "m", outcome: true, ...over }) as EvalRecord;
+    const now = { skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } as const;
+    const rows = [row({}), row({ outcome: false }), row(now), row({ ...now, model: "other" })];
+    expect(lifetime(rows, "a", "m", "plugins/complete#1")).toEqual(lt(1, 1));
+  });
+
+  it("gives no norm to a run nobody can vouch for, and the skill tier keeps the one it has", () => {
+    const row = (nodeid: string, outcome: boolean) => ({ run_id: "r", nodeid, label: "l", model: "m", outcome }) as EvalRecord;
+    const [agent, content] = ["f > agent:x > c", "f > skill:x > c"].map((id) => [row(id, true), row(id, false)]);
+    expect(skillEnvironment(agent[0])).toBe(UNRECORDED);
+    expect(lifetime(agent, agent[0].nodeid, "m", UNRECORDED)).toEqual(lt(0, 0));
+    expect(lifetime(content, content[0].nodeid, "m", skillEnvironment(content[0]))).toEqual(lt(1, 2));
+  });
+
+  it("takes an old row whose list was found, but not confirmed, for no norm either", () => {
+    const old = { run_id: "r", nodeid: "f > workflow:x > c", label: "c", model: "m", outcome: true } as EvalRecord;
+    const laid = (visibility: "unknown" | "partial") =>
+      withEvidence(old, { [evidenceKey(old)]: { session: "s", id: "aaa", facts: { visibility, described: ["a"], gaps: [] } } });
+    expect(lifetime([laid("unknown")], old.nodeid, "m", skillEnvironment(laid("unknown")))).toEqual(lt(0, 0));
+    expect(lifetime([laid("partial")], old.nodeid, "m", skillEnvironment(laid("partial")))).toEqual(lt(1, 1));
+  });
+
+  it("keeps the norm when a description changes, and takes none from an incomplete or unconfirmed list", () => {
+    const row = (over: Partial<EvalRecord>) =>
+      ({ nodeid: "a", model: "m", outcome: true, skill_source: "project", skill_listing_mode: "full", ...over }) as EvalRecord;
+    const rows = [
+      row({ skill_listing_visibility: "complete", skill_listing_id: "1" }),
+      row({ skill_listing_visibility: "complete", skill_listing_id: "2", outcome: false }),
+      row({ skill_listing_visibility: "partial", skill_listing_id: "3" }),
+      row({ skill_listing_visibility: "partial", skill_listing_id: "4" }),
+      row({ skill_listing_visibility: "unknown" }),
+      row({ skill_listing_visibility: "unknown", skill_listing_mode: "unknown", skill_listing_id: "5" }),
+    ];
+    expect(lifetime(rows, "a", "m", "project/complete#2")).toEqual(lt(1, 2));
+    expect(lifetime(rows, "a", "m", "project/full/partial#3")).toEqual(lt(1, 1));
+    expect(lifetime(rows, "a", "m", "project/full/unknown")).toEqual(lt(0, 0));
   });
 });
 

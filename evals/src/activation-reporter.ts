@@ -17,6 +17,7 @@ import { GREEN, RED, YELLOW, DIM, RESET, rateColor } from "./ansi.js";
 import {
   activationSeries,
   engagementByOutcome,
+  isConfirmed,
   loadRecords,
   recordCount,
   type ActivationAggregate,
@@ -47,12 +48,17 @@ export default class ActivationReporter {
     // pools models, and a sonnet probe sitting next to a haiku series would otherwise inflate the
     // rate of the series being read right now. Engagement is recovered from `outcome` for rows
     // written before the activation metadata existed, so an existing ledger counts from day one.
+    // The same goes for what the session was shown of the descriptions: history is taken from rows of the
+    // same skill environment, and the ones left out are named (skillEnvironment in records/stats.ts).
     const polarity: Record<string, boolean> = {};
-    for (const id of nodeids) polarity[id] = fresh[id].shouldActivate;
-    const history = engagementByOutcome(
-      loadRecords(0).filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL),
-      polarity,
-    );
+    const environment: Record<string, string> = {};
+    for (const id of nodeids) {
+      polarity[id] = fresh[id].shouldActivate;
+      environment[id] = fresh[id].environment;
+    }
+    const sameModel = loadRecords(0).filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL);
+    const history = engagementByOutcome(sameModel, polarity, environment);
+    const everything = engagementByOutcome(sameModel, polarity);
 
     console.log(`\n${"=".repeat(60)}\nActivation summary (${nodeids.length} case(s))\n${"=".repeat(60)}`);
     for (const id of nodeids) {
@@ -66,17 +72,34 @@ export default class ActivationReporter {
           `${a.skill}  ${DIM}(${want})${RESET}`,
       );
       console.log(`      ${DIM}${a.nodeid.split(" > ").slice(-1)[0]}${RESET}`);
+      const confirmed = isConfirmed(a.environment);
+      if (!confirmed) {
+        const target = a.environment.endsWith("-target")
+          ? "the description under test was NOT in the list"
+          : a.environment.endsWith("+target")
+            ? "the description under test was in the list, but not every other one"
+            : "not known whether the description under test was in the list";
+        console.log(`      ${YELLOW}${target}${RESET} ${DIM}(${a.environment})${RESET}`);
+      }
+      if (a.leftOut) {
+        console.log(`      ${YELLOW}${a.leftOut} row(s) of this run left out${RESET} — another skill environment`);
+      }
 
       const all: Series | undefined = history[id];
       if (all && all.total > a.engaged.total) {
         const c = rateColor(a.shouldActivate ? all.rate : 1 - all.rate);
-        console.log(`      all recorded (${EVAL_ACTIVATION_MODEL}): ${c}${all.passed}/${all.total} ${pct(all.rate)}${RESET}`);
+        console.log(`      all recorded (${EVAL_ACTIVATION_MODEL}, ${a.environment}): ${c}${all.passed}/${all.total} ${pct(all.rate)}${RESET}`);
+      }
+      // Without a comparable history the rows of this run are the only ones counted.
+      const others = (everything[id]?.total ?? 0) - (all?.total ?? a.engaged.total);
+      if (others > 0) {
+        console.log(`      ${DIM}${others} other recorded run(s) not counted: another or an unconfirmed skill list${RESET}`);
       }
       // Read the floor against the longest series available — this run alone is N=1, which can
       // never distinguish variance from a case that cannot pass.
       const n = all?.total ?? a.engaged.total;
       const engaged = all?.passed ?? a.engaged.passed;
-      if (a.shouldActivate && engaged === 0 && n >= ACTIVATION_FLOOR_MIN_N) {
+      if (confirmed && a.shouldActivate && engaged === 0 && n >= ACTIVATION_FLOOR_MIN_N) {
         console.log(
           `      ${RED}never engaged in ${n} recorded run(s)${RESET} — a zero is not noise. ` +
             `Confirm with ${DIM}pnpm eval:repeat <pattern> -n 5${RESET}, which fails the floor.`,

@@ -4,12 +4,16 @@
  * their own output shapes on top of these primitives.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { FLAKY_LOW, FLAKY_HIGH, COST_REGRESSION_RATIO } from "../config.js";
+import { isSkill } from "../runtime/skill-trace.js";
 
 const RECORDS = join(RESULTS_DIR, "records.jsonl");
+/** What listing-evidence.ts found about rows that could not check their own skill list. */
+export const EVIDENCE_FILE = join(RESULTS_DIR, "skill-listing-evidence.json");
 
 export interface Stats {
   mean: number;
@@ -53,6 +57,17 @@ export interface EvalRecord {
    * rather than assuming a value they cannot prove.
    */
   skill_refs?: boolean;
+  /** Hash of the plugins under test. */
+  plugins_digest?: string;
+  /** Absent: the session was given no skills, or the row is older than the field. */
+  skill_source?: "project" | "plugins";
+  skill_listing_mode?: "full" | "cli" | "unknown";
+  skill_listing_visibility?: "complete" | "partial" | "unknown";
+  /** Skills without a whole description in the session's list; present on a `partial` row. */
+  skill_listing_gaps?: string[];
+  /** The very list the session was shown (`listingId` in skill-listing.ts). */
+  skill_listing_id?: string;
+  session_id?: string;
   nodeid: string;
   label: string;
   outcome: boolean;
@@ -66,6 +81,8 @@ export interface EvalRecord {
   should_activate?: boolean;
   indicative?: boolean;
   activated?: boolean;
+  /** Whether the tested skill's whole description was in the list; absent when that is not known. */
+  skill_described?: boolean;
   score?: number;
   threshold?: number;
   practices: PracticeVerdict[];
@@ -82,7 +99,17 @@ export interface EvalRecord {
   judge_error?: string;
   num_turns: number;
   metrics: { durationMs: number; inputTokens: number; outputTokens: number; toolCallCount: number };
-  trace: { tools: string[]; subagents: string[]; skills: string[]; reads: string[] };
+  trace: {
+    tools: string[];
+    subagents: string[];
+    reads: string[];
+    skills_attempted?: string[];
+    skills_loaded?: string[];
+    skills_failed?: string[];
+    skill_files_read?: string[];
+    /** Rows before 2026-12-24 only: the names the Skill tool was CALLED with, refused calls included. */
+    skills?: string[];
+  };
   output_file: string;
 }
 
@@ -97,20 +124,150 @@ export interface EvalRecord {
  */
 export const isUnscored = (r: Pick<EvalRecord, "judge_error">): boolean => r.judge_error !== undefined;
 
+type ListingFields = Pick<
+  EvalRecord,
+  | "skill_source" | "skill_listing_mode" | "skill_listing_visibility" | "skill_listing_gaps" | "skill_listing_id"
+  | "plugins_digest" | "case_kind" | "skill_described" | "session_id"
+> &
+  Pick<EvalRecord, "nodeid">;
+
+/** Without skills by design: there is no list that could differ, so any two such sessions compare. */
+export const NO_SKILLS = "no-skills";
+/** Nobody can say what the session was shown, so it compares with nothing, another such session included. */
+export const UNRECORDED = "unrecorded";
+
+/**
+ * A row that names no source of skills is one of two things. The skill tier (`skill:<name>`) injects SKILL.md and has
+ * never given a session the plugins' skills, and a row that names its session is of a harness that records the source
+ * whenever there is one. Any other such row is from before the fields.
+ */
+const withoutSkills = (r: ListingFields): boolean =>
+  r.session_id !== undefined || Boolean(r.nodeid.split(" > ")[1]?.startsWith("skill:"));
+
+/**
+ * What a session was given to choose its skills from. Two rows of one case with different values answer
+ * different questions, so no rate pools them:
+ *   no-skills                   a session without skills by design
+ *   unrecorded                  an older row whose session nobody can vouch for
+ *   project/complete#<id>       every description confirmed. The mode does not matter then: the session saw the same
+ *   project/cli/partial#<id>    some descriptions missing under the CLI's own limit
+ *   plugins/full/unknown        a complete list was asked for and could not be confirmed
+ * `#<id>` is the list itself, so two partial lists with different descriptions missing are two environments, and a
+ * change of the plugins that no list shows is none. An activation row adds whether the description under test was
+ * there: `+target` or `-target`, the latter also when the revision has no such skill.
+ *
+ * An older row says only what its own transcript proves (listing-evidence.ts). It is never inferred from the model:
+ * haiku-4-5 has had complete lists, and a sonnet on 200k tokens has incomplete ones.
+ */
+export function skillEnvironment(r: ListingFields): string {
+  if (!r.skill_source) return withoutSkills(r) ? NO_SKILLS : UNRECORDED;
+  const visibility = r.skill_listing_visibility ?? "unknown";
+  const how = visibility === "complete" ? "complete" : `${r.skill_listing_mode ?? "unknown"}/${visibility}`;
+  const target =
+    r.case_kind !== "activation" || r.skill_described === undefined ? "" : r.skill_described ? "+target" : "-target";
+  return `${r.skill_source}/${how}${listOf(r)}${target}`;
+}
+
+/** The list by its id. Without one: the same revision with the same descriptions missing had the same list. */
+function listOf(r: ListingFields): string {
+  if (r.skill_listing_id) return `#${r.skill_listing_id}`;
+  if ((r.skill_listing_visibility ?? "unknown") === "unknown" || !r.plugins_digest) return "";
+  const known = [r.plugins_digest, ...[...(r.skill_listing_gaps ?? [])].sort()];
+  return `~${createHash("sha256").update(known.join("\n")).digest("hex").slice(0, 12)}`;
+}
+
+/** Every description confirmed, the one under test included. Only such rows say something about a description. */
+export const isConfirmed = (environment: string): boolean =>
+  /^\w+\/complete(?![\w/])/.test(environment) && !environment.endsWith("-target");
+
+/** An environment that can be compared: what was visible in its list is known, and so is which list it was. */
+const KNOWN_LIST = /^\w+\/(\w+\/)?(complete|partial)[#~]\w+([+-]target)?$/;
+
+/**
+ * What a difference between two results can mean, by the environments they come from:
+ *   same        one known list, or no skills by design in either: the change under test, or chance
+ *   other-list  both lists confirmed complete, but not the same text. For a before/after of the plugins that is part
+ *               of the change; for candidate against baseline of one revision it is a fault
+ *   different   anything else, also a string this version does not know. `unrecorded` and an unknown visibility land
+ *               here even against themselves, with an id or a target or without
+ */
+export function relation(a: string, b: string): "same" | "other-list" | "different" {
+  if (a === b) return a === NO_SKILLS || KNOWN_LIST.test(a) ? "same" : "different";
+  if (![a, b].every((e) => isConfirmed(e) && KNOWN_LIST.test(e))) return "different";
+  const kind = (e: string) => e.replace(/[#~]\w+/, "");
+  return kind(a) === kind(b) ? "other-list" : "different";
+}
+
+/**
+ * The rows of ONE series of a case that may share a rate: those of a single skill environment. A confirmed one wins
+ * over an unconfirmed one, then the latest. The others are counted, so that a smaller denominator is never silent.
+ * The rate of an unconfirmed environment describes that series; `relation` keeps it out of every comparison.
+ */
+export function comparable(rows: EvalRecord[]): { rows: EvalRecord[]; environment: string; leftOut: number } {
+  const chosen = rows.filter((r) => isConfirmed(skillEnvironment(r))).at(-1) ?? rows.at(-1);
+  const environment = chosen ? skillEnvironment(chosen) : UNRECORDED;
+  const kept = rows.filter((r) => skillEnvironment(r) === environment);
+  return { rows: kept, environment, leftOut: rows.length - kept.length };
+}
+
 /** Count the lines currently in records.jsonl — a marker to slice "new since a run started". */
 export function recordCount(): number {
   if (!existsSync(RECORDS)) return 0;
   return readFileSync(RECORDS, "utf8").split("\n").filter(Boolean).length;
 }
 
+/** What the transcript of a session proves about the list in it (`factsOf` in listing-evidence.ts). */
+export interface ListingFacts {
+  /** `complete` only for a list that is, word for word, one a session confirmed against its own revision. */
+  visibility: "complete" | "partial" | "unknown";
+  described: string[];
+  gaps: string[];
+}
+
+export interface ListingEvidence {
+  session: string;
+  /** The id of the list in the transcript. */
+  id: string;
+  /** Absent for a row with a check of its own, which says all of this itself. */
+  facts?: ListingFacts;
+}
+
+/** A row that names its session is found by it, any other by its run and case. */
+export const evidenceKey = (r: Pick<EvalRecord, "run_id" | "nodeid" | "label" | "session_id">): string =>
+  r.session_id ? `session|${r.session_id}` : [r.run_id, r.nodeid, r.label].join("|");
+
+/**
+ * Lay the evidence over a row. What a row says about itself always stands: one with a check of its own gets the id
+ * of its list, if it was recorded before there were ids, and nothing else.
+ */
+export function withEvidence(r: EvalRecord, evidence: Record<string, ListingEvidence>): EvalRecord {
+  const found = evidence[evidenceKey(r)];
+  if (!found) return r;
+  if (r.skill_source || r.session_id) {
+    return r.skill_source && !r.skill_listing_id ? { ...r, skill_listing_id: found.id } : r;
+  }
+  if (!found.facts) return r;
+  const { visibility, described, gaps } = found.facts;
+  return {
+    ...r,
+    skill_source: "project", // the only way skills got into a session then
+    skill_listing_mode: "unknown",
+    skill_listing_visibility: visibility,
+    skill_listing_id: found.id,
+    ...(gaps.length ? { skill_listing_gaps: gaps } : {}),
+    ...(r.skill ? { skill_described: described.some((s) => isSkill(s, r.skill!)) } : {}),
+  };
+}
+
 /** Load records, optionally only those appended after `sinceLine`. */
 export function loadRecords(sinceLine = 0): EvalRecord[] {
   if (!existsSync(RECORDS)) return [];
+  const evidence = existsSync(EVIDENCE_FILE) ? JSON.parse(readFileSync(EVIDENCE_FILE, "utf8")) : {};
   return readFileSync(RECORDS, "utf8")
     .split("\n")
     .filter(Boolean)
     .slice(sinceLine)
-    .map((l) => JSON.parse(l) as EvalRecord);
+    .map((l) => withEvidence(JSON.parse(l) as EvalRecord, evidence));
 }
 
 export interface Series {
@@ -128,6 +285,11 @@ export interface NodeAggregate {
   pass: Series;
   /** Rows without a verdict because the judge failed; they are in `metrics` but in no rate. */
   unscored: number;
+  /** The skill environment of the rows counted here, and how many rows of another one were left out. */
+  environment: string;
+  leftOut: number;
+  /** Runs per skill in which it was loaded, refused, or had a file read. Says nothing about its guidance. */
+  skillUse: Record<string, { loaded: number; failed: number; read: number }>;
   /** Per practice text → pass series across the runs. Empty for workflow (no judge). */
   practices: Record<string, Series>;
   metrics: {
@@ -149,7 +311,8 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
   }
 
   const out: Record<string, NodeAggregate> = {};
-  for (const [nodeid, rows] of byNode) {
+  for (const [nodeid, all] of byNode) {
+    const { rows, environment, leftOut } = comparable(all);
     const scored = rows.filter((r) => !isUnscored(r));
     const passed = scored.filter((r) => r.outcome).length;
 
@@ -170,6 +333,9 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
       label: rows[rows.length - 1].label,
       pass: series(passed, scored.length),
       unscored: rows.length - scored.length,
+      environment,
+      leftOut,
+      skillUse: skillUse(rows),
       practices,
       metrics: {
         durationMs: calcStats(rows.map((r) => r.metrics?.durationMs ?? 0)),
@@ -179,6 +345,23 @@ export function aggregate(records: EvalRecord[]): Record<string, NodeAggregate> 
         toolCallCount: calcStats(rows.map((r) => r.metrics?.toolCallCount ?? 0)),
       },
     };
+  }
+  return out;
+}
+
+/** The last part of a skill's name or path, so `plugin:skill`, `skill` and a file of it land on one line. */
+const bareSkill = (nameOrPath: string): string =>
+  nameOrPath.match(/(?:^|\/)skills\/([^/]+)\//)?.[1] ?? nameOrPath.split(":").at(-1)!;
+
+function skillUse(rows: EvalRecord[]): NodeAggregate["skillUse"] {
+  const out: NodeAggregate["skillUse"] = {};
+  const count = (names: string[] | undefined, what: "loaded" | "failed" | "read") => {
+    for (const s of new Set((names ?? []).map(bareSkill))) (out[s] ??= { loaded: 0, failed: 0, read: 0 })[what]++;
+  };
+  for (const { trace } of rows) {
+    count(trace?.skills_loaded, "loaded");
+    count(trace?.skills_failed, "failed");
+    count(trace?.skill_files_read, "read");
   }
   return out;
 }
@@ -193,6 +376,9 @@ export interface ActivationAggregate {
   engaged: Series;
   /** Distinct models that produced these rows; >1 means the rate pools incomparable runs. */
   models: string[];
+  /** The skill environment of the rows counted here, and how many rows of another one were left out. */
+  environment: string;
+  leftOut: number;
 }
 
 /**
@@ -214,7 +400,8 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
   }
 
   const out: Record<string, ActivationAggregate> = {};
-  for (const [nodeid, rows] of byNode) {
+  for (const [nodeid, all] of byNode) {
+    const { rows, environment, leftOut } = comparable(all);
     const last = rows[rows.length - 1];
     out[nodeid] = {
       nodeid,
@@ -224,6 +411,8 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
       indicative: Boolean(last.indicative),
       engaged: series(rows.filter((r) => r.activated).length, rows.length),
       models: [...new Set(rows.map((r) => r.model ?? "unknown"))].sort(),
+      environment,
+      leftOut,
     };
   }
   return out;
@@ -238,16 +427,22 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
  * keeps this honest — a nodeid whose polarity is unknown is skipped rather than assumed positive.
  * Without this, the historical rate would restart from zero on every existing records.jsonl and the
  * summary would report "1/1" for a case that has engaged once in twelve tries.
+ *
+ * `environment` keeps a case's history to the rows of the same skill environment. Exact arithmetic on a row whose
+ * session never saw the description is still an exact answer to another question. A case whose own environment is
+ * not known has no such history and is absent from the result.
  */
 export function engagementByOutcome(
   records: EvalRecord[],
   polarity: Record<string, boolean>,
+  environment?: Record<string, string>,
 ): Record<string, Series> {
   const engaged = new Map<string, number>();
   const total = new Map<string, number>();
   for (const r of records) {
     const shouldActivate = polarity[r.nodeid];
     if (shouldActivate === undefined) continue;
+    if (environment && relation(skillEnvironment(r), environment[r.nodeid]) !== "same") continue;
     total.set(r.nodeid, (total.get(r.nodeid) ?? 0) + 1);
     const didEngage = r.activated ?? (shouldActivate ? r.outcome : !r.outcome);
     if (didEngage) engaged.set(r.nodeid, (engaged.get(r.nodeid) ?? 0) + 1);
@@ -277,6 +472,10 @@ export function engagementByOutcome(
  *
  * The returned aggregate reports the LIFETIME series, so the printed `0/N` is the whole evidence
  * base and not just this run's slice.
+ *
+ * Only a case whose list was confirmed complete is judged, with the description under test in it, and only on rows
+ * of that same list: "this description cannot win" says nothing about a session that was shown the name alone, or
+ * about one that chose among other descriptions. So the floor starts anew when a description changes.
  */
 export function activationFloorBreaches(
   scope: EvalRecord[],
@@ -285,10 +484,15 @@ export function activationFloorBreaches(
 ): ActivationAggregate[] {
   const cases = activationSeries(scope);
   const polarity: Record<string, boolean> = {};
-  for (const [id, a] of Object.entries(cases)) polarity[id] = a.shouldActivate;
-  const life = engagementByOutcome(lifetime, polarity);
+  const environment: Record<string, string> = {};
+  for (const [id, a] of Object.entries(cases)) {
+    polarity[id] = a.shouldActivate;
+    environment[id] = a.environment;
+  }
+  const life = engagementByOutcome(lifetime, polarity, environment);
 
   return Object.values(cases)
+    .filter((a) => isConfirmed(a.environment))
     .filter((a) => a.shouldActivate && a.indicative)
     .map((a) => ({ ...a, engaged: life[a.nodeid] ?? a.engaged }))
     .filter((a) => a.engaged.total >= minN && a.engaged.passed === 0);
@@ -324,7 +528,8 @@ export function byConfig(records: EvalRecord[]): Record<string, EvalRecord[]> {
   return out;
 }
 
-export type Flag = "non_discriminating" | "always_failing" | "flaky" | "cost_regression" | "missing_data";
+export type Flag =
+  | "non_discriminating" | "always_failing" | "flaky" | "cost_regression" | "missing_data" | "not_comparable";
 
 /**
  * Deterministic analyst flags for one candidate/baseline pair (a test or a practice). Empty
