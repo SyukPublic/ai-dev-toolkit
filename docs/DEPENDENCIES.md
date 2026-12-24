@@ -19,6 +19,7 @@ flowchart TD
   CPP["cpp-engineering<br/>skill: cpp-style<br/><i>standalone - no declared edges</i>"]
   PY["python-engineering<br/>skill: python-style<br/><i>standalone - no declared edges</i>"]
   BLD["build-engineering<br/>skill: build-dependencies<br/><i>standalone - no declared edges</i>"]
+  VER["verification-engineering<br/>skill: check-procedures<br/><i>standalone - no declared edges</i>"]
 
   SDD -->|"^1.0.0"| EPP
   SDD -->|"^1.0.0"| RT
@@ -33,6 +34,7 @@ flowchart TD
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
   classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
   classDef bld fill:#ececec,stroke:#6b6b6b,color:#202020,stroke-width:1.5px;
+  classDef ver fill:#f7dff0,stroke:#a8437f,color:#3d1230,stroke-width:1.5px;
   class SDD sdd
   class EPP epp
   class RT rt
@@ -41,6 +43,7 @@ flowchart TD
   class CPP cpp
   class PY py
   class BLD bld
+  class VER ver
 ```
 
 `python-engineering` (general Python style), `cpp-engineering` (general C++ style) and
@@ -52,6 +55,9 @@ code, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; se
 disconnected in the same way. `cpp-style` and `python-style` point to it for dependency and
 environment tasks when it is installed, and four `sdd-engineering` agents load it for such tasks;
 see the runtime graph.
+`verification-engineering` (scripts, run-books and CI steps that judge something else) is disconnected
+too. No other plugin names its skill, so it is not in the runtime graph: Claude loads it when a task
+is about such a procedure.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -281,6 +287,7 @@ Read the current one from the manifest, or from `/api/index.json` on the
 | [cpp-engineering](../plugins/cpp-engineering/README.md) | 1 skill: cpp-style (general style for modern C++, targeting C++20) | — |
 | [python-engineering](../plugins/python-engineering/README.md) | 1 skill: python-style (general Python style, targeting Python 3.12 and newer) | — |
 | [build-engineering](../plugins/build-engineering/README.md) | 1 skill: build-dependencies (reproducible third-party dependencies and build environments for CMake 3.28+ and Python 3.12+) | — |
+| [verification-engineering](../plugins/verification-engineering/README.md) | 1 skill: check-procedures (check scripts, run-books and comparisons whose PASS can be believed; Bash and POSIX sh) | — |
 
 Related conventions:
 

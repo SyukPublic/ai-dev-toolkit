@@ -41,7 +41,7 @@ scripts/                          release automation (prepare-release, tag-relea
 docs/                             PLUGIN-GUIDELINES, RELEASES, SECURITY, DEPENDENCIES, COMPATIBILITY
 ```
 
-### The eight plugins and how they compose
+### The nine plugins and how they compose
 
 `engineering-paved-path` (8 stack skills) and `research-tools` (`researcher` +
 `brainstormer` agents) are leaves. `architecture-review` (`architecture-reviewer` agent)
@@ -119,6 +119,17 @@ pkg-config: exit 0 passed, 1 failed, 2 not run. Its Python blocks pass `mypy --s
 `ruff check` (E,F,W,B,UP,SIM,I,S without S603/S607, 100 columns); its Bash blocks pass `shellcheck -s
 bash`. Its examples and fixtures are synthetic and offline (local archives, `--no-index`, `--offline`):
 no network URL in a fixture, and no claim about TLS from a `file://` test.
+`verification-engineering` (`check-procedures` skill) is the fifth standalone leaf: scripts, run-books and
+CI steps that judge something else, and what makes their PASS believable. No other plugin names it. It
+speaks of met / violated / no verdict; the names of statuses stay with the project and with
+`sdd-engineering`, exit codes in Python with `python-style`, environments with `build-dependencies`.
+Every `sh` and `bash` block in its `references/` starts with `# BAD: <name>`, `# GOOD: <name>` or
+`# fragment`. BAD and GOOD of one name are a pair: `skills/check-procedures/tests/run.sh` runs both on the
+same input, and the BAD one must give exactly the wrong verdict the text warns of. Its plan of named
+checks is compared with the names that gave a result, and it checks its own summing-up first (a list that
+was not made must never look like an empty one), so a new example needs its rows and its `setup_<name>`, and a new claim about a tool needs a row among the facts. Run it in WSL after any change
+(exit 0 passed, 1 failed, 2 not run), then break one example and see it fail. A claim about a shell or a
+tool names the version it was measured on; macOS was not measured.
 
 Two composition mechanisms that are easy to miss when editing agent definitions:
 
