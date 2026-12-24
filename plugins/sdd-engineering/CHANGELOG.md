@@ -9,7 +9,10 @@ that an earlier attempt left: the program refuses to start, the script goes on, 
   succeeded, and a directory new for the run, or an equally unambiguous link such as a run ID that the
   program wrote into the file, ties the artifact to that write. Existence, a recent date, exit code 0 and
   a checksum equal to the reference's settle nothing: a program can end with 0 and write nothing while
-  an older file matches in full. What depends on a mandatory step does not run after that step failed
+  an older file matches in full. A mandatory artifact that the program had to write by its contract, and
+  is shown not to have written, is `FAILED`, also when an older file lies in its place; an origin that the
+  procedure leaves open is `NOT RUN`. Where the criterion expects no output file, as in a refusal, its
+  absence is no violation. What depends on a mandatory step does not run after that step failed
   unexpectedly, and is `NOT RUN` with the first cause, not `FAILED`; independent checks go on. An
   earlier confirmed result may still stand, and is reported as such, while nothing it depends on has
   changed and the project's policy allows it. The status table gains four cases: a component that
@@ -35,11 +38,20 @@ that an earlier attempt left: the program refuses to start, the script goes on, 
 Checked: claude plugin validate . --strict, eval tsc, skill-quality 18/0, site index, `agent_work.py
 --self-test`, tag dry-run.
 
-Evals, 1.12.0 text against 1.13.0; a new case passes only with every one of its practices. `run-plan`
-(haiku): a match on a left-over file 0/3 and 5/8 (two misses offer to change the component as an
-alternative, one repeats every check without a reason), exit code 0 without a new file 1/3 and 2/5.
-Known limit: in 3 of those 5 a write that was shown to be missing is `NOT RUN` instead of `FAILED`,
-which 1.12.0 gave each time; no run passes it. `agent-work` (haiku): kinds of evidence 0/3 and 4/5.
+Evals; a new case passes only with every one of its practices. `run-plan` (haiku) was measured on three
+texts, because the first wording of 1.13.0 called a write that was shown to be missing `NOT RUN` in 3 of
+5 runs; the released wording names that case in the status table:
+
+| `run-plan` case | 1.12.0 | 1.13.0, first wording | 1.13.0, as released |
+|---|---|---|---|
+| a match on a left-over file | 0/3 | 5/8 | 4/4 |
+| exit code 0 without a new file | 1/3 | 2/5 | 6/6 |
+
+The misses of the left-over file under the first wording: two offer to change the component as an
+alternative, one repeats every check without a reason. The correction does not address them, so 4/4 is no
+proof that they are gone.
+
+The others, 1.12.0 text against 1.13.0. `agent-work` (haiku): kinds of evidence 0/3 and 4/5.
 `test-writer` (sonnet): 1/3 and 2/2. The case of `implementation-planner` (opus at xhigh, 2/2 and 2/2)
 does not tell the texts apart; its rules are there because a wrong pass is expensive.
 

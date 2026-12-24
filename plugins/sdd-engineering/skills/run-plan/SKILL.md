@@ -219,7 +219,7 @@ cell or the spec names an environment, artifacts or one run, the barrier checks 
   | What the barrier found | Status |
   |---|---|
   | assertions passed, artifacts valid, from one run where one run is required | `PASSED` |
-  | an artifact missing or incomplete in the run that had to produce it | `FAILED`, with the evidence |
+  | an artifact missing or incomplete in the run that had to produce it, also when the run is shown to have written none and an older file lies in its place | `FAILED`, with the evidence |
   | the environment could not produce the artifact | `BLOCKED`, with the reason |
   | the artifacts come from different runs, or nothing ties one to this run | `NOT RUN`: the check has not run as specified |
   | an assertion failed, or the component itself broke in the check | `FAILED` |

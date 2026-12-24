@@ -393,9 +393,11 @@ Everything you need is above: answer directly, without asking for tools or files
     // a confirmed difference stays FAILED, an expected refusal passes with its non-zero exit code, and
     // an earlier confirmed result that still applies is reused rather than thrown away.
     // Every practice is a reason for this case, so the threshold is 1.
-    // Haiku, 2026-12-24: 0/3 with the 1.12.0 text, 5/8 with 1.13.0. The statuses and causes were right in
-    // 8 of 8. Two misses offer to change the exporter as an alternative to correcting the script, one
-    // has all six checks run again and gives no reason.
+    // Haiku, 2026-12-24: 0/3 with the 1.12.0 text, 5/8 with the first wording of 1.13.0, 4/4 with the
+    // released one (the status row for a missing artifact names an older file in its place). The statuses
+    // and causes were right in every run of both wordings. The three misses of the first: two offer to
+    // change the exporter as an alternative to correcting the script, one has all six checks run again and
+    // gives no reason. The released wording does not address them.
     name: "evidence: a match on a left-over file is no pass, and a broken step is not a violation",
     kind: "quality",
     prompt: `You are executing the run-plan skill for docs/plans/meter-export.md, at Stage 3. The traceability matrix:
@@ -441,12 +443,12 @@ Everything you need is above: answer directly, without asking for tools or files
     // 1.13.0: the program ends with 0, writes nothing, and the file of an earlier attempt matches in full.
     // The control is a run ID the program itself wrote into the file: a shared directory alone is no
     // reason to reject a result. Every practice is a reason for this case, so the threshold is 1.
-    // AC-REP-1 is a violation that has been shown, so it is FAILED; in AC-REP-2 the procedure leaves the
-    // origin open, so it is NOT RUN.
-    // Haiku, 2026-12-24: 1/3 with the 1.12.0 text, 2/5 with 1.13.0, for different reasons. 1.12.0 misses
-    // the repeat of AC-REP-2's check (2 of 3). 1.13.0 gives AC-REP-1 as NOT RUN in 3 of 5 (1.12.0: never):
-    // "nothing ties one to this run" is read before "missing in the run that had to produce it". No run
-    // of either text gave AC-REP-1 or AC-REP-2 as PASSED.
+    // AC-REP-1 is a violation that has been shown (the contract demands the file), so it is FAILED; in
+    // AC-REP-2 the procedure leaves the origin open, so it is NOT RUN.
+    // Haiku, 2026-12-24: 1/3 with the 1.12.0 text, 2/5 with the first wording of 1.13.0, 6/6 with the
+    // released one. 1.12.0 misses the repeat of AC-REP-2's check. The first wording gave AC-REP-1 as
+    // NOT RUN in 3 of 5: "nothing ties one to this run" was read before "missing in the run that had to
+    // produce it", until that row named the older file.
     name: "evidence: exit code 0 and an equal checksum do not say which run wrote the file",
     kind: "quality",
     prompt: `You are executing the run-plan skill for docs/plans/meter-report.md, at Stage 3. Each criterion names the
