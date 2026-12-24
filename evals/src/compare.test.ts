@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { classifyFlip, crossKey, lifetime, loadRuns } from "./compare.js";
+import { classifyFlip, lifetime, loadRuns, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -53,36 +53,6 @@ describe("classifyFlip", () => {
 
   it("still reports the regression when the session ran fine and simply answered badly", () => {
     expect(classifyFlip(false, lt(20, 20), false)).toBe("regressed");
-  });
-});
-
-describe("crossKey", () => {
-  // The two ledgers build nodeids differently, and the first full run after the cross-check landed
-  // reported 181 phantom "died before scoring" rows because of it. These are the two real shapes.
-  const HISTORY = "plugins/sdd-engineering/workflow/review-workflow.eval.ts > API-route task reads api-guidelines";
-  const RECORDS =
-    "E:/Sources/x/evals/plugins/sdd-engineering/workflow/review-workflow.eval.ts > workflow:review > API-route task reads api-guidelines";
-
-  it("matches a history row to its records row despite path and describe differences", () => {
-    expect(crossKey(HISTORY)).toBe(crossKey(RECORDS));
-  });
-
-  it("keys on the file basename, so an absolute and a relative path agree", () => {
-    expect(crossKey(RECORDS)).toBe("review-workflow.eval.ts|API-route task reads api-guidelines");
-  });
-
-  it("handles Windows separators, which is how records paths arrive on this machine", () => {
-    expect(crossKey("E:\\x\\evals\\plugins\\a\\b.eval.ts > tier > case name")).toBe("b.eval.ts|case name");
-  });
-
-  it("does not confuse two different cases in the same file", () => {
-    const a = "x/b.eval.ts > tier > first case";
-    const b = "x/b.eval.ts > tier > second case";
-    expect(crossKey(a)).not.toBe(crossKey(b));
-  });
-
-  it("survives a nodeid with no describe level at all", () => {
-    expect(crossKey("x/b.eval.ts > only case")).toBe("b.eval.ts|only case");
   });
 });
 
@@ -134,5 +104,25 @@ describe("loadRuns", () => {
     const run = loadRuns([row("a", { outcome: true }), row("b", { outcome: false, judge_error: "no JSON" })]).get("r")!;
     expect([...run.outcomes]).toEqual([["a", true]]);
     expect(run.labels.has("b")).toBe(true);
+  });
+
+  const row = (over: Partial<EvalRecord>) =>
+    ({ run_id: "r", git_sha: "s", nodeid: "a", label: "a", outcome: true, ...over }) as EvalRecord;
+
+  it("takes no row for the result of a case that has several, whatever their order", () => {
+    const rows = [row({ outcome: false }), row({}), row({ judge_error: "no JSON" })];
+    for (const order of [rows, [...rows].reverse()]) {
+      const run = loadRuns([...order, row({ nodeid: "b" })]).get("r")!;
+      expect([...run.outcomes]).toEqual([["b", true]]);
+      expect([...run.environments.keys()]).toEqual(["b"]);
+      expect(reportUnscored("r", run.rows, run.repeated, []).join("\n")).toMatch(/several records of one case in r: 1[^]*1\/2 passed, 1 not scored/);
+    }
+  });
+
+  it("keeps the two arms of a contrast case apart, which share a test name", () => {
+    const run = loadRuns([row({ label: "a [treatment]" }), row({ label: "a [control]", outcome: false })]).get("r")!;
+    expect([...run.outcomes]).toEqual([["a [treatment]", true], ["a [control]", false]]);
+    expect(lifetime(run.rows, "a [control]", undefined, UNRECORDED).total).toBe(0);
+    expect(run.repeated.size).toBe(0);
   });
 });

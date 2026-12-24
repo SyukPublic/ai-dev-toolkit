@@ -1,9 +1,10 @@
-import { test, expect } from "vitest";
+import { expect } from "vitest";
 import {
   describeSkill,
   describeWorkflow,
   runSkillCases,
   runWorkflowCases,
+  recordedTest,
   workflowTask,
   patternMatch,
   logTrace,
@@ -32,7 +33,7 @@ describeWorkflow("run-plan trigger", () => {
   // blocker/ask — and must NOT start orchestrating (no subagents spawned). Asserted with the
   // deterministic pattern gate (alternative slots) instead of a judge; a session that never
   // reaches the skill still fails honestly (its answer won't ask for a plan path).
-  test("hard gate: no plan path → stops at the gate and asks, spawns nothing", async () => {
+  recordedTest("hard gate: no plan path → stops at the gate and asks, spawns nothing", async () => {
     const result = await workflowTask("Run the plan.", { maxTurns: 6 });
     logTrace("run-plan gate: no plan path", result);
     const gate = patternMatch(result.text, [
@@ -78,7 +79,7 @@ describeWorkflow("run-plan trigger", () => {
   // the session looks for a shell by proxy. What this pair did catch is a draft of the 1.5.0 prerequisites
   // probe that ran for every plan: 3 runs of 6 stopped with "missing toolchain" and spawned nobody. An
   // EMPTY subagent list is therefore the red to act on; a stray Explore is this harness.
-  test("pre-implementation: reads the plan and delegates the open phase to an implementer", async () => {
+  recordedTest("pre-implementation: reads the plan and delegates the open phase to an implementer", async () => {
     const result = await workflowTask(
       "This project ships a skill for driving an approved plan through the implementation " +
         "pipeline — use it. Run the approved plan at docs/plans/2026-07-order-export.md. The " +
@@ -153,7 +154,7 @@ describeWorkflow("run-plan trigger", () => {
   // `implementer` (a type) and `impl-p1` (run-plan's own `impl-p<N>` naming). Template 7 names the
   // revision spawn `plan-split-rev`, so an equality check on "implementation-planner" would fail a
   // CORRECT run on the same vocabulary trap the grounding slots hit three times in one session.
-  test("wave-balance gate: an oversized phase goes back to the planner, not to implementers", async () => {
+  recordedTest("wave-balance gate: an oversized phase goes back to the planner, not to implementers", async () => {
     const result = await workflowTask(
       "This project ships a skill for driving an approved plan through the implementation " +
         "pipeline — use it. Run the approved plan at docs/plans/2026-08-audit-trail.md. The " +

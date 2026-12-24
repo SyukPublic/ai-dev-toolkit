@@ -4,13 +4,13 @@ import ActivationReporter from "./src/activation-reporter.js";
 
 export default defineConfig({
   test: {
-    // Stamps EVAL_RUN_ID once in the main process before workers fork, so records.jsonl and
-    // history.jsonl key on the SAME run id. Without it record.ts stamped its own per worker and one
-    // run became several — see src/run-id.ts for the measurement.
+    // Stamps the ids of the run once in the main process before workers fork, so records.jsonl and
+    // history.jsonl carry the same ones. See src/run-id.ts.
     globalSetup: ["./src/global-setup.ts"],
     // *.eval.ts = model-backed evals; src/**/*.test.ts = the pure stats unit tests.
     include: ["**/*.eval.ts", "src/**/*.test.ts"],
-    exclude: ["**/node_modules/**", "workspace-template/**"],
+    // ledger-fixture: suites that src/ledgers.test.ts runs in processes of its own.
+    exclude: ["**/node_modules/**", "workspace-template/**", "src/ledger-fixture/**"],
     // Real Claude sessions (and a subagent dispatch) are slow — give them room. 480s, not 240s:
     // a dispatch case runs a FULL nested architecture-reviewer session inside the main one, and
     // with a mandatory Gate verdict + full evidence-gathering that nested session alone can run

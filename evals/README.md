@@ -189,14 +189,22 @@ Every case run — pass or fail — appends a durable record to `results/records
 model output under `results/outputs/`). `results/` is gitignored and append-only; deleting it
 is always safe.
 
-**Never run two `eval:repeat` jobs at the same time.** A repeat series delimits its own records
-by a line offset into that one shared file — `startLine = recordCount()` before the runs, then
-`loadRecords(startLine)` after (`src/repeat.ts`) — so concurrent jobs land inside each other's
-window and each labelled aggregate absorbs the other's rows. Measured: two series launched
-together each reported the *other* case as an extra block, one of them at n=3 because only three
-of its runs had landed before the sibling finished. The per-case counts stay real — aggregation
-groups by case — but `n` and the saved `repeat-<label>.json` no longer mean what the label says.
-Run them one after another.
+**Whose row is it.** Every row carries two ids (`src/run-id.ts`):
+
+- `invocation_id` is the vitest process that wrote it: generated, different for every process, never inherited.
+  `eval:repeat`, `eval:benchmark` and the activation summary count the rows of their own processes by it, so other
+  jobs may write to the same ledger meanwhile.
+- `run_id` is what the run is called, and what `eval:compare` takes. It is the same as `invocation_id` unless you set
+  `EVAL_RUN_ID`, which puts everything you start with it under one name. A case that then has several rows has no
+  single outcome: `eval:compare` lists it with its counts and compares it with nothing.
+
+A reply never overwrites another: when `outputs/<run_id>/` already has a file of that name, the next one gets `-2`,
+`-3`. `output_file` of a row says which one is its own. `src/ledgers.test.ts` checks all of this with real vitest
+processes at the same time, no model.
+
+What still speaks against jobs at the same time: they share the rate limits of one subscription, and two series with
+the same `--label` write the same `repeat-<label>.json`, where the last one stays. Rows recorded before 2026-12-24 have
+no `invocation_id`; parallel jobs could share a `run_id` then, and a series saved in those days may hold rows of another.
 
 ### Environment variables
 
@@ -214,6 +222,8 @@ Run them one after another.
 | `EVAL_BACKEND` | `subscription` | `openrouter` = route inference via OpenRouter |
 | `OPENROUTER_API_KEY` | — | required when `EVAL_BACKEND=openrouter` |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api` | point at `http://localhost:4000` for the LiteLLM proxy |
+| `EVAL_RUN_ID` | generated | the name of the run (`run_id`), for several processes at once if you like. Which process wrote a row is `invocation_id` (see *Whose row is it*) |
+| `EVAL_RESULTS_DIR` | `results` | another folder for everything a run writes and the tools read, for example a copy of the ledgers |
 | `EVAL_QUIET` | — | suppress per-run trace/verdict output |
 | `EVAL_REPEAT_MAX` | `5` | ceiling `eval:repeat -n` is capped to |
 | `EVAL_ACTIVATION_FLOOR_N` | `2` | shortest series a zero is reported on |
@@ -306,11 +316,13 @@ A case sitting at 12/37 flips on its own, and a case that always fails at a mode
 by failing again. Everything else is listed under *within known variance* — visible, but not counted.
 `pnpm eval:repeat <pattern> -n 5` is still the only way to say anything about those.
 
-`history.jsonl` is still written, and now has a real consumer: since both ledgers key on the same
-`EVAL_RUN_ID`, a case present in history but absent from records for that run is one that **died
-before scoring** (the session threw inside `task()`, so `record()` never ran). Compare reports those
-separately. Note `eval:repeat` passes `--reporter=dot`, which replaces the configured reporters, so
-its runs write records but no history.
+`history.jsonl` says what vitest saw, and compare reads it for one thing: why a case has no score. **Failed without
+a record** means exactly that: the test had announced a record, vitest saw it fail, and the same process
+(`invocation_id`) saved none. At which step is not known from the ledgers: the session may have died, or a finished
+verdict may not have been written. Everything else has its own name: the judge gave no verdict, skipped on purpose, no result
+in vitest, several records of one case. A run with older rows, or without a history (`eval:repeat` and
+`eval:benchmark` pass `--reporter=dot`, which replaces the configured reporters), is reported as not known. A bespoke
+test that calls `record()` is registered with `recordedTest`, or its failure stays unexplained.
 
 ### Optional: cheap models via the LiteLLM proxy
 

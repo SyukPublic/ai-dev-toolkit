@@ -30,7 +30,7 @@ import {
   computeFlags,
   isUnscored,
   loadRecords,
-  recordCount,
+  writtenBy,
   isConfirmed,
   relation,
   skillEnvironment,
@@ -41,16 +41,16 @@ import {
   type Stats,
 } from "./stats.js";
 
-/** Run one config N times, with a live spinner per run. Each run prints one outcome line read
- *  from the records it wrote; full per-run trace is suppressed (EVAL_QUIET) and lives in
- *  results/outputs/. */
-async function runConfig(config: string, times: number, vitestArgs: string[]): Promise<void> {
-  let line = recordCount();
+/** Run one config N times, with a live spinner per run, and return the ids of the vitest processes. Each run
+ *  prints one outcome line read from the records it wrote; full per-run trace is suppressed (EVAL_QUIET) and lives
+ *  in results/outputs/. */
+async function runConfig(config: string, times: number, vitestArgs: string[]): Promise<string[]> {
+  const ids: string[] = [];
   for (let i = 1; i <= times; i++) {
     const label = `${config.padEnd(9)} ${i}/${times}`;
-    const captured = await runVitestOnce(label, vitestArgs, { EVAL_CONFIG: config });
-    const fresh = loadRecords(line);
-    line = recordCount();
+    const { id, output: captured } = await runVitestOnce(label, vitestArgs, { EVAL_CONFIG: config });
+    ids.push(id);
+    const fresh = writtenBy(loadRecords(), id);
     if (fresh.length === 0) {
       console.log(`  ${label}  ${RED}no records — run crashed${RESET}`);
       if (captured) console.log(captured.split("\n").slice(-8).join("\n"));
@@ -68,6 +68,7 @@ async function runConfig(config: string, times: number, vitestArgs: string[]): P
         (lost ? `  ${RED}${lost} not scored${RESET}` : ""),
     );
   }
+  return ids;
 }
 
 interface CaseReport {
@@ -259,17 +260,16 @@ async function main(): Promise<void> {
   }
 
   // Sequential — never parallelize benchmark runs (subscription rate limits).
-  const startLine = recordCount();
   const nCases = countTests(vitestArgs);
   console.log(`\nBenchmark: ${vitestArgs.join(" ")}`);
   console.log(
     `  ${nCases ?? "?"} test case(s) × ${times} runs × 2 configs = ${(nCases ?? 0) * times * 2} sessions`,
   );
   console.log(`  ${GREEN}candidate${RESET} = artifact injected (with skill)   ${DIM}·${RESET}   ${YELLOW}baseline${RESET} = raw model, no artifact\n`);
-  await runConfig("candidate", times, vitestArgs);
-  await runConfig("baseline", times, vitestArgs);
+  const ids = await runConfig("candidate", times, vitestArgs);
+  ids.push(...(await runConfig("baseline", times, vitestArgs)));
 
-  const configs = byConfig(loadRecords(startLine));
+  const configs = byConfig(writtenBy(loadRecords(), ...ids));
   const git = gitInfo();
   const timestamp = new Date().toISOString();
   const report = buildReport(configs.candidate ?? [], configs.baseline ?? [], {

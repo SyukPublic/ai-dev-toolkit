@@ -1,8 +1,9 @@
 /**
  * Run the same eval pattern N times to measure stability (LLM evals are probabilistic — one
  * green run proves little). Wraps `vitest run`, so vitest flags (-t, path patterns) pass through;
- * only -n/--times and --label are consumed here. Aggregates the records written during the runs
- * into per-test pass rate, a per-practice breakdown, and metric stats (mean ± stddev).
+ * only -n/--times and --label are consumed here. Aggregates the records its own runs wrote into
+ * per-test pass rate, a per-practice breakdown, and metric stats (mean ± stddev). They are found by the
+ * id of each vitest process, so another series may write to the ledger at the same time.
  *
  *   pnpm eval:repeat skills/onion-architecture -n 5 --label baseline
  *
@@ -24,7 +25,7 @@ import {
   isConfirmed,
   isUnscored,
   loadRecords,
-  recordCount,
+  writtenBy,
   type NodeAggregate,
   type Stats,
 } from "./records/stats.js";
@@ -129,8 +130,7 @@ async function main(): Promise<void> {
   }
   vitestArgs.splice(0, vitestArgs.length, ...resolveEvalPatterns(vitestArgs));
 
-  const startLine = recordCount();
-  let line = startLine;
+  const ids: string[] = [];
   const nCases = countTests(vitestArgs);
   console.log(`\nRepeat: ${vitestArgs.map((a) => (a.includes(" ") ? JSON.stringify(a) : a)).join(" ")}`);
   console.log(`  ${nCases ?? "?"} test case(s) × ${times} runs  (full traces in results/outputs/)\n`);
@@ -146,9 +146,9 @@ async function main(): Promise<void> {
     );
   }
   for (let i = 1; i <= times; i++) {
-    const captured = await runVitestOnce(`run ${i}/${times}`, vitestArgs);
-    const fresh = loadRecords(line);
-    line = recordCount();
+    const { id, output: captured } = await runVitestOnce(`run ${i}/${times}`, vitestArgs);
+    ids.push(id);
+    const fresh = writtenBy(loadRecords(), id);
     if (fresh.length === 0) {
       console.log(`  run ${i}/${times}  ${RED}no records — run crashed${RESET}`);
       if (captured) console.log(captured.split("\n").slice(-6).join("\n"));
@@ -163,14 +163,14 @@ async function main(): Promise<void> {
     );
     // A run that recorded FEWER rows than the pattern matches is the shape that quietly shrinks a
     // denominator: the summary below then averages over 4 runs while printing "5 runs", and the
-    // rate reads slightly better than it was measured. record() fires in a finally, so a missing
-    // row means the case died before scoring (a throwing task(), or a vitest-level timeout) — the
-    // child's own output is the only place that says which. Dump it instead of losing it.
+    // rate reads slightly better than it was measured. Such a run writes no history ledger, so what
+    // became of the case (it failed without a record, it was skipped, it leaves none by design) is
+    // only in the child's own output. Dump it instead of losing it.
     if (nCases !== null && fresh.length < nCases) {
       const missing = nCases - fresh.length;
       console.log(
-        `        ${RED}${missing} case(s) produced no record${RESET} ${DIM}— died before scoring;` +
-          ` child output follows${RESET}`,
+        `        ${RED}${missing} case(s) produced no record${RESET} ${DIM}— failed without one, was skipped, or leaves` +
+          ` none by design; child output follows${RESET}`,
       );
       if (captured) {
         for (const l of captured.split("\n").filter((l) => /error|fail|timed? ?out|✗|unhandled/i.test(l)).slice(-8)) {
@@ -180,7 +180,8 @@ async function main(): Promise<void> {
     }
   }
 
-  const records = loadRecords(startLine);
+  const ledger = loadRecords();
+  const records = writtenBy(ledger, ...ids);
   const tests = aggregate(records);
   const nodeids = Object.keys(tests).sort();
 
@@ -208,7 +209,7 @@ async function main(): Promise<void> {
   // of the time, and failing on that would make the gate noise. Scoped to the cases this invocation
   // actually ran, so it never fails on an unrelated old series. And only on rows whose skill descriptions were
   // confirmed complete: a session shown the bare name cannot convict the description.
-  const lifetime = loadRecords(0).filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL);
+  const lifetime = ledger.filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL);
   const breaches = activationFloorBreaches(records, lifetime, ACTIVATION_FLOOR_FAIL_N);
   if (breaches.length) {
     console.log(`\n${RED}Activation floor: ${breaches.length} case(s) have NEVER engaged${RESET}`);
