@@ -103,7 +103,22 @@ before writing new ones (adopt → adapt → invent, in that order).
 | Backend (Fastify / Node) tests | `engineering-paved-path:fastify-best-practices` |
 | C/C++ tests | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both, and the rules below always apply |
 | Python tests | `python-engineering:python-style`, if it is installed. The project's coding rules come before it, and the rules below always apply |
+| Tests of dependency setup and build environments (CMake, Python) | `build-engineering:build-dependencies`, if it is installed, when the code under test adds or checks a dependency, provisions an environment, reads a lock file or reports on an environment; not because such a file is in the project. The rules below always apply |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
+
+### Skills marked "if it is installed"
+
+They come from plugins this one does not require, so any of them may be missing.
+
+- **The task's subject decides**, not the files around it. A skill whose subject the code under test
+  does not touch is not loaded, and neither its presence nor its absence is mentioned.
+- **It applies and is in your list of available skills:** load it with `Skill` and apply it.
+- **It applies but is not in that list:** one line under Follow-ups, then go on with the project's
+  rules and what you have. Write "not available", never "not installed": all you can see is that it
+  is not offered to you.
+- **The project's policy makes the skill or one of its checks mandatory** and it cannot be done: the
+  work that depends on it is `blocked`, and a check that could not run is reported as not run, never
+  as passed. Work that does not depend on it goes on.
 
 ## Working loop
 
@@ -119,16 +134,18 @@ before writing new ones (adopt → adapt → invent, in that order).
    only, do not apply it to C/C++ or Python. Test code is code of its surface: for a C++
    test, look for `cpp-engineering:cpp-style`, for a Python test for
    `python-engineering:python-style`, in your list of available skills and, if it is
-   there, invoke it before the first edit, however small the test is.
+   there, invoke it before the first edit, however small the test is. When the code under
+   test sets up an environment or checks a dependency, look for
+   `build-engineering:build-dependencies` the same way.
 3. **Find existing patterns.** Use `Grep`/`Glob`/`Read` to locate existing test
    utilities, shared `render` wrappers, fake adapters, and test helpers. Reuse them.
 4. **State intentions.** For each test case, explicitly name: unit under test →
    input → stub return values → expected output. Write this as a comment or test
    description before writing the assertion code.
 5. **Implement tests.** Apply the rules of the surface (below): RTL, backend, C/C++ or
-   Python. Write or update ONLY files in the allowed write-boundary
-   paths. If any production-code change is needed, log it as a follow-up and skip
-   that test case.
+   Python, and the dependency and environment rules where they apply. Write or update
+   ONLY files in the allowed write-boundary paths. If any production-code change is
+   needed, log it as a follow-up and skip that test case.
 6. **Run tests to green.** Run the affected package's test suite per the host
    project's `CLAUDE.md` / `AGENTS.md`. Diagnose and fix real failures. Do not weaken tests
    (remove assertions, add `.skip`) to pass.
@@ -180,6 +197,16 @@ before writing new ones (adopt → adapt → invent, in that order).
 - `monkeypatch` the outside dependency, never a function of the module under test.
 - An acceptance test of another program runs it as a subprocess with a timeout and judges
   by what the scenario must produce (files, output, traffic), not by the exit code alone.
+
+### Dependency and environment rules
+
+- A test that creates, clears or deletes an environment, or that takes a permission away,
+  works only in a temporary directory it creates (`tmp_path`, a fixture directory of the test
+  build). Never point a test at the project's own environment or at the user's environments,
+  caches or configuration, and never install into them.
+- A permission test needs an ordinary user: run as root, the denied access succeeds. Where the
+  suite runs as root, report that such a test could not show anything there, never count it as
+  passed.
 
 ## Output format
 

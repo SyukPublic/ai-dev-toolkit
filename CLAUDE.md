@@ -105,7 +105,13 @@ dependencies and build environments for CMake 3.28+ and Python 3.12+ (pinned sou
 the target actually built, a dependency's options, venv provisioning that refuses what it cannot
 identify, lock files and wheels per interpreter, environment reports with ABSENT / VALID / INVALID /
 UNKNOWN). `cpp-style` and `python-style` point to it for dependency and environment tasks, if it is
-installed (one line each, no requirement); SDD use waits for its own approved stage. Every `cmake`, `python` and `bash` block in its `references/` starts with
+installed (one line each, no requirement). `implementation-planner`, `implementer`, `test-writer` and
+`plan-verifier` load it in the same optional way when the task's subject is a dependency or an
+environment, never because a `CMakeLists.txt`, `pyproject.toml`, lock file or `.venv` is in the project.
+Every "if it is installed" row of those agents follows one rule, written out in each: a skill that does
+not apply is neither loaded nor mentioned; one that applies but is missing costs one line ("not
+available", never "not installed"); only a project policy that makes it mandatory blocks the work that
+depends on it. Every `cmake`, `python` and `bash` block in its `references/` starts with
 `# file: <name>` (extracted and run by `skills/build-dependencies/tests/run.sh`) or `# fragment` /
 `# BAD`; `run.sh` fails extraction otherwise. Run it in WSL after any change, with CMake 3.28.3 and
 4.5.1 (`uvx --from cmake==<v>`; pass the binary path), CPython 3.12 to 3.15, `g++-14`, uv and

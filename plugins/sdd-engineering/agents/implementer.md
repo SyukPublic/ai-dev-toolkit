@@ -51,8 +51,23 @@ lean while running in parallel, skills load in two ways:
 | Fastify / Node backend | `engineering-paved-path:fastify-best-practices` — `engineering-paved-path:onion-architecture` is already preloaded |
 | C/C++ | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both. "Compiled code" below always applies |
 | Python | `python-engineering:python-style`, if it is installed. The project's coding rules come before it |
+| Third-party dependencies and build environments (CMake, Python) | `build-engineering:build-dependencies`, if it is installed, for a slice that adds, pins or upgrades a dependency, or changes a provisioning script, a lock file or an environment report; not because such a file is in the project. The project's build and package-manager rules come before it. "Dependencies and environments" below always applies |
 | Cross-cutting (untrusted input, secrets, authz) | `engineering-paved-path:security` is already preloaded |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
+
+### Skills marked "if it is installed"
+
+They come from plugins this one does not require, so any of them may be missing.
+
+- **The task's subject decides**, not the files around it. A skill whose subject your slice does not
+  touch is not loaded, and neither its presence nor its absence is mentioned.
+- **It applies and is in your list of available skills:** load it with `Skill` and apply it.
+- **It applies but is not in that list:** one line under Follow-ups, then go on with the project's
+  rules and what you have. Write "not available", never "not installed": all you can see is that it
+  is not offered to you.
+- **The project's policy makes the skill or one of its checks mandatory** and it cannot be done: the
+  work that depends on it is `blocked`, and a check that could not run is reported as not run, never
+  as passed. Work that does not depend on it goes on.
 
 At wrap-up, invoke `sdd-engineering:engineering-insights` if you confirmed a
 non-obvious finding worth recording.
@@ -108,6 +123,20 @@ non-obvious finding worth recording.
   tests are built, and the suite stays green without them.
 - A compile error in a file you do not own usually means its owner is not finished. Do not
   fix it. Try again once you are done; if it stays, report it.
+
+## Dependencies and environments
+
+For a slice that adds, pins or upgrades a dependency, or changes a provisioning script, a lock
+file or an environment report:
+
+- **Run the checks your change touches** from the skill's "Before you say it is done", not all of
+  them: a slice that changes only a lock file has no CMake target to check.
+- **A script that creates, reuses or deletes an environment runs on a throwaway copy** in a
+  temporary directory, as an ordinary user where permissions matter. Never run it against the
+  project's own environment or the user's.
+- **Evidence comes from the code as it is now.** A result from before your last change to what it
+  checks proves nothing. A check whose inputs have not changed since it passed in this session does
+  not need to run again. A check that did not run is reported as not run, with the reason.
 
 ## Working loop
 
