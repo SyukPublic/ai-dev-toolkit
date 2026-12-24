@@ -1,0 +1,20 @@
+{
+  "name": "verification-engineering",
+  "displayName": "Verification Engineering",
+  "version": "1.0.0",
+  "description": "Check procedures whose PASS can be believed: acceptance, preflight and smoke scripts, run-books and comparisons with a reference. Run isolation, left-over files, failed steps and what depends on them, completeness and empty results, exit codes in Bash and POSIX sh, clean-up, process searches, runnable Markdown, stand-ins, and proving that a check can fail",
+  "author": { "name": "Roman Halas" },
+  "license": "MIT",
+  "keywords": [
+    "verification",
+    "acceptance",
+    "smoke-test",
+    "preflight",
+    "runbook",
+    "exit-codes",
+    "bash",
+    "evidence",
+    "false-positive"
+  ],
+  "metadata": { "minClaudeCodeVersion": "2.1.143" }
+}

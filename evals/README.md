@@ -24,7 +24,8 @@ evals/
     ├── dataplane-engineering/skills/dpdk-dataplane-engineering/
     ├── cpp-engineering/skills/cpp-style/
     ├── python-engineering/skills/python-style/
-    └── build-engineering/skills/build-dependencies/
+    ├── build-engineering/skills/build-dependencies/
+    └── verification-engineering/skills/check-procedures/
 ```
 
 Each suite is a trio: `<name>.eval.ts` (registration), `<name>.cases.ts` (prompts +
