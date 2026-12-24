@@ -177,6 +177,12 @@ API_CHANGES: tuple[ApiChange, ...] = (
     ApiChange("fast-rand", ("rte_fast_rand",), {"25.11": "ok", "26.11": "removed"},
               "rte_fast_rand() was removed in 26.11; use rte_rand()",
               r"\brte_fast_rand\b"),
+    ApiChange("net-pcap-scatter", ("net_pcap", "RTE_ETH_RX_OFFLOAD_SCATTER"), {"25.11": "ok", "26.11": "changed"},
+              "net_pcap splits a frame larger than one mbuf into segments on 25.11 and does not offer the "
+              "offload; 26.11 drops the frame (ierrors) unless RTE_ETH_RX_OFFLOAD_SCATTER is enabled"),
+    ApiChange("net-pcap-timestamp", ("RTE_ETH_RX_OFFLOAD_TIMESTAMP",), {"25.11": "ok", "26.11": "changed"},
+              "net_pcap stamps every mbuf on 25.11 (microseconds); on 26.11 only with the offload "
+              "(nanoseconds)"),
     ApiChange("mempool-flushthresh", ("flushthresh",), {"25.11": "ok", "26.11": "removed"},
               "struct rte_mempool_cache lost its flushthresh field in 26.11 (and objs became a "
               "variable-size array); do not read cache internals",

@@ -31,6 +31,10 @@ the 26.11 deprecation notice.
   separate lcores, pipeline stages) should double their configured cache size, or their miss rate
   doubles. Re-measure a tuned pool after the upgrade.
 - Peek API for the staged ordered ring, `rte_soring`.
+- **`net_pcap`**: nanosecond timestamps, now an offload to request; `eof` and `snaplen` options; VLAN
+  insertion and stripping. Not in the release notes: a frame larger than one mbuf is dropped and counted
+  in `ierrors` unless RX scatter is enabled (commit `f28abe77f516`; measured on 26.11.0;
+  ../virtual-devices.md).
 
 ## 26.11
 

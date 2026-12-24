@@ -1061,7 +1061,8 @@ idle_after_poll(struct idle_state *s, uint16_t nb_rx)
 Ownership, shutdown and header handling can be tested on any Linux machine, in CI too, with
 virtual devices instead of a NIC: `net_ring` (rings as ports), `net_null` (an endless RX source and
 a sink), `net_pcap` (`rx_pcap=` / `tx_pcap=` files), and EAL options
-`--no-huge --no-pci --vdev=<dev>` (no hugepages, no device binding, no root for most cases).
+`--no-huge --no-pci --vdev=<dev>` (no hugepages, no device binding, no root for most cases). How these
+devices and testpmd behave, by release, and which results are no evidence: virtual-devices.md.
 
 - Check the bytes that leave, not only the counters: capture TX into a pcap file (or a ring the
   test reads), and decode it with something independent of the code under test (a second parser,

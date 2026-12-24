@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.6.0 - 2026-12-24
+
+Checks without a NIC: what `net_pcap`, `net_ring`, `net_null` and testpmd do on 25.11.4 and 26.11.0, and
+which of their results prove nothing.
+
+- **New `references/virtual-devices.md`**, reached from the task table. It says what a run is evidence of
+  (a testpmd run closes no criterion about the application), gives the check step by step, and marks each
+  statement as documented, measured or read in the source. Nothing in it is carried over to a physical
+  NIC. Found or confirmed by running both releases:
+  - testpmd discards a capture file's frames when forwarding starts, unless it gets `--no-flush-rx`: all of
+    5000, where DPDK's guide says the first 512. It exits 0, and the output is a 24-byte header.
+  - testpmd and EAL go on without a port whose probe failed. The port that is left forwards its own input
+    to itself, so the output holds frames, the wrong ones, and the exit code is 0.
+  - A record captured in part arrives as a short frame without an error; a start of the port after a stop
+    empties `tx_pcap=`; a run that EAL refuses leaves the previous output as it was.
+  - `net_pcap` reports the number of queues configured now as its maximum; `net_ring` does not fill the
+    byte counters.
+- **`net_pcap` between the releases** (matrix, migration guide, `dpdk_versions.py show`): 26.11 drops a
+  frame larger than one mbuf and counts it in `ierrors` unless RX scatter is enabled, where 25.11 split it
+  and does not offer the offload; RX timestamps need their offload; `eof=1` and `snaplen=` are new. The
+  scatter change is upstream commit `f28abe77f516`, first released in 26.07, and in no release note.
+- **Two examples that the tests run**: C that asks for a port by its name and requests scatter only where
+  it is offered, and a shell function that runs testpmd and answers 0 (the same frames: number, order and
+  every byte), 1 (sound captures, other frames) or 2 (no verdict, with the reason). It reads classic pcap
+  files of Ethernet frames, and gives no verdict on a capture that is cut, of another format, without
+  input frames, with frames captured in part or above the snapshot length, nor on a testpmd that failed or
+  hung or reports other ports than 0 and 1. One exception for compatibility: `net_pcap` of 26.11.0 writes
+  a snapshot length of 0 into its `tx_pcap=` file, which the PCAP format forbids and libpcap reads with a
+  fallback of 262144. The function takes it in that file only, never in the input, and with every other
+  check; a match confirms the frames, not that the file's header conforms to the format. Known limit: it
+  stops testpmd after a fixed 3 seconds, so on a slow host it can answer 1 with nothing wrong; the
+  reference says what to do instead.
+- **Tests**: capture files, queue limits and counters on both branches, `net_pcap`'s behaviour per branch
+  with every byte of a 9018-byte frame compared, the shell function on 38 pairs of sound, different and
+  damaged captures, and testpmd itself. Where testpmd has to refuse, the exit code and the reason must
+  both be the expected ones: a timeout or a crash is no refusal. `run.sh` reports a test whose driver or
+  testpmd the install lacks as N/A.
+
+Checked: `tests/run.sh` on 25.11.4, 26.11.0 and the 25.11.4 `enable_stdatomic=true` build, with GCC 14 and
+Clang 18. After later corrections, what they touched, with both compilers: the pcap and vdev tests on the
+same three installs, the tests of the shell function on 25.11.4 and 26.11.0. claude plugin validate . --strict, eval tsc, skill-quality 18/0, the scripts'
+self-tests, site index, tag dry-run.
+
+Evals on haiku, 1.5.0 text and 1.6.0; a new case passes only with every one of its practices. A jumbo frame
+lost after the move to 26.11: 0/3 and 3/3. A testpmd run with exit code 0 and an empty capture: 0/3 and
+5/6; the case asks for number, order and content of the frames, and the miss names the function while its
+own script has neither check (measured before the last changes to that function). Queue limits and byte
+counters: 2/3 (one run out of turns) and 3/3, so 1.5.0 answers that one too. Older cases of the skill: one
+run each, and the nine reds repeated on both texts, 13 of 27 green on 1.5.0 and 11 of 18 on 1.6.0. No
+confirmed regressions were identified.
+
 ## 1.5.0 - 2026-12-23
 
 C++20 on DPDK: counters a live reader reads, what `RTE_ATOMIC(T)` is, rings without a cast, header
