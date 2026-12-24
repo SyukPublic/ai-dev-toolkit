@@ -49,8 +49,8 @@ other stacks, preload nothing from `engineering-paved-path`, and no plugin decla
 by name. Once they are there, three `sdd-engineering` agents use their skills for Python, C++ and DPDK
 code, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; see the runtime graph.
 `build-engineering` (third-party dependencies and build environments for CMake and Python) is
-disconnected in the same way, and no agent uses it yet: it has no edge in either graph until a later
-release wires it in.
+disconnected in the same way. `cpp-style` and `python-style` point to it for dependency and
+environment tasks when it is installed; no agent uses it yet, so it has no edge in either graph.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is

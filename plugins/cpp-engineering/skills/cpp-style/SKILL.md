@@ -47,6 +47,10 @@ and locks. Only there: the configuration, tests and tools of the same project fo
 | Review C++ code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md) |
 | Set up, change or run `.clang-format`, `.clang-tidy`, warnings, sanitizers, or a script that runs them | [references/tooling.md](${CLAUDE_SKILL_DIR}/references/tooling.md) |
 
+Third-party dependencies in CMake (pinning a version and its hash, `FetchContent`, a dependency's
+options, `SYSTEM` and `EXCLUDE_FROM_ALL`) are not this skill's subject: use
+`build-engineering:build-dependencies` for them, if it is installed.
+
 For a small edit the defaults below are enough.
 
 ## Defaults

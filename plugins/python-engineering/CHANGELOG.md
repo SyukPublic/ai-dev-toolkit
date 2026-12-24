@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 - 2026-12-23
+
+- **`exists()`, `is_file()`, `is_dir()` and `is_symlink()` changed in 3.14** (`errors-and-resources.md`):
+  on 3.12 and 3.13 they return `False` only for the errors that mean "not there" and raise any other
+  `OSError`; from 3.14 they return `False` for any `OSError`, so an error 3.13 reported is lost. Read
+  from each version's `pathlib` source and measured with a path behind a directory the user may not
+  search (`PermissionError` on 3.12.16 and 3.13.18, `False` on 3.14.11 and 3.15.3). Where the reason
+  changes what happens next, ask with `stat()` (the object, following a link) or `lstat()` (the entry
+  itself) and let other errors through; when the file is read next anyway, read it and catch
+  `FileNotFoundError` (no gap between check and read); where a `False` is harmless, `exists()` stays. A new example,
+  `entry_exists()`, shows the error reaching the caller.
+- `SKILL.md` and `errors-and-resources.md` point scripts that create, reuse or remove a venv, lock
+  files, wheels for another interpreter and environment reports to
+  `build-engineering:build-dependencies`, if it is installed. The description is unchanged and no
+  plugin is required.
+
 ## 1.0.4 - 2026-12-23
 
 - **Fix: the `git diff | xargs ruff check` example in `tooling.md` passed when nothing was checked.**
