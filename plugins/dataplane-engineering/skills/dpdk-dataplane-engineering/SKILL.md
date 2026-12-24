@@ -30,6 +30,7 @@ Plus the evidence that will prove the result: a counter, a profile, a benchmark.
 | Review existing DPDK code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md), then datapath-code.md |
 | Vendor, NIC or cloud specifics (Intel ice/i40e, AMD EPYC, Arm, mlx5, Azure, virtio) | [references/platforms-and-nics.md](${CLAUDE_SKILL_DIR}/references/platforms-and-nics.md) |
 | Which DPDK version, whether an API exists, porting between 25.11 and 26.11 | [references/versions/compatibility-matrix.md](${CLAUDE_SKILL_DIR}/references/versions/compatibility-matrix.md), then the branch file or the migration guide next to it |
+| Write, run or judge a check on virtual devices (`net_pcap`, `net_ring`, `net_null`), with testpmd or with the application | [references/virtual-devices.md](${CLAUDE_SKILL_DIR}/references/virtual-devices.md) |
 | Set up, run or judge clang-tidy or clang-format on C++ code that uses DPDK, or the compiler flags DPDK's headers need | [references/static-analysis.md](${CLAUDE_SKILL_DIR}/references/static-analysis.md) |
 
 A mixed task ("review and fix") takes the review checklist first, then datapath-code.md before
@@ -62,7 +63,7 @@ decide which checks apply. Do not repeat a check whose inputs have not changed w
 | --- | --- |
 | Checking that guidance loads, or a documentation change | Confirm the guidance is reachable, or that the changed text is right (against the code it describes); nothing is built or run |
 | Review of a packet-path change | Trace ownership through the paths the change touches. The scanner when its rules cover the subject (hot-path anti-patterns, unchecked TX, prepare and enqueue results, frees after a handoff, plain operations on `RTE_ATOMIC` fields, the API of the target branch) or the project requires it |
-| Functional check on virtual devices | The functional criteria and the artifacts the project names; say what a virtual device cannot show (rates, NIC offloads and counters) |
+| Functional check on virtual devices | The functional criteria and the artifacts the project names; say what a virtual device cannot show (rates, NIC offloads and counters). testpmd's exit code 0, a file that exists and a zero byte counter prove nothing, and a testpmd run is no acceptance of the application (virtual-devices.md) |
 | A physical NIC misses its target | The tuning ladder: counters, a comparable testpmd baseline, host configuration, as far as access allows and the conclusion needs them |
 
 - A missing physical NIC does not block an independent software check. A required check that

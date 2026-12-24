@@ -86,6 +86,7 @@ The `references/` files are read only when the task needs them:
 | ---- | ------ |
 | `datapath-code.md` | the canonical forwarding loop and its C++20 form (mbuf owners, a ring of `rte_mbuf*` without a cast), mbuf ownership rules and header reads in C and C++, prefetching, per-lcore state, two counter models and publication, rings and their modes, RCU, the C11 memory model and what `RTE_ATOMIC(T)` expands to, codegen, offload contracts, multi-queue scaling, init order, shutdown and device events, power |
 | `static-analysis.md` | clang-tidy and clang-format on C++ code that uses DPDK (LLVM 18): DPDK's headers as system headers, union fields, `misc-include-cleaner` against DPDK's public headers, `RTE_ATOMIC` and clang-format's `Macros`, callbacks that must not throw, compiler flags DPDK's headers need. The general method lives in `cpp-engineering:cpp-style`, not required |
+| `virtual-devices.md` | checks without a NIC on `net_pcap`, `net_ring` and `net_null`, with testpmd or the application: what a result is evidence of, a check step by step, testpmd's flush and exit code, how `net_pcap` differs between 25.11 and 26.11, which counters each device fills. Each statement says whether DPDK documents it, it was measured, or it was read in the source |
 | `memory-numa.md` | hugepages, EAL memory modes, mempool sizing and the per-version cache constraints, mbuf anatomy, the NUMA checklist, `rte_malloc`, VFIO/IOVA and binding, multi-process |
 | `tuning-methodology.md` | the seven-rung ladder: target, platform health check, testpmd/l3fwd baseline, loss localisation by counter, system layer, application layer, microarchitecture, cloud paths; and how to report |
 | `review-checklist.md` | two-pass review (correctness, then performance), red flags, reporting format |
@@ -97,7 +98,8 @@ The `references/` files are read only when the task needs them:
 Every C and C++ example in `references/` is compiled against DPDK 25.11 and 26.11, and the claims
 the examples make (ownership at shutdown, `tx_prepare`'s partial result, RCU reclamation, headers
 split across segments, counters a live reader reads, what `RTE_ATOMIC(T)` is, a ring handoff
-without a cast, the version differences) are exercised by the tests in `tests/`. The tests also run
+without a cast, virtual devices and testpmd, the version differences) are exercised by the tests in
+`tests/`. The tests also run
 against a 25.11 build with `enable_stdatomic=true`, where C++ cannot compile against DPDK's headers
 with g++, and say so instead of passing.
 

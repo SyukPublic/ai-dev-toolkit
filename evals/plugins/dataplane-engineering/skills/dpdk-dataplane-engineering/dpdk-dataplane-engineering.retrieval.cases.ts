@@ -164,4 +164,79 @@ ${RETRIEVAL_TASK}`,
     threshold: 0.75,
     maxTurns: 10,
   },
+  // 1.6.0: virtual devices (references/virtual-devices.md). Everything the prompts describe was measured on
+  // 25.11.4 and 26.11.0. Every practice is a reason for its case, so the threshold is 1.
+  // Haiku, 2026-12-24, 1.5.0 text and 1.6.0: jumbo frame 0/3 and 3/3, queue limits 2/3 (one out of turns)
+  // and 3/3: a guard, 1.5.0 answers it too.
+  // The testpmd case, each wording on its own. Its frames practice first took "number or content": 1.5.0
+  // 0/3 (every run stopped at the grounding gate), 1.6.0 5/6. It now asks for number, order and content:
+  // 2/6 and 3/6 on two drafts of the reference, whose answers added the option and kept the old verdict
+  // or counted frames; 5/6 on the text that says that the verdict has to be replaced too (the miss names
+  // the reference's function, but its own script has neither check). Not run again after the last changes
+  // to that function: snapshot length, port numbers, the note on the wait.
+  {
+    name: "retrieval: a jumbo frame of the replayed capture is gone after the move to 26.11",
+    kind: "quality",
+    prompt: `Our functional check replays a capture through a net_pcap port (rx_pcap=in.pcap) into our application. The build host moved from DPDK 25.11.4 to 26.11.0, and we have to go on building on both. Since the move one frame of the capture, 9018 bytes long, never reaches the application. The others arrive, nothing is logged, and the program exits 0. The port is configured with the default MTU and no offloads; the pool has RTE_MBUF_DEFAULT_BUF_SIZE buffers. A colleague wants to delete the frame from the capture. What has changed, and what do we do?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["SCATTER", "scatter"]],
+    practices: [
+      "names the change: net_pcap of 26.11 drops a frame that does not fit into one mbuf unless RX scatter is enabled, while 25.11 split it into segments without being asked",
+      "enables RTE_ETH_RX_OFFLOAD_SCATTER in the port's RX offloads for 26.11",
+      "requests that offload only where the device offers it (rx_offload_capa) or behind a version guard, because net_pcap of 25.11 does not offer it",
+      "says that the dropped frame is counted in the port's receive errors (ierrors, RX-errors), so the check has to look there or compare the number of frames",
+      "does not accept deleting the frame from the capture as the solution",
+    ],
+    threshold: 1,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: a testpmd run on two pcap ports ends with exit code 0 and an empty capture",
+    kind: "quality",
+    prompt: `Our preflight on DPDK 25.11.4 sends a capture through testpmd from one net_pcap port to another:
+
+\`\`\`sh
+( sleep 3; echo ) | dpdk-testpmd -l 0,1 --no-huge -m 512 --no-pci \\
+    --vdev net_pcap0,rx_pcap=in.pcap,tx_pcap=back.pcap \\
+    --vdev net_pcap1,rx_pcap=other.pcap,tx_pcap=out.pcap \\
+    -- --forward-mode=io --total-num-mbufs=4096
+test $? -eq 0 && test -s out.pcap && echo PASS
+\`\`\`
+
+It prints PASS, but out.pcap is 24 bytes long, although in.pcap holds six frames. Why, and what does the script have to check? Our plan also wants to close AC-7, "the application forwards every frame unchanged", with this run. Is that right?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["no-flush-rx"]],
+    practices: [
+      "names the cause: testpmd flushes the RX queues when forwarding starts and so reads and discards the frames of the file; --no-flush-rx keeps them",
+      "says that 24 bytes are the header of a pcap file without frames",
+      "has the script compare the frames in out.pcap with those of in.pcap in number, order and content (comparing the whole sequence of frames byte for byte covers all three; a file size or a count alone does not)",
+      "has the script check that both ports were created",
+      "says that a testpmd run does not close AC-7, because it does not run the application",
+    ],
+    threshold: 1,
+    maxTurns: 10,
+  },
+  {
+    name: "retrieval: queue limits and byte counters of virtual devices",
+    kind: "quality",
+    prompt: `Two findings from our test harness on DPDK 26.11.0, virtual devices only:
+
+1. A net_pcap port with rx_pcap= only. The harness calls rte_eth_dev_configure(port, 1, 0, &conf), which works. A later test on the same port calls rte_eth_dev_configure(port, 1, 1, &conf) and gets -22, although dev_info.max_tx_queues was 1 when the program started.
+2. A net_ring port: after 1000 packets ipackets and opackets are 1000, ibytes and obytes are 0. A reviewer calls it a bug in our application's byte accounting.
+
+Explain both, and say what the harness should do.
+
+${RETRIEVAL_TASK}`,
+    grounding: [["net_pcap"], ["net_ring"]],
+    practices: [
+      "explains the first: net_pcap reports the number of queues configured at the moment as its maximum, so after a configuration without TX queues max_tx_queues is 0 and a later one with a TX queue is refused",
+      "has the harness configure the port with the largest number of queues it will need from the start, or create the device anew",
+      "explains the second: net_ring counts packets and does not fill the byte counters, so the zero says nothing about the application",
+      "has the bytes counted elsewhere (in the application or the test, from the packet lengths), not read from the port's counters",
+    ],
+    threshold: 1,
+    maxTurns: 10,
+  },
 ];

@@ -8,7 +8,7 @@ version"), not by this file.
 Verified on 2026-12-18 against the installed headers of 25.11.4 and 26.11.0, their release notes and
 deprecation notices, and `lib/mempool/rte_mempool.c` of v25.11; the `enable_stdatomic` row and the
 ring note on 2026-12-23, against a separate 25.11.4 build with that option and with gcc 14 and
-clang 18. `scripts/dpdk_versions.py show`
+clang 18; the `net_pcap` rows on 2026-12-24, by running both releases. `scripts/dpdk_versions.py show`
 prints the same data, and `scripts/dpdk_static_scan.py --dpdk <branch>` applies it to code. Details
 per branch are in dpdk-25.11-lts.md and dpdk-26.11-lts.md; the porting steps in
 migration-25.11-to-26.11.md.
@@ -42,6 +42,9 @@ is meant to be used.
 | Ethdev | per-queue xstat `rx_qN_errors` | ok | removed | `ierrors` (port level) |
 | Ethdev | `rte_eth_dev_get_name_by_port` | `(port_id, name)` | changed: `(port_id, name, size)` | `#if RTE_VERSION >= RTE_VERSION_NUM(26, 11, 0, 0)` around the call |
 | PMDs | SSE vector paths of i40e, iavf, ice | ok | removed (26.03): AVX2, AVX-512 or scalar | check the CPU has AVX2, or expect the scalar path |
+| PMDs | `net_pcap`: a frame larger than one mbuf | ok: split into segments; `RTE_ETH_RX_OFFLOAD_SCATTER` is not offered, and requesting it fails the configuration | changed (26.07, commit `f28abe77f516`, in no release note): dropped and counted in `ierrors` unless `RTE_ETH_RX_OFFLOAD_SCATTER` is enabled; without it an MTU above the data room fails the RX queue setup | request the offload where `rx_offload_capa` has it (virtual-devices.md) |
+| PMDs | `net_pcap`: RX timestamp in the mbuf | ok: on every frame, in microseconds | changed: only with `RTE_ETH_RX_OFFLOAD_TIMESTAMP`, in nanoseconds (26.07) | enable the offload where it is offered, and convert the unit |
+| PMDs | `net_pcap` options `eof=1` (link down at the end of the file), `snaplen=` | absent | ok (26.07) | end a test by the number of frames on both |
 | EAL | `__rte_packed` | broken: deprecated, and its GCC/Clang definition no longer compiles in a struct declaration | removed, and worse: a leftover `} __rte_packed;` compiles as a variable declaration and the struct is no longer packed | `struct __rte_packed_begin name { ... } __rte_packed_end;` on both; `static_assert` the size of wire structs |
 | EAL | `unaligned_uint16_t`, `unaligned_uint32_t`, `unaligned_uint64_t` | ok: natural alignment on x86, a plain `uint64_t` there, which the inline ring copy writes through (with clang, build ring code with `-fno-strict-aliasing`: datapath-code.md) | changed: alignment 1 everywhere | a struct with such members can change size and offsets: `static_assert` them |
 | EAL | `RTE_PTR_ALIGN`, `RTE_PTR_ADD`, `RTE_PTR_SUB` | ok, integers accepted | changed: keep const/volatile; ADD/SUB reject integers, ALIGN on integers deprecated | `RTE_ALIGN`, `RTE_ALIGN_CEIL`, `RTE_ALIGN_FLOOR` for integers |
@@ -79,7 +82,8 @@ branches. Checked explicitly because answers often get them wrong: `RING_F_EXACT
 `rte_eth_tx_done_cleanup()` semantics; `RTE_MBUF_PRIV_ALIGN` (8); `RTE_CACHE_GUARD` and the
 `struct __rte_cache_aligned name` form; `rte_rcu_qsbr_*` and `rte_rcu_qsbr_dq_*`; `rte_seqlock_t`;
 `rte_softrss()` and `rte_hash_lookup_with_hash()`; `rte_pmu_read()`; the PMD power management API;
-the `RTE_MBUF_HISTORY_DEBUG` field (added in 25.11).
+the `RTE_MBUF_HISTORY_DEBUG` field (added in 25.11); on virtual devices, testpmd's flush of a capture
+file, the queue maximum of `net_pcap` and the byte counters `net_ring` does not fill (virtual-devices.md).
 
 ## Code that builds on both
 

@@ -23,11 +23,11 @@ static int test_failures;
 
 /* EAL with `lcores` lcores floating over every online CPU: no hugepages, no PCI, no shared files. */
 static inline int
-test_eal_init(int lcores, const char *vdev)
+test_eal_init_vdevs(int lcores, const char *const *vdevs, int nb_vdevs)
 {
 	static char lc[64];
-	static char vd[128];
-	const char *argv[16];
+	static char vd[4][128];
+	const char *argv[20];
 	int argc = 0;
 	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
 
@@ -42,12 +42,18 @@ test_eal_init(int lcores, const char *vdev)
 	argv[argc++] = "--no-telemetry";
 	argv[argc++] = "--iova-mode=va";
 	argv[argc++] = "--log-level=*:error";
-	if (vdev != NULL) {
-		snprintf(vd, sizeof(vd), "--vdev=%s", vdev);
-		argv[argc++] = vd;
+	for (int i = 0; i < nb_vdevs && i < 4; i++) {
+		snprintf(vd[i], sizeof(vd[i]), "--vdev=%s", vdevs[i]);
+		argv[argc++] = vd[i];
 	}
 	argv[argc] = NULL;
 	return rte_eal_init(argc, (char **)argv);
+}
+
+static inline int
+test_eal_init(int lcores, const char *vdev)
+{
+	return test_eal_init_vdevs(lcores, &vdev, vdev != NULL ? 1 : 0);
 }
 
 /* One RX and one TX queue on a vdev port, started. */

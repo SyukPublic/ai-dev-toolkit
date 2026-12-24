@@ -53,6 +53,11 @@ against 26.11 headers: the scanner finds names, the compiler finds everything el
   path the PMD selected (its log at start-up) before comparing throughput.
 - **Monitoring.** Per-queue xstats now exist for every queue, and `rx_qN_errors` is gone: dashboards
   and alerts keyed by xstat names need updating.
+- **Captures replayed through `net_pcap`.** A frame that does not fit into one mbuf is dropped and counted
+  in `ierrors`, where 25.11 split it without being asked; nothing is logged. Request
+  `RTE_ETH_RX_OFFLOAD_SCATTER` where `rx_offload_capa` has it (25.11 does not offer it and refuses it), and
+  let the test compare the number of frames. RX timestamps need their offload too, and are in nanoseconds.
+  Code that builds on both: `vdev_configure()` in virtual-devices.md.
 - **Object names.** LPM, hash and similar names that are too long now fail creation instead of being
   truncated.
 
@@ -72,6 +77,7 @@ python3 scripts/dpdk_static_scan.py --dpdk 26.11 src/
 
 - Both builds are warning-free with the project's flags; the scanner has no errors for either target.
 - The functional tests pass on both; a test that needs hardware runs on vdevs (`net_ring`,
-  `net_null`, `net_pcap`) where it can.
+  `net_null`, `net_pcap`) where it can. An unchanged test can lose frames on 26.11 and still exit 0
+  (section 3, captures).
 - Performance is compared before and after on the same traffic, cores and queues: the mempool cache
   change alone can move cycles per packet.
