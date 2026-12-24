@@ -42,7 +42,12 @@ export interface PracticeVerdict {
 
 export interface EvalRecord {
   schema: number;
+  /** The name of the run. A caller can give several vitest processes the same one with EVAL_RUN_ID. */
   run_id: string;
+  /** The vitest process that wrote the row; never shared. Absent on rows before 2026-12-24. */
+  invocation_id?: string;
+  /** Whether that process also wrote history.jsonl. */
+  history?: boolean;
   git_sha: string;
   dirty: boolean;
   config: string;
@@ -210,11 +215,12 @@ export function comparable(rows: EvalRecord[]): { rows: EvalRecord[]; environmen
   return { rows: kept, environment, leftOut: rows.length - kept.length };
 }
 
-/** Count the lines currently in records.jsonl — a marker to slice "new since a run started". */
-export function recordCount(): number {
-  if (!existsSync(RECORDS)) return 0;
-  return readFileSync(RECORDS, "utf8").split("\n").filter(Boolean).length;
-}
+/**
+ * The rows written by the given vitest processes. By their id and never by their place in the file: another process
+ * may append to it at the same time.
+ */
+export const writtenBy = (records: EvalRecord[], ...invocations: string[]): EvalRecord[] =>
+  records.filter((r) => r.invocation_id !== undefined && invocations.includes(r.invocation_id));
 
 /** What the transcript of a session proves about the list in it (`factsOf` in listing-evidence.ts). */
 export interface ListingFacts {
@@ -259,15 +265,17 @@ export function withEvidence(r: EvalRecord, evidence: Record<string, ListingEvid
   };
 }
 
-/** Load records, optionally only those appended after `sinceLine`. */
-export function loadRecords(sinceLine = 0): EvalRecord[] {
+/**
+ * The rows of a ledger. A line counts once it is finished: on Linux a reader sees as much of the last one as another
+ * process has written by then.
+ */
+export const ledgerRows = <T>(text: string): T[] =>
+  text.split("\n").slice(0, -1).filter(Boolean).map((l) => JSON.parse(l) as T);
+
+export function loadRecords(): EvalRecord[] {
   if (!existsSync(RECORDS)) return [];
   const evidence = existsSync(EVIDENCE_FILE) ? JSON.parse(readFileSync(EVIDENCE_FILE, "utf8")) : {};
-  return readFileSync(RECORDS, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .slice(sinceLine)
-    .map((l) => withEvidence(JSON.parse(l) as EvalRecord, evidence));
+  return ledgerRows<EvalRecord>(readFileSync(RECORDS, "utf8")).map((r) => withEvidence(r, evidence));
 }
 
 export interface Series {

@@ -12,6 +12,7 @@ export {
   runWorkflowCases,
   runSkillRetrievalCases,
   activated,
+  recordedTest,
   type SkillCase,
   type AgentCase,
   type WorkflowCase,

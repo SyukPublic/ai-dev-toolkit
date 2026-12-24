@@ -16,10 +16,12 @@ import {
   engagementByOutcome,
   evidenceKey,
   isConfirmed,
+  ledgerRows,
   relation,
   skillEnvironment,
   skillRefsUsed,
   withEvidence,
+  writtenBy,
   type EvalRecord,
   type ListingEvidence,
 } from "./stats.js";
@@ -493,5 +495,19 @@ describe("activationFloorBreaches", () => {
     expect(activationFloorBreaches(zeros(2), [...zeros(2), ...zeros(9, OLD)], 5)).toEqual([]);
     const engagedOnce = act({ ...OLD, activated: true, outcome: true });
     expect(activationFloorBreaches(zeros(2), [...zeros(5), engagedOnce], 5)).toHaveLength(1);
+  });
+});
+
+describe("a ledger that others write to at the same time", () => {
+  test("a line another process has not finished yet is no row", () => {
+    expect(ledgerRows('{"a":1}\n{"a":2}\n{"a"')).toEqual([{ a: 1 }, { a: 2 }]);
+    expect(ledgerRows('{"a":1}\n')).toEqual([{ a: 1 }]);
+    expect(() => ledgerRows('{"a"\n{"a":1}\n')).toThrow(); // finished and broken is not ignored
+  });
+
+  test("own rows are found by the process that wrote them, never by the name of the run", () => {
+    const [mine, other, old] = [{ invocation_id: "i" }, { invocation_id: "j" }, {}].map((o) => ({ run_id: "i", ...o }) as EvalRecord);
+    expect(writtenBy([old, mine, other, mine], "i")).toEqual([mine, mine]);
+    expect(writtenBy([old, mine, other], "i", "j")).toEqual([mine, other]);
   });
 });

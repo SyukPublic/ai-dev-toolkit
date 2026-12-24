@@ -3,8 +3,11 @@
  * once turned a failed JUDGE into a passed CASE.
  */
 
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { deriveOutcome, type RecordData } from "./record.js";
+import { deriveOutcome, writeReply, type RecordData } from "./record.js";
 
 const result = { isError: false } as RecordData["result"];
 const verdict = (score: number): RecordData["verdict"] => ({ results: [], passed: 0, total: 1, score });
@@ -34,5 +37,33 @@ describe("deriveOutcome", () => {
     const capped = { isError: true } as RecordData["result"];
     expect(deriveOutcome({ result: capped, outcome: true })).toBe(true);
     expect(deriveOutcome({ result: capped })).toBe(false);
+  });
+});
+
+describe("writeReply", () => {
+  test("never writes over a reply: the next one with the name gets a number", () => {
+    const dir = mkdtempSync(join(tmpdir(), "eval-replies-"));
+    try {
+      const names = ["first", "second", "third"].map((text) => writeReply(dir, "case", text));
+      expect(names).toEqual(["case.md", "case-2.md", "case-3.md"]);
+      expect(names.map((n) => readFileSync(join(dir, n), "utf8"))).toEqual(["first", "second", "third"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("any other error ends it, with the path and the cause", () => {
+    const own = mkdtempSync(join(tmpdir(), "eval-replies-"));
+    const dir = join(own, "no-such-folder");
+    let error: Error | undefined;
+    try {
+      writeReply(dir, "case", "text");
+    } catch (e) {
+      error = e as Error;
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+    }
+    expect(error?.message).toContain(join(dir, "case.md"));
+    expect(error?.cause).toMatchObject({ code: "ENOENT" });
   });
 });

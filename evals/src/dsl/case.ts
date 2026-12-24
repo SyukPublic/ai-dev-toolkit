@@ -22,8 +22,27 @@ import { isSkill, skillEngaged } from "../runtime/skill-trace.js";
 import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js";
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
 import { logTrace, logVerdict, skillReport } from "../logging/log.js";
-import { record } from "../records/record.js";
+import { ownRecords, record } from "../records/record.js";
 import { evalWorkspace } from "../workspace.js";
+
+declare module "vitest" {
+  interface TaskMeta {
+    /** The test ends with record(). Reaches the history ledger (trend-reporter.ts). */
+    leavesRecord?: boolean;
+  }
+}
+
+/**
+ * `test` for a case that ends with record(). It says so before anything can go wrong, so that a failure without a
+ * record is known for what it is (records/unscored.ts), and the record is filed under this test
+ * whenever it comes. A bespoke test that calls record() uses it too.
+ */
+export function recordedTest(name: string, body: () => Promise<void>): void {
+  test(name, async ({ task }) => {
+    task.meta.leavesRecord = true;
+    await ownRecords(body);
+  });
+}
 
 // --- Case shapes ------------------------------------------------------------
 
@@ -123,7 +142,7 @@ type Task = (prompt: string, artifact: string, opts?: RunOptions) => Promise<Res
 
 function runQualityCases(artifact: string, cases: QualityCase[], task: Task): void {
   for (const c of cases) {
-    test(c.name, async () => {
+    recordedTest(c.name, async () => {
       const threshold = c.threshold ?? DEFAULT_THRESHOLD;
       const result = await task(c.prompt, artifact, {
         maxTurns: c.maxTurns,
@@ -203,7 +222,7 @@ export const runSkillRetrievalCases = (skill: string, cases: SkillCase[]) =>
 
 export function runWorkflowCases(cases: WorkflowCase[]): void {
   for (const c of cases) {
-    test(c.name, async () => {
+    recordedTest(c.name, async () => {
       if (c.kind === "dispatch") {
         // Stop the moment the subagent is launched — no need to wait out its nested session.
         const expect1 = c.expectSubagent;

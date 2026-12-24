@@ -335,7 +335,9 @@ reach out; `evals/sandbox-write.eval.ts` asserts the invariant end-to-end.
 
 On the subscription backend any `ANTHROPIC_API_KEY` is removed from the child
 process so runs never silently bill API tokens. Every run appends to
-`results/records.jsonl`; `results/` is gitignored, append-only, and always safe to delete.
+`results/records.jsonl`; `results/` is gitignored, append-only, and always safe to delete. Whose row it is says
+`invocation_id` (one vitest process, never shared), not its place in the file and not `run_id`, which `EVAL_RUN_ID`
+may give to several processes on purpose (`evals/src/run-id.ts`).
 
 ## Rules for authoring plugins
 

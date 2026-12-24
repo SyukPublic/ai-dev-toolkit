@@ -1,0 +1,159 @@
+/**
+ * The two ledgers and the reply files, as real vitest processes leave them when they run at the same time and share one
+ * results folder. No model: the suites are in ledger-fixture/, everything else is the harness itself. About 15 seconds.
+ */
+
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { EVALS_DIR } from "./artifacts/paths.js";
+import { replyOf } from "./ledger-fixture/no-model.js";
+import type { EvalRecord } from "./records/stats.js";
+import { unscored, type HistoryRow } from "./records/unscored.js";
+
+const VITEST = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
+const CONFIG = ["--config", "src/ledger-fixture/vitest.config.ts"];
+const FILE = "src/ledger-fixture/one.eval.ts";
+
+// Nothing of the run this test is part of: neither its ids nor the settings of whoever started it.
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(EVAL_|VITEST|TEST$|NODE_ENV$)/.test(k)));
+
+function start(dir: string, args: string[], more: Record<string, string> = {}): Promise<string> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, args, { cwd: EVALS_DIR, env: { ...env, EVAL_RESULTS_DIR: dir, ...more } });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.on("close", () => done(out.replace(/\x1b\[[0-9;]*m/g, "")));
+  });
+}
+const run = [VITEST, "run", ...CONFIG];
+const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src/ledger-fixture/two.eval.ts", ...CONFIG, ...args];
+
+const dirs = { plain: "", manual: "", series: "", temp: "" };
+const out: Record<string, string> = {};
+const read = <T,>(dir: string, file: string): T[] =>
+  readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
+const records = (dir: string) => read<EvalRecord & { output_file: string }>(dir, "records.jsonl");
+const history = (dir: string) => read<HistoryRow>(dir, "history.jsonl");
+const ids = (rows: { invocation_id?: string }[]) => [...new Set(rows.map((r) => r.invocation_id))].sort();
+const name = (nodeid: string) => nodeid.split(" > ").pop();
+
+beforeAll(async () => {
+  // Here and not above: `vitest list` loads this file and runs no afterAll.
+  for (const key of ["plain", "manual", "series", "temp"] as const) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
+  // Every process of these two finds a folder in its way, under the name that only its pid tells apart, with a file in it.
+  const inTheWay = join(dirs.temp, "in-the-way.mjs");
+  writeFileSync(inTheWay, `
+    import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+    const dir = ${JSON.stringify(join(dirs.temp, "eval-compare-"))} + process.pid;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(dir + "/not-yours.txt", String(process.pid));
+    appendFileSync(${JSON.stringify(join(dirs.temp, "pids.txt"))}, process.pid + "\\n");
+  `);
+  const temp = { TEMP: dirs.temp, TMP: dirs.temp, TMPDIR: dirs.temp, NODE_OPTIONS: `--import ${pathToFileURL(inTheWay)}` };
+  const jobs: Record<string, Promise<string>> = {
+    tidy: start(dirs.temp, [VITEST, "run", "--reporter=dot", "src/compare-ledgers.test.ts"], temp),
+    list: start(dirs.temp, [VITEST, "list", "src/compare-ledgers.test.ts", "src/ledgers.test.ts"], temp),
+    a: start(dirs.plain, run),
+    b: start(dirs.plain, run),
+    c: start(dirs.manual, run, { EVAL_RUN_ID: "mine" }),
+    d: start(dirs.manual, run, { EVAL_RUN_ID: "mine" }),
+    left: start(dirs.series, tool("src/repeat.ts", "-n", "2", "--label", "left"), { EVAL_RUN_ID: "mine" }),
+    right: start(dirs.series, tool("src/repeat.ts", "-n", "2", "--label", "right"), { EVAL_RUN_ID: "mine" }),
+    lift: start(dirs.series, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_RUN_ID: "mine" }),
+  };
+  for (const [key, job] of Object.entries(jobs)) out[key] = await job;
+}, 120_000);
+afterAll(() => Object.values(dirs).filter(Boolean).forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+test("every process has its own id, and both of its ledgers carry the same two ids", () => {
+  for (const [dir, processes] of [[dirs.plain, 2], [dirs.manual, 2]] as const) {
+    const [rows, seen] = [records(dir), history(dir)];
+    expect(ids(rows), JSON.stringify(out)).toHaveLength(processes);
+    expect(ids(seen)).toEqual(ids(rows));
+    expect(rows.every((r) => r.history)).toBe(true);
+    const pairs = (xs: { run_id: string; invocation_id?: string }[]) => [...new Set(xs.map((x) => `${x.run_id} ${x.invocation_id}`))].sort();
+    expect(pairs(seen)).toEqual(pairs(rows));
+  }
+  expect(records(dirs.plain).every((r) => r.run_id === r.invocation_id)).toBe(true);
+  expect(records(dirs.manual).every((r) => r.run_id === "mine")).toBe(true);
+});
+
+test("the tests of the ledgers remove what they made and nothing else, and loading them makes nothing", () => {
+  expect(out.tidy).toMatch(/Tests\s+1 passed/);
+  expect(out.list).toContain("src/ledgers.test.ts > ");
+  const pids = [...new Set(readFileSync(join(dirs.temp, "pids.txt"), "utf8").split("\n").filter(Boolean))];
+  expect(pids.length).toBeGreaterThanOrEqual(4); // the main process and a worker of both
+  expect(readdirSync(dirs.temp).filter((f) => f.startsWith("eval-")).sort()).toEqual(pids.map((pid) => `eval-compare-${pid}`).sort());
+  for (const pid of pids) {
+    const folder = join(dirs.temp, `eval-compare-${pid}`);
+    expect(readdirSync(folder)).toEqual(["not-yours.txt"]);
+    expect(readFileSync(join(folder, "not-yours.txt"), "utf8")).toBe(pid);
+  }
+});
+
+test("every row has a reply file of its own, with its own reply in it", () => {
+  for (const dir of [dirs.plain, dirs.manual, dirs.series]) {
+    const rows = records(dir);
+    expect(new Set(rows.map((r) => r.output_file)).size).toBe(rows.length);
+    for (const r of rows) {
+      expect(readFileSync(join(dir, r.output_file), "utf8")).toBe(replyOf(r.invocation_id!, r.nodeid));
+    }
+  }
+});
+
+test("what became of the cases without a score is told apart", () => {
+  for (const [dir, rows, seen] of [dirs.plain, dirs.manual].map((d) => [d, records(d), history(d)] as const)) {
+    for (const id of ids(rows)) {
+      const own = <T extends { invocation_id?: string }>(xs: T[]) => xs.filter((x) => x.invocation_id === id);
+      const u = unscored(own(rows), own(seen));
+      expect({ ...u, unclear: Object.values(u.unclear).flat(), judge: u.judge.map(name) }, dir).toEqual({
+        failed: [`${FILE} > skill:one > dies`, `${FILE} > skill:one > scored and cannot be written`],
+        judge: ["judge fails"],
+        skipped: [`${FILE} > skill:one > skipped`, `${FILE} > skill:one > to do`],
+        unclear: [`${FILE} > skill:hook > never ran`],
+        unknown: [],
+      });
+    }
+  }
+});
+
+test("eval:compare sees one run under a shared id, takes no row for the result, and names what has no record", async () => {
+  const said = await start(dirs.manual, ["--import", "tsx", "src/compare.ts", "mine", "mine"]);
+  expect(said).toContain("2 vitest processes wrote records under this run id");
+  expect(said).toMatch(/several records of one case in mine: 7/);
+  expect(said).toMatch(/failed without a record in mine: 4/);
+});
+
+test("a finished verdict whose reply cannot be written is not said to have died before scoring", async () => {
+  expect(out.a).toContain("a finished verdict"); // logged by the case after the judge
+  expect(out.a).toMatch(/the reply could not be written to .*scored-and-cannot-be-written\.md.*EACCES/);
+  expect(records(dirs.plain).map((r) => name(r.nodeid))).not.toContain("scored and cannot be written");
+  const [id] = ids(records(dirs.plain)) as string[];
+  const said = await start(dirs.plain, ["--import", "tsx", "src/compare.ts", id, id]);
+  expect(said).toMatch(/failed without a record in [^]*scored and cannot be written/);
+  expect(said).not.toMatch(/before scoring/);
+});
+
+test("the activation summary counts the rows of its own process", () => {
+  for (const key of ["a", "b", "c", "d"]) expect(out[key]).toMatch(/0\/1\s+0% engaged\s+security/);
+});
+
+test("two series and a benchmark at the same time, under one inherited EVAL_RUN_ID, each count their own runs", () => {
+  const rows = records(dirs.series);
+  expect(ids(rows)).toHaveLength(6);
+  expect(rows.every((r) => r.run_id === "mine" && r.history === false)).toBe(true);
+  for (const label of ["left", "right"]) {
+    const { tests } = JSON.parse(readFileSync(join(dirs.series, `repeat-${label}.json`), "utf8"));
+    expect(Object.values<{ pass: { total: number } }>(tests).map((t) => t.pass.total), out[label]).toEqual([2]);
+  }
+  expect(out.lift.match(/\d+\/\d+ cases/g), out.lift).toEqual(["1/1 cases", "1/1 cases"]);
+  const [report] = readdirSync(join(dirs.series, "benchmarks"));
+  const { run_summary: sides } = JSON.parse(readFileSync(join(dirs.series, "benchmarks", report, "benchmark.json"), "utf8"));
+  expect([sides.candidate.n, sides.baseline.n]).toEqual([1, 1]);
+});

@@ -11,24 +11,22 @@
  * 1/4 in records against 4/4 in history, `typescript-expert` 3/11 against 6/6. records carries the
  * real outcome plus `model`, `config` and per-practice verdicts.
  *
- * This became possible only once a vitest run had ONE id (see src/run-id.ts). Before that, record.ts
- * stamped its id per worker and a single `pnpm eval` split into several ids, so records could not be
- * grouped into runs at all. **Rows written before that fix keep their split ids** and will show up here
- * as several small runs — that is history, not a bug.
+ * A run is the rows of one `run_id` (src/run-id.ts). **Older rows keep the ids they were written with**:
+ * first one per worker, so one `pnpm eval` shows up as several small runs, then one per second, which
+ * parallel processes shared. A case with several rows in one run has no outcome here: no row of them is
+ * "the" result, so it is listed and compared with nothing.
  *
- * history.jsonl still earns its keep, and now actually delivers what its own doc comment always
- * claimed: because both ledgers share the run id, a case present in history but ABSENT from records for
- * the same run is a case that died before scoring (the session threw inside task(), so record() never
- * ran). Nothing implemented that cross-check until now; see "died before scoring" below.
+ * history.jsonl is read for the one thing records cannot say, why a case has no score. See
+ * records/unscored.ts for what counts as proof of that.
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
-import { UNRECORDED, isUnscored, loadRecords, relation, skillEnvironment, skillRefsUsed, type EvalRecord } from "./records/stats.js";
-
-const HISTORY = join(dirname(fileURLToPath(import.meta.url)), "..", "results", "history.jsonl");
+import { RESULTS_DIR } from "./artifacts/paths.js";
+import { UNRECORDED, isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, type EvalRecord } from "./records/stats.js";
+import { unscored, type HistoryRow } from "./records/unscored.js";
 
 /**
  * A case counts as STABLE at a model when its pooled lifetime rate sits at one of the extremes. Only
@@ -77,7 +75,10 @@ export function classifyFlip(
 }
 
 interface Run {
-  sha: string;
+  /** Every row of the run. */
+  rows: EvalRecord[];
+  /** Usually one; a run id shared on purpose can cover several revisions. */
+  shas: Set<string>;
   dirty: boolean;
   models: Set<string>;
   /** Reasoning-effort levels behind the run; "default" is a row taken before EVAL_EFFORT existed. */
@@ -87,13 +88,19 @@ interface Run {
   skillRefs: Set<string>;
   /** Revisions of the plugins under test; empty on rows predating `plugins_digest`. */
   plugins: Set<string>;
-  /** nodeid → what its session was given to choose skills from. See skillEnvironment. */
+  /** case → what its session was given to choose skills from. See skillEnvironment. */
   environments: Map<string, string>;
+  /** Only cases with exactly one row, and a scored one. */
   outcomes: Map<string, boolean>;
   labels: Map<string, string>;
-  /** nodeids whose session failed to RUN (not a bad answer). Absent on rows predating the field. */
+  /** Cases with more than one row: nothing says which of them is the result. */
+  repeated: Map<string, EvalRecord[]>;
+  /** Cases whose session failed to RUN (not a bad answer). Absent on rows predating the field. */
   failedToRun: Set<string>;
 }
+
+/** A contrast case leaves two rows under one test name, told apart by the end of the label (dsl/case.ts). */
+export const caseOf = (r: EvalRecord): string => r.nodeid + (/ \[(?:treatment|control)\]$/.exec(r.label)?.[0] ?? "");
 
 export function loadRuns(records: EvalRecord[]): Map<string, Run> {
   const runs = new Map<string, Run>();
@@ -101,8 +108,9 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
     const run =
       runs.get(r.run_id) ??
       ({
-        sha: r.git_sha,
-        dirty: Boolean(r.dirty),
+        rows: [],
+        shas: new Set<string>(),
+        dirty: false,
         models: new Set<string>(),
         efforts: new Set<string>(),
         configs: new Set<string>(),
@@ -111,78 +119,39 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
         environments: new Map<string, string>(),
         outcomes: new Map<string, boolean>(),
         labels: new Map<string, string>(),
+        repeated: new Map<string, EvalRecord[]>(),
         failedToRun: new Set<string>(),
       } satisfies Run);
+    run.rows.push(r);
+    run.shas.add(r.git_sha);
+    run.dirty ||= Boolean(r.dirty);
     if (r.model) run.models.add(r.model);
     run.efforts.add(r.effort ?? "default");
     if (r.config) run.configs.add(r.config);
     for (const s of skillRefsUsed([r])) run.skillRefs.add(s);
     if (r.plugins_digest) run.plugins.add(r.plugins_digest);
-    run.environments.set(r.nodeid, skillEnvironment(r));
-    // A row without a verdict has no outcome to compare. Left out here, it shows up below among the cases
-    // that were run and not scored.
-    if (!isUnscored(r)) run.outcomes.set(r.nodeid, r.outcome);
-    run.labels.set(r.nodeid, r.label);
-    // "error", not "error_max_turns": a turn-cap end is the normal, passing ending for a negative
-    // activation case, while "error" means the session never got to produce an answer.
-    if (r.error_subtype === "error") run.failedToRun.add(r.nodeid);
     runs.set(r.run_id, run);
   }
+  for (const run of runs.values()) {
+    const cases = new Map<string, EvalRecord[]>();
+    for (const r of run.rows) cases.set(caseOf(r), [...(cases.get(caseOf(r)) ?? []), r]);
+    for (const [id, rows] of cases) {
+      const [r] = rows;
+      run.labels.set(id, r.label);
+      if (rows.length > 1) {
+        run.repeated.set(id, rows);
+        continue;
+      }
+      run.environments.set(id, skillEnvironment(r));
+      // A row without a verdict has no outcome to compare. Left out here, it shows up below among the
+      // cases that were run and not scored.
+      if (!isUnscored(r)) run.outcomes.set(id, r.outcome);
+      // "error", not "error_max_turns": a turn-cap end is the normal, passing ending for a negative
+      // activation case, while "error" means the session never got to produce an answer.
+      if (r.error_subtype === "error") run.failedToRun.add(id);
+    }
+  }
   return runs;
-}
-
-/**
- * The two ledgers cannot be compared on `nodeid` directly — they are built differently:
- *
- *   history: `plugins/…/review-workflow.eval.ts > API-route task reads api-guidelines …`
- *   records: `E:/…/plugins/…/review-workflow.eval.ts > workflow:review > API-route task reads …`
- *
- * history's comes from the vitest reporter (relative path, describe level flattened away); records' is
- * `state.testPath` plus `state.currentTestName`, which is absolute and keeps the describe chain. So the
- * key is (file BASENAME, LEAF test name), which both can produce. Collision risk: two cases with the
- * same leaf name in one file under different describes. None exist here, and a collision would only
- * hide a died-before-scoring row, never invent one.
- */
-export const crossKey = (nodeid: string): string => {
-  const parts = nodeid.split(" > ");
-  const base = parts[0].split(/[\\/]/).pop() ?? parts[0];
-  return `${base}|${parts[parts.length - 1]}`;
-};
-
-/**
- * run_id → executed leaf cases, for the died-before-scoring cross-check.
- *
- * Restricted to `*.eval.ts`, because only those call `record()`. `history.jsonl` is written by a vitest
- * reporter and so also holds the pure unit tests under `src/`, which never write a records row by
- * design — counting those made the first full run report 181 phantom casualties.
- */
-function loadHistoryNodes(): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  if (!existsSync(HISTORY)) return out;
-  for (const line of readFileSync(HISTORY, "utf8").split("\n").filter(Boolean)) {
-    const r = JSON.parse(line) as { run_id: string; nodeid: string };
-    if (!r.nodeid.split(" > ")[0].endsWith(".eval.ts")) continue;
-    const set = out.get(r.run_id) ?? new Set<string>();
-    set.add(r.nodeid);
-    out.set(r.run_id, set);
-  }
-  return out;
-}
-
-/**
- * The describe labels records has seen per file, e.g. `skill:security`, `agent:test-writer`. Rows for
- * those appear in history written before the reporter was fixed to emit leaf tests only — a `describe`
- * block carries a result state too. Derived from the data rather than pattern-matched on `skill:`/
- * `agent:`/`workflow:`, so it stays correct if the tier prefixes ever change.
- */
-function suiteLabels(records: EvalRecord[]): Set<string> {
-  const out = new Set<string>();
-  for (const r of records) {
-    const parts = r.nodeid.split(" > ");
-    const base = parts[0].split(/[\\/]/).pop() ?? parts[0];
-    for (const middle of parts.slice(1, -1)) out.add(`${base}|${middle}`);
-  }
-  return out;
 }
 
 /**
@@ -192,10 +161,10 @@ function suiteLabels(records: EvalRecord[]): Set<string> {
  * and against the runs of the very same list a description that got worse would have no norm to fall from. A run whose
  * environment is not known has no history: nothing shows which rows are like it.
  */
-export function lifetime(records: EvalRecord[], nodeid: string, model: string | undefined, environment: string) {
+export function lifetime(records: EvalRecord[], id: string, model: string | undefined, environment: string) {
   const rows = records.filter(
     (r) =>
-      r.nodeid === nodeid &&
+      caseOf(r) === id &&
       (r.model ?? "unknown") === (model ?? "unknown") &&
       relation(skillEnvironment(r), environment) !== "different" &&
       !isUnscored(r),
@@ -209,9 +178,51 @@ const shortNode = (nodeid: string, label: string) => {
   return `${file} > ${label}`;
 };
 
-function main() {
-  const args = process.argv.slice(2);
-  const records = loadRecords();
+const shaOf = (r: Run) => [...r.shas].join(",") + (r.dirty ? "-dirty" : "");
+
+/** What is to be said of the cases of one run that have no single score. Nothing when each has one. */
+export function reportUnscored(id: string, rows: EvalRecord[], repeated: Run["repeated"], history: HistoryRow[]): string[] {
+  const out: string[] = [];
+  const list = (head: string, why: string, nodeids: string[], mark: string, color = YELLOW) => {
+    if (!nodeids.length) return;
+    out.push(`\n${color}${head} in ${id}: ${nodeids.length}${RESET}`);
+    if (why) out.push(`${DIM}  ${why}${RESET}`);
+    out.push(...nodeids.map((n) => `   ${mark} ${n}`));
+  };
+  const u = unscored(rows, history);
+  list("failed without a record", "not known at which step; see the output of that run.", u.failed, "!");
+  list("not scored", "the judge gave no verdict (judge_error).", u.judge, "?");
+  for (const [why, nodeids] of Object.entries(u.unclear)) list("no record, reason not proven", `${why}.`, nodeids, "?");
+  const counts = [...repeated].map(([node, rs]) => {
+    const scored = rs.filter((r) => !isUnscored(r));
+    const lost = rs.length - scored.length;
+    return `${node}  ${DIM}${scored.filter((r) => r.outcome).length}/${scored.length} passed${lost ? `, ${lost} not scored` : ""}${RESET}`;
+  });
+  list("several records of one case", "none of them is the result of the run, so they are compared with nothing.", counts, "?");
+  list("skipped on purpose", "", u.skipped, "-", DIM);
+  const processes = new Set(rows.flatMap((r) => r.invocation_id ?? [])).size;
+  if (processes > 1) u.unknown.unshift(`${processes} vitest processes wrote records under this run id (EVAL_RUN_ID)`);
+  if (u.unknown.length) out.push(`\n${DIM}about ${id}:${RESET}`, ...u.unknown.map((w) => `${DIM}   ${w}${RESET}`));
+  return out;
+}
+
+/**
+ * The history first. A process writes it when it is over, after all its records, so the records of every run in it are
+ * on disk by then. Read the other way round, a case recorded between the two reads looks like one without a record.
+ */
+function loadLedgers(): { history: HistoryRow[]; records: EvalRecord[] } {
+  const history = loadHistory();
+  return { history, records: loadRecords() };
+}
+
+function loadHistory(): HistoryRow[] {
+  const file = join(RESULTS_DIR, "history.jsonl");
+  if (!existsSync(file)) return [];
+  return ledgerRows(readFileSync(file, "utf8"));
+}
+
+export function main(args = process.argv.slice(2)): void {
+  const { history, records } = loadLedgers();
   const runs = loadRuns(records);
   if (runs.size === 0) {
     console.log("No runs recorded yet. Run `pnpm eval` first.");
@@ -223,8 +234,9 @@ function main() {
       const passed = [...r.outcomes.values()].filter(Boolean).length;
       const models = [...r.models].join(",") || "unknown";
       console.log(
-        `${id}  sha ${(r.sha + (r.dirty ? "-dirty" : "")).padEnd(16)} ` +
-          `${String(passed).padStart(3)}/${String(r.outcomes.size).padEnd(3)} passed  ${models}`,
+        `${id}  sha ${shaOf(r).padEnd(16)} ` +
+          `${String(passed).padStart(3)}/${String(r.outcomes.size).padEnd(3)} passed  ${models}` +
+          (r.repeated.size ? `  ${r.repeated.size} case(s) with several records` : ""),
       );
     }
     return;
@@ -233,16 +245,24 @@ function main() {
   const ids = args.length === 2 ? args : [...runs.keys()].slice(-2);
   if (ids.length < 2) return console.log("Need at least two runs to compare.");
   const missing = ids.filter((id) => !runs.has(id));
-  if (missing.length) return console.log(`Unknown run id(s): ${missing.join(", ")}  (try --list)`);
+  if (missing.length) {
+    console.log(`No records under run id(s): ${missing.join(", ")}  (try --list)`);
+    // A run in which no case left a record is only in the history.
+    for (const id of missing) {
+      const seen = history.filter((h) => h.run_id === id);
+      if (seen.length) reportUnscored(id, [], new Map(), seen).forEach((l) => console.log(l));
+    }
+    return;
+  }
   const [a, b] = ids.map((id) => runs.get(id)!);
 
-  console.log(`A ${ids[0]}  sha ${a.sha}${a.dirty ? "-dirty" : ""}  ${[...a.models].join(",")}`);
-  console.log(`B ${ids[1]}  sha ${b.sha}${b.dirty ? "-dirty" : ""}  ${[...b.models].join(",")}`);
+  console.log(`A ${ids[0]}  sha ${shaOf(a)}  ${[...a.models].join(",")}`);
+  console.log(`B ${ids[1]}  sha ${shaOf(b)}  ${[...b.models].join(",")}`);
   const samePlugins = [...a.plugins].join(",") === [...b.plugins].join(",");
   if (!samePlugins) {
     console.log(`${DIM}plugins under test: ${[...a.plugins].join(",") || "not recorded"} vs ${[...b.plugins].join(",") || "not recorded"}${RESET}`);
   }
-  if (a.sha === b.sha && samePlugins) {
+  if ([...a.shas].join(",") === [...b.shas].join(",") && samePlugins) {
     console.log(`${DIM}note: same git sha — differences are run-to-run noise, not a version change.${RESET}`);
   }
   // A model switch restarts every pooled statistic, so a cross-model diff measures the model rather
@@ -341,26 +361,8 @@ function main() {
   }
   if (!gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
 
-  // Cases vitest ran but that were never scored: the session threw inside task(), so record() never
-  // wrote a row, or the judge gave no verdict (`judge_error`). Only detectable because both ledgers now
-  // share the run id.
-  const history = loadHistoryNodes();
-  const suites = suiteLabels(records);
-  for (const [id, run] of [
-    [ids[0], a],
-    [ids[1], b],
-  ] as const) {
-    const ran = history.get(id);
-    if (!ran) continue;
-    const scored = new Set([...run.outcomes.keys()].map(crossKey));
-    const dead = [...ran].filter((n) => {
-      const key = crossKey(n);
-      return !scored.has(key) && !suites.has(key);
-    });
-    if (!dead.length) continue;
-    console.log(`\n${YELLOW}died before scoring in ${id}: ${dead.length}${RESET}`);
-    console.log(`${DIM}  vitest executed these, but the session threw inside task() or the judge gave no verdict (judge_error).${RESET}`);
-    dead.forEach((n) => console.log(`   ! ${n}`));
+  for (const [id, run] of [[ids[0], a], [ids[1], b]] as const) {
+    reportUnscored(id, run.rows, run.repeated, history.filter((h) => h.run_id === id)).forEach((l) => console.log(l));
   }
 }
 

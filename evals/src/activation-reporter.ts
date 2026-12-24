@@ -19,10 +19,11 @@ import {
   engagementByOutcome,
   isConfirmed,
   loadRecords,
-  recordCount,
+  writtenBy,
   type ActivationAggregate,
   type Series,
 } from "./records/stats.js";
+import { currentInvocationId } from "./run-id.js";
 
 const pct = (rate: number) => `${Math.round(rate * 100)}%`;
 
@@ -31,16 +32,10 @@ const engagedColor = (a: ActivationAggregate): string =>
   rateColor(a.shouldActivate ? a.engaged.rate : 1 - a.engaged.rate);
 
 export default class ActivationReporter {
-  private startLine = 0;
-
-  // Snapshot the ledger before the run: worker processes each compute their own RUN_ID, so
-  // slicing by line is the only reliable way to isolate "records this run produced".
-  onInit(): void {
-    this.startLine = recordCount();
-  }
-
   onFinished(): void {
-    const fresh = activationSeries(loadRecords(this.startLine));
+    const ledger = loadRecords();
+    // This run's rows by the id of its process, which is stamped by now (global-setup.ts).
+    const fresh = activationSeries(writtenBy(ledger, currentInvocationId()));
     const nodeids = Object.keys(fresh).sort();
     if (nodeids.length === 0) return; // no activation cases ran — stay silent
 
@@ -56,7 +51,7 @@ export default class ActivationReporter {
       polarity[id] = fresh[id].shouldActivate;
       environment[id] = fresh[id].environment;
     }
-    const sameModel = loadRecords(0).filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL);
+    const sameModel = ledger.filter((r) => (r.model ?? "unknown") === EVAL_ACTIVATION_MODEL);
     const history = engagementByOutcome(sameModel, polarity, environment);
     const everything = engagementByOutcome(sameModel, polarity);
 

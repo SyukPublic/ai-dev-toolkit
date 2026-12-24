@@ -23,7 +23,10 @@ export const REPO_ROOT = join(EVALS_DIR, "..");
 export const PLUGINS_DIR = process.env.EVAL_PLUGINS_DIR
   ? resolve(process.env.EVAL_PLUGINS_DIR)
   : join(REPO_ROOT, "plugins");
-export const RESULTS_DIR = join(EVALS_DIR, "results");
+/** Everything a run writes. EVAL_RESULTS_DIR puts it elsewhere: for a copy of the ledgers, and for the tests of them. */
+export const RESULTS_DIR = process.env.EVAL_RESULTS_DIR
+  ? resolve(process.env.EVAL_RESULTS_DIR)
+  : join(EVALS_DIR, "results");
 /** Template for the assembled eval workspace (see src/workspace.ts). */
 export const WORKSPACE_TEMPLATE = join(EVALS_DIR, "workspace-template");
 

@@ -7,13 +7,14 @@
  * `results/` is gitignored and append-only — deleting it is always safe.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { EVAL_CONFIG, EVAL_JUDGE_MODEL, EVAL_SKILL_REFS } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
-import { currentRunId } from "../run-id.js";
+import { HISTORY_ENV, currentInvocationId, currentRunId } from "../run-id.js";
 import { pluginsDigest } from "../workspace.js";
 import type { Result } from "../runtime/run-claude.js";
 import type { Verdict } from "../scoring/llm-judge.js";
@@ -21,14 +22,43 @@ import type { Verdict } from "../scoring/llm-judge.js";
 const RECORDS = join(RESULTS_DIR, "records.jsonl");
 const OUTPUTS = join(RESULTS_DIR, "outputs");
 
-// One id per RUN, read from the environment (global-setup.ts stamps it in the main process before
-// workers fork). Stamping it here instead was per WORKER, which split one `pnpm eval` into several
-// ids and made run_id useless for grouping — see src/run-id.ts.
+// Read from the environment, where global-setup.ts stamps them in the main process before workers fork.
 const RUN_ID = currentRunId();
+const INVOCATION_ID = currentInvocationId();
 const { sha: GIT_SHA, dirty: DIRTY } = gitInfo();
 
 const slugify = (s: string): string =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "case";
+
+/**
+ * Write a reply to a file nobody else has, and return its name. `wx` finds the name free and takes it in one step, also
+ * against another process. A name can be taken by a case of the same name in another suite, by a longer one cut to the
+ * same 80 characters, or by a run with the same EVAL_RUN_ID; that one keeps its file and this one gets `-2`, `-3`.
+ * Which file is whose is in `output_file` of the record. Any other error ends the case and says what could not be written.
+ */
+export function writeReply(dir: string, slug: string, text: string): string {
+  for (let n = 1; ; n++) {
+    const name = `${slug}${n > 1 ? `-${n}` : ""}.md`;
+    try {
+      writeFileSync(join(dir, name), text, { flag: "wx" });
+      return name;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw new Error(`the reply could not be written to ${join(dir, name)}, so the case has no record: ${(e as Error).message}`, { cause: e });
+    }
+  }
+}
+
+const currentTest = (label = "?"): string => {
+  const state = expect.getState();
+  return `${state.testPath ?? "?"} > ${state.currentTestName ?? label}`;
+};
+const owner = new AsyncLocalStorage<string>();
+/**
+ * Run the body of a test so that its records are filed under it. Vitest goes on when a test has timed out, and the
+ * session of that test goes on too: asked at the end, vitest names the test that runs by then.
+ */
+export const ownRecords = (body: () => Promise<void>): Promise<void> => owner.run(currentTest(), body);
 
 export interface RecordData {
   result: Result;
@@ -72,19 +102,21 @@ export function deriveOutcome(data: RecordData): boolean {
  */
 export function record(label: string, data: RecordData): void {
   const { result, verdict, grounded, threshold, judgeError, extra } = data;
-  const state = expect.getState();
-  const nodeid = `${state.testPath ?? "?"} > ${state.currentTestName ?? label}`;
+  const nodeid = owner.getStore() ?? currentTest(label);
 
   const outcome = deriveOutcome(data);
 
   const outDir = join(OUTPUTS, RUN_ID);
   mkdirSync(outDir, { recursive: true });
-  const outputFile = join("outputs", RUN_ID, `${slugify(label)}.md`);
-  writeFileSync(join(RESULTS_DIR, outputFile), result.text);
+  const outputFile = join("outputs", RUN_ID, writeReply(outDir, slugify(label), result.text));
 
   const row = {
     schema: 1,
     run_id: RUN_ID,
+    // Which vitest process wrote the row. `run_id` can be shared on purpose, this cannot (src/run-id.ts).
+    invocation_id: INVOCATION_ID,
+    // Whether that process also writes history.jsonl. eval:repeat and eval:benchmark replace the reporters.
+    history: process.env[HISTORY_ENV] === "1",
     git_sha: GIT_SHA,
     dirty: DIRTY,
     config: EVAL_CONFIG,
