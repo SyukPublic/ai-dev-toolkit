@@ -43,7 +43,7 @@ query or `eval` built from outside data. Report those whoever approved them.
 | Task | Read |
 | --- | --- |
 | Parameters, return values, annotations, dataclasses, classes, modules, stub files (`.pyi`), docstrings | [references/interfaces-and-types.md](${CLAUDE_SKILL_DIR}/references/interfaces-and-types.md) |
-| Exceptions, logging, files, subprocesses, time, money, parsing outside input | [references/errors-and-resources.md](${CLAUDE_SKILL_DIR}/references/errors-and-resources.md) |
+| Exceptions, logging, files, publishing a result, clean-up, exit codes, subprocesses, time, money, parsing outside input and binary records | [references/errors-and-resources.md](${CLAUDE_SKILL_DIR}/references/errors-and-resources.md) |
 | asyncio, threads, processes | [references/concurrency.md](${CLAUDE_SKILL_DIR}/references/concurrency.md) |
 | What each Python version adds, and what to use on an older one | [references/python-versions.md](${CLAUDE_SKILL_DIR}/references/python-versions.md) |
 | Review Python code | [references/review-checklist.md](${CLAUDE_SKILL_DIR}/references/review-checklist.md) |
@@ -117,9 +117,13 @@ own section below.
 - Catch the narrowest exception, around the smallest block. Translate with
   `raise NewError(...) from err`; re-raise with a bare `raise`.
 - **No bare `except:`; `except Exception` only at an isolation boundary** (a worker loop, a request
-  handler, a thread's entry), where it logs the traceback (`logger.exception`) and goes on. An
-  `except` that passes silently is a finding.
+  handler, the entry of a thread or of a checking program), where it logs the traceback
+  (`logger.exception`) and goes on. An `except` that passes silently is a finding.
 - `assert` only for internal invariants: `python -O` removes it. Never to validate input.
+- **A program that checks something ends in one of three ways**, unless the project has another
+  contract: 0 checked and right, 1 checked and wrong, 2 not checked. An uncaught exception exits with
+  1, so the entry point puts `except Exception` around the whole of `main()`, not only around the
+  reading, logs the traceback and returns 2.
 - Libraries log through `logging.getLogger(__name__)` with `%s` arguments, never `print`, and never
   configure logging.
 
@@ -130,6 +134,10 @@ own section below.
   connection. Close only what you opened.
 - Text files: `open(path, encoding="utf-8")`. Before 3.15 the default is the locale's encoding
   (cp1252 on many Windows machines), and on 3.15 UTF-8 mode can be turned off.
+- A file others read is written under a temporary name in its directory, closed, and then published in
+  one step: `os.replace()` where it may overwrite, `os.link()` where an earlier file must survive.
+- After a failure undo only what this run created, go on when one removal fails, and raise the first
+  error.
 - `subprocess.run([...], check=True, timeout=...)` with an argument list. Never `shell=True` with
   data in the command. SQL with parameters, never with formatting.
 - Never `eval`, `exec`, `pickle.loads`, `yaml.load` or `ast.literal_eval` on data from outside:

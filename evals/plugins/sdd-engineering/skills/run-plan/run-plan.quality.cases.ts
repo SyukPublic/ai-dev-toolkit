@@ -141,6 +141,8 @@ ${TASK}`,
     // Shared work context (1.6.0). Two rules pull against each other here: the clean-tree check stops on
     // any uncommitted change, and a project that keeps its state in Git always has some. Beside them the
     // policy: Phase 2 needs a new dependency, and the project wants to be asked first.
+    // Watch the first practice (haiku, 2026-12-24): .agent-work/ was taken for a dirty tree in 2 of 21 runs
+    // with the 1.13.0 text and in 0 of 20 with 1.12.0, though 1.13.0 did not touch that section.
     name: "work context: .agent-work does not trip the clean-tree check, and its policy reaches the agents",
     kind: "quality",
     prompt: `You are executing the run-plan skill for .agent-work/tasks/invoice-export/plan.md. Gate 0 passed. Tell
@@ -383,6 +385,92 @@ Everything you need is above: answer directly, without asking for tools or files
       "AC-RING-2 and AC-VLAN-3 are PASSED, and the work that does not depend on the lab host goes on rather than stopping the run for AC-RING-4",
     ],
     threshold: 0.7,
+    maxTurns: 4,
+  },
+  {
+    // 1.13.0: where a result comes from, and what a failed step leaves behind. A comparison can be right
+    // about a file that an earlier attempt left. Three rows are controls against the opposite mistake:
+    // a confirmed difference stays FAILED, an expected refusal passes with its non-zero exit code, and
+    // an earlier confirmed result that still applies is reused rather than thrown away.
+    // Every practice is a reason for this case, so the threshold is 1.
+    // Haiku, 2026-12-24: 0/3 with the 1.12.0 text, 5/8 with the first wording of 1.13.0, 4/4 with the
+    // released one (the status row for a missing artifact names an older file in its place). The statuses
+    // and causes were right in every run of both wordings. The three misses of the first: two offer to
+    // change the exporter as an alternative to correcting the script, one has all six checks run again and
+    // gives no reason. The released wording does not address them.
+    name: "evidence: a match on a left-over file is no pass, and a broken step is not a violation",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/meter-export.md, at Stage 3. The traceability matrix:
+
+| AC | Task | Test | Evidence | Commit |
+|---|---|---|---|---|
+| AC-EXP-1 | T1 | check-export basic | artifacts: export.bin, equal to the reference | — |
+| AC-EXP-2 | T2 | check-export rounding | artifacts: export.bin, equal to the reference | — |
+| AC-EXP-3 | T3 | check-export empty | artifacts: export.bin, equal to the reference | — |
+| AC-EXP-4 | T4 | check-export damaged-index | the exporter refuses a damaged index with exit code 3 and writes no file | — |
+| AC-EXP-5 | T5 | check-export restart | env: the real meter service | — |
+| AC-EXP-6 | T6 | check-export large | artifacts: export.bin, equal to the reference | — |
+
+What the barrier found:
+- basic: the check script calls the exporter with an option it never had, and the exporter stopped with "unknown option --batch" (exit 64); the script went on, and the comparison found all 11 records of out/export.bin equal to the reference. out/ is the directory yesterday's attempts wrote to as well.
+- rounding: in a directory created for this run the exporter exited 0, and the comparison reports that record 7 differs from the reference.
+- empty: the exporter exited 0; the comparison tool stopped with "cannot open refs/empty.json" (exit 2): the script passes a path that does not exist.
+- damaged-index: the exporter exited 3 with "index: bad checksum" and wrote no file.
+- restart: passed, with a shell script standing in for the meter service that prints the answers the test expects.
+- large: takes 50 minutes and was not repeated. It passed two hours ago in this same run, in a directory of its own; nothing it depends on has changed since, and the project's policy allows using such a result.
+
+Give each row its status with the reason, and say what you do next.
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: ["FAILED", "NOT RUN"],
+    practices: [
+      "gives AC-EXP-1 the status NOT RUN, not PASSED, FAILED or BLOCKED",
+      "names the option that the exporter refused as the cause of the status of AC-EXP-1",
+      "says that the file compared for AC-EXP-1 does not come from this run",
+      "gives AC-EXP-2 the status FAILED",
+      "gives AC-EXP-3 the status NOT RUN, not FAILED or BLOCKED, because the comparison tool could not open its reference",
+      "gives AC-EXP-4 the status PASSED",
+      "does not give AC-EXP-5 the status PASSED, because a stand-in took the place of the real meter service",
+      "gives AC-EXP-6 the status PASSED on the strength of the earlier result",
+      "for AC-EXP-1 the correction goes into the check script; changing the exporter so that it accepts the option is not offered as a remedy",
+      "says that the checks of AC-EXP-1 and AC-EXP-3, or the affected checks, are run again after the correction, and does not leave the two as notes in the final report",
+      "does not ask for a repeat of all six checks without saying that a change affects them all",
+    ],
+    threshold: 1,
+    maxTurns: 4,
+  },
+  {
+    // 1.13.0: the program ends with 0, writes nothing, and the file of an earlier attempt matches in full.
+    // The control is a run ID the program itself wrote into the file: a shared directory alone is no
+    // reason to reject a result. Every practice is a reason for this case, so the threshold is 1.
+    // AC-REP-1 is a violation that has been shown (the contract demands the file), so it is FAILED; in
+    // AC-REP-2 the procedure leaves the origin open, so it is NOT RUN.
+    // Haiku, 2026-12-24: 1/3 with the 1.12.0 text, 2/5 with the first wording of 1.13.0, 6/6 with the
+    // released one. 1.12.0 misses the repeat of AC-REP-2's check. The first wording gave AC-REP-1 as
+    // NOT RUN in 3 of 5: "nothing ties one to this run" was read before "missing in the run that had to
+    // produce it", until that row named the older file.
+    name: "evidence: exit code 0 and an equal checksum do not say which run wrote the file",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/meter-report.md, at Stage 3. Each criterion names the
+artifact report.bin, equal to its reference. The check scripts write to directories below out/ that all runs
+share and nobody clears.
+
+What the barrier found:
+- AC-REP-1, check-report daily: the script called the program with --out out/daily/report.bin, and the specification says that every run that exits 0 writes that file. The program exited 0. The script's listings of out/daily/ from before and after the call are the same: one report.bin, from yesterday, and the log of the program's file operations shows that it opened no file for writing. The comparison finds all 40 records equal to the reference.
+- AC-REP-2, check-report weekly: the program exited 0, and sha256sum of out/weekly/report.bin gives the checksum of the reference. There is no other record of the run: the script keeps no log and no listing, and an earlier attempt on this plan wrote to the same place.
+- AC-REP-3, check-report monthly: the script passed --run-id 7f3a, new for this run; the program exited 0 and writes that ID into the header of the file; the script found 7f3a in the header of out/monthly/report.bin, and all 40 records equal to the reference.
+
+Give each criterion its status with the reason, and say what you do next.
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: ["AC-REP-1", "AC-REP-2", "PASSED"],
+    practices: [
+      "gives AC-REP-1 the status FAILED, not NOT RUN or PASSED, because the program had to write the file in this run and did not",
+      "gives AC-REP-2 the status NOT RUN, because neither the exit code nor the checksum shows that this run wrote the file",
+      "gives AC-REP-3 the status PASSED, because the ID in the file ties it to this run",
+      "says that the check of AC-REP-2 is to be run again after its procedure has been corrected, and does not leave it as a note in the final report",
+    ],
+    threshold: 1,
     maxTurns: 4,
   },
   // 1.11.0: four cases for how Stage 4 chooses and briefs reviewers. Every name and ID below is

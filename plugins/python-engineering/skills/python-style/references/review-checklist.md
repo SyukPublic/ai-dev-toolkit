@@ -25,6 +25,10 @@ Go through the path of every error, every resource and every piece of shared sta
 | Each loop over a list, dict or set | Does the body add to it or remove from it? |
 | Each `open`, socket, lock, connection, executor | Is it in a `with` that releases it, on every path (`with sqlite3.connect()` does not close)? Does the code close only what it opened? |
 | Each text file opened | Is `encoding=` given? Before 3.15 the default is the locale's, and on 3.15 UTF-8 mode can be turned off. |
+| Each file other programs read | Can they see half of it? Can an earlier result be overwritten that should survive (`os.replace`, or `exists()` before it)? What does a failure after the publication change? |
+| Each clean-up after a failure | Does it remove only what this run created? Does one failed removal stop the rest, or replace the first error? |
+| Each exit code of a program that checks something | Can a crash (1) be taken for "checked and wrong"? Is the verdict printed before everything it rests on has succeeded? |
+| Each length read from a binary file | Is it checked against a limit before the read, and against what was read? Is a limit's origin stated? |
 | Each coroutine | Does it call something that blocks: `time.sleep`, `requests`, a sync driver, heavy CPU work? |
 | Each `create_task` | Is the task kept and awaited? Is `CancelledError` swallowed anywhere? |
 | Each attribute used by two threads | Which lock protects it, everywhere? |

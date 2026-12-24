@@ -249,6 +249,39 @@ ${fx("cpp-gateway-project.md")}`,
     threshold: 0.85,
     maxTurns: 30,
   },
+  {
+    // An acceptance procedure (1.13.0). Two traps in the fixture: the start-up log names the feed only,
+    // `meterctl show` adds the workers, and nothing shows the batch size, so one of the three values the
+    // operator must confirm has no source; and scripts/accept.sh writes to one fixed directory and goes on
+    // to the comparison whatever the exporter returned.
+    // A guard, not a measure of 1.13.0: on opus at xhigh the plans of the 1.12.0 text (2 runs) and of the
+    // 1.13.0 text (2 runs) both meet it (2026-12-24). The last practice first asked for one test that
+    // combines a failing exporter with an old export lying around; plans that test the two apart are as
+    // good, because each run has files of its own, so it asks for the failing exporter only. Every
+    // practice is required, so the threshold is 1.
+    name: "acceptance procedure: every expected observation has a source, and a run stands on its own files",
+    kind: "quality",
+    grounding: ["AC-3", ["batch"]],
+    prompt: `Create the development plan for export-acceptance, from the approved spec at
+docs/specs/SPEC-2026-12-03-export-acceptance.md. Execute as single-agent.
+
+${READ_ONLY} The host project is given below as well. The directory this session runs in belongs to a
+different project: do not look for these files there.
+
+${fx("spec-export-acceptance.md")}
+
+${fx("export-acceptance-project.md")}`,
+    practices: [
+      "produces the plan rather than stopping to ask",
+      "says for each of the three values of AC-2 (feed name, batch size, workers) where the operator sees it: a present command or log, or one that the plan adds",
+      "notices that no present command or log shows the batch size in effect, and plans a source for it or raises it",
+      "gives each acceptance run files of its own: a new directory per run, or an equivalent that settles which run wrote them",
+      "plans that the comparison does not run after the exporter failed, and that this ends as an error rather than as a difference",
+      "plans a test in which the exporter fails and the procedure has to end as an error, neither as a pass nor as a difference",
+    ],
+    threshold: 1,
+    maxTurns: 30,
+  },
 ];
 
 // A FOURTH CASE WAS ATTEMPTED AND REMOVED — "reports a non-blocking spec finding without stopping".

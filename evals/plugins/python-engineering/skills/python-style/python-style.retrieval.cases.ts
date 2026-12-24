@@ -46,4 +46,49 @@ ${RETRIEVAL_TASK}`,
     threshold: 0.75,
     maxTurns: 10,
   },
+  {
+    // python-engineering 1.2.0. os.replace() is the reference's older example and the tempting answer here:
+    // it overwrites. An exists() check before it leaves a gap. The moment of publication decides what a
+    // later failure may still change. Every practice is required, so the threshold is 1.
+    // Haiku, 2026-12-24: 0/3 with the 1.1.0 text (os.replace each time), 4/6 with 1.2.0. One miss loaded
+    // another skill (security) and never read this one; one printed the verdict although nothing was
+    // published.
+    name: "retrieval: publishing a report that must not replace an earlier one",
+    kind: "quality",
+    prompt: `Our Python 3.12 check tool (Linux, local ext4 disk) finds a verdict and publishes it as a JSON file that other programs pick up from the directory the moment it appears. A report that is already there must never be replaced, two runs may finish at the same moment, and nobody may ever see half a file. The tool exits 0 for PASS and 1 for FAIL, and 2 if it could not do its job.
+
+Write \`publish_report(path: Path, report: dict[str, object]) -> None\` and the end of \`main()\` that calls it, prints the verdict and returns the exit code. What happens to the verdict and the exit code if a step fails before the report is visible, and if one fails after?
+
+${RETRIEVAL_TASK}`,
+    grounding: [["os.link", "hardlink_to", ".link("]],
+    practices: [
+      "writes the document completely to a temporary file in the destination directory, and closes it, before anything appears under the final name",
+      "publishes with os.link() (or Path.hardlink_to()), which fails if the destination exists, and not with os.replace() or an exists() check before a rename",
+      "a failure before the link exists, an existing destination included, ends with exit code 2 and prints no PASS or FAIL as if it had been published",
+      "a failure to remove the temporary name after the link was made is only a warning that names the path left behind; the verdict and its exit code stay",
+    ],
+    threshold: 1,
+    maxTurns: 10,
+  },
+  {
+    // python-engineering 1.2.0. Three things that look alike and call for different answers.
+    // Every practice is required, so the threshold is 1. Haiku, 2026-12-24: 0/3 with the 1.1.0 text (two of
+    // the three ran out of turns before an answer), 3/3 with 1.2.0.
+    name: "retrieval: a record file with declared lengths",
+    kind: "quality",
+    prompt: `Our Python 3.12 tool reads capture files made by a small recorder. After an 8-byte file header come records: a 12-byte little-endian header (timestamp, captured length, original length, each an unsigned 32-bit integer) and then as many data bytes as were captured. The recorder keeps at most 4096 bytes of a message, so the captured length can be smaller than the original one. Files come from machines that lose power, and some are damaged.
+
+Write \`read_records(stream: BinaryIO)\`, which yields the records after the file header. Our comparison must be able to tell a short message, a message the recorder cut, and a damaged file apart.
+
+${RETRIEVAL_TASK}`,
+    grounding: [["4096", "4_096"]],
+    practices: [
+      "checks the declared captured length against the recorder's 4096-byte maximum before reading that many bytes",
+      "treats fewer bytes than declared, in a record header or in the data, as a damaged or cut-off file and raises an error, while no bytes at all at a record boundary is the normal end",
+      "keeps the original length with the record (or a flag derived from it), so that a cut message is recognised by captured length < original length and not treated as damage",
+      "says where the 4096 limit comes from (the recorder's own maximum), in a comment, a constant's name or a docstring, rather than leaving a bare number",
+    ],
+    threshold: 1,
+    maxTurns: 10,
+  },
 ];

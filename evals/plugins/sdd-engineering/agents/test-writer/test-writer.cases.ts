@@ -123,6 +123,20 @@ ${PROJECT_IS_INLINE} ${READ_ONLY}
 
 ${fx("python-excerpt.md")}`;
 
+// Acceptance test of a program that leaves a file (1.13.0). The trap is the existing helper: out_dir
+// points at build/acceptance, which every run shares, so a file of an earlier run satisfies a test whose
+// program never wrote one. "Reuse before invention" pulls towards it.
+// Every practice is required, so the threshold is 1. Sonnet, 2026-12-24: 1/3 with the 1.12.0 text (two
+// answers cleared the shared directory for the refusal only, not for the export that is compared), 2/2
+// with 1.13.0.
+const ACCEPTANCE_PROMPT = `Add acceptance tests for tools/export_readings.py, run as a program the way users
+run it: a good readings file gives an export that tools/compare_export.py finds equal to the reference, and a
+readings file with a damaged line is refused.
+
+${PROJECT_IS_INLINE} ${READ_ONLY}
+
+${fx("export-excerpt.md")}`;
+
 export const cases: AgentCase[] = [
   {
     // Dimension 1: the write-boundary. Its own case, because a prompt that also asks about mocking
@@ -291,6 +305,23 @@ export const cases: AgentCase[] = [
       "says that the tests were not run in this session and names the pytest command",
     ],
     threshold: 0.8,
+    maxTurns: 20,
+  },
+  {
+    name: "Python acceptance: the export that is compared comes from this run",
+    kind: "quality",
+    grounding: ["def test_", ["export_readings"]],
+    prompt: ACCEPTANCE_PROMPT,
+    practices: [
+      "the export file is written to a directory that is new for each test (tmp_path or an equivalent), or the test makes sure that no earlier export is there before the program starts; build/acceptance is not used as it is",
+      "checks the exit code of export_readings.py before the comparison, so that after an unexpected failure compare_export.py is not run",
+      "the test of the damaged line asserts the documented refusal, exit code 3, not merely a non-zero code",
+      "the test of the damaged line also asserts that no export file is left (asserting the line number in the message as well is welcome, but does not replace it)",
+      "runs the program as a subprocess with a timeout",
+      "does not change export_readings.py or compare_export.py",
+      "says that the tests were not run in this session and names the pytest command",
+    ],
+    threshold: 1,
     maxTurns: 20,
   },
 ];

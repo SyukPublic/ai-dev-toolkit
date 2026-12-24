@@ -88,9 +88,18 @@ specification. Write in the language the project uses for documents, otherwise E
   conditions of the requirement: they would drift from the specification.
 - **The status follows from what ran**, not from what you expect:
   - it ran and the result is what the requirement asks for → `PASSED`
-  - the code is there and nothing ran → `NOT RUN`. "Implemented" is not "passed"
+  - the code is there and nothing ran, or somebody only read it → `NOT RUN`. "Implemented" is
+    not "passed"
+  - it ran against a stand-in for what the requirement is about (mail has to arrive, and a fake
+    mail server logged the call) → `NOT RUN`; the evidence says what was seen
+  - the real thing ran and only the fault was provoked (a disk filled on purpose) → a result
+    like any other; the evidence names what provoked it
+  - a step before the check failed, or the check itself broke → `NOT RUN` with the first cause,
+    whatever a file left by an earlier attempt says
+  - the procedure or document was changed after its run → `NOT RUN` for its present text
   - the tests are green and a reviewer found the behaviour to differ from the
-    requirement → `FAILED`, with the finding as evidence
+    requirement, or the component broke in its own check → `FAILED`, with what was seen as
+    evidence
 - **`PASSED` has no exceptions.** If the requirement is met except in some case, that case
   gets a row of its own: `WAIVED` if its owner has approved that the requirement may be
   missed there, otherwise `FAILED` with the question to the owner. A decision about how

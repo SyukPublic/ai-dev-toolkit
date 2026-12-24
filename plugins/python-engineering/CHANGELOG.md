@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.2.0 - 2026-12-24
+
+Programs that check something and publish what they found. New sections in `errors-and-resources.md`,
+three rules in `SKILL.md`, four rows in the review checklist.
+
+- **Exit codes of a check.** Where the project has no contract: 0 checked and right, 1 checked and
+  wrong, 2 not checked. An uncaught exception ends Python with 1, and so does `sys.exit("message")`, so
+  a broken check reads as a finding: the entry point catches `Exception` around the whole of `main()`,
+  logs the traceback and returns 2. The caller takes every other code for "not checked" (120 when the
+  output cannot be flushed at exit).
+- **Publishing without replacing.** `os.replace()` stays the way for a target that may be overwritten.
+  Where an earlier file must survive: a temporary file in the same directory, flush, `fsync`, close,
+  `os.link()`, remove the temporary name. The link is the moment of publication: a failure before it
+  leaves nothing and prints no verdict, a failure after it is a warning with the path left behind. It
+  needs hard links, and nothing is promised about a power cut. Both ways: `mkstemp` creates the file
+  with mode 0600, and the published file keeps it.
+- **Undoing a half-done operation.** Remove only what this run created, go on when one removal fails,
+  raise the first error with notes on what is left. `contextlib.ExitStack` runs every callback too, but
+  an error in one replaces the first.
+- **Binary records.** Check a declared length against its limit before reading, and what was read
+  against what was declared. A short complete record, a record whose writer stored only part of the
+  data, and a cut or damaged file are three different results. A numeric limit says who set it and what
+  it protects.
+
+Checked: every example runs on CPython 3.12.16 and 3.15.3 and passes `mypy --strict`, `ruff check` and
+`ruff format`; the new failure paths (a target that exists, a link that fails, a temporary name that
+cannot be removed, a removal that fails during an undo, an exception nobody foresaw) are provoked and
+arrive on both. `EXDEV` for a link across file systems was measured; nothing was tested under a power
+cut or on a network file system.
+
+Evals on `claude-haiku-4-5`, 1.1.0 text against 1.2.0; a new case passes only with every one of its
+practices. Publishing 0/3 and 4/6 (one miss loaded another skill, one printed the verdict although
+nothing was published), binary records 0/3 (two of the three ran out of turns) and 3/3, an unforeseen
+exception in a check tool 0/3 and 5/5. No confirmed regressions were identified: the review of
+`ast.literal_eval`, red in the single regression run, is 7/15 with the old text and 6/16 with the new
+one, and the case about newer Python features failed only in the two practices already recorded as
+limits of this model.
+
 ## 1.1.0 - 2026-12-23
 
 - **`exists()`, `is_file()`, `is_dir()` and `is_symlink()` changed in 3.14** (`errors-and-resources.md`):

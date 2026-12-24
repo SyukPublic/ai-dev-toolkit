@@ -14,10 +14,14 @@ examples leave out docstrings to stay short; library code follows the docstring 
 - [Catching](#catching)
 - [Logging](#logging)
 - [assert and warnings](#assert-and-warnings)
+- [Exit codes of a check](#exit-codes-of-a-check)
 - [Resources](#resources)
 - [Files](#files)
+- [Publishing without replacing](#publishing-without-replacing)
+- [Undoing a half-done operation](#undoing-a-half-done-operation)
 - [Subprocesses](#subprocesses)
 - [Outside input](#outside-input)
+- [Binary records](#binary-records)
 - [Numbers and time](#numbers-and-time)
 
 ## Choosing the mechanism
@@ -119,7 +123,8 @@ assert load_settings(Path("no-such-settings.json")) == {}
 
 - **`except Exception` belongs only at an isolation boundary**: the loop of a worker, a request
   handler, the entry of a thread or a task, a plugin call. There it logs the traceback and the loop goes
-  on with the next item. It never ends in `pass`.
+  on with the next item. It never ends in `pass`. The entry point of a program that checks something is
+  one too ([Exit codes of a check](#exit-codes-of-a-check)).
 
 ```python
 import logging
@@ -197,6 +202,56 @@ with warnings.catch_warnings(record=True) as caught:
     old_name()
 assert caught[0].category is DeprecationWarning
 ```
+
+## Exit codes of a check
+
+A program that others run to learn whether something is right has three results, not two. Where the
+project has no contract of its own, use 0 for "checked, it is right", 1 for "checked, it is not" and 2 for
+"not checked". An uncaught exception ends a program with 1, and so does `sys.exit("message")`: with the
+usual two codes a broken check reads as a finding. So the entry point turns what nobody foresaw into 2:
+
+```python
+import argparse
+import logging
+import tempfile
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+SAME, DIFFERENT, NOT_CHECKED = 0, 1, 2
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(epilog="Exit: 0 same, 1 different, 2 not checked")
+    parser.add_argument("expected", type=Path)
+    parser.add_argument("actual", type=Path)
+    args = parser.parse_args(argv)  # wrong usage: argparse itself exits with 2
+    same = args.expected.read_bytes() == args.actual.read_bytes()
+    print("PASS" if same else "FAIL", flush=True)  # noqa: T201 - the tool's output
+    return SAME if same else DIFFERENT
+
+
+def run(argv: list[str]) -> int:
+    try:
+        return main(argv)
+    except Exception:
+        logger.exception("not checked")
+        return NOT_CHECKED
+
+
+# The program ends with: sys.exit(run(sys.argv[1:]))
+with tempfile.TemporaryDirectory() as directory:
+    one, two = Path(directory, "one"), Path(directory, "two")
+    one.write_bytes(b"1")
+    two.write_bytes(b"2")
+    assert run([str(one), str(one)]) == SAME
+    assert run([str(one), str(two)]) == DIFFERENT
+    assert run([str(one), directory]) == NOT_CHECKED
+```
+
+- The verdict is printed once, after everything it rests on has succeeded.
+- The caller takes every code except 0 and 1 for "not checked": a process killed by a signal has a code
+  of its own, and Python ends with 120 when it cannot flush its output at exit (a full disk).
+- A test of a refusal asserts the documented code, not "not zero": a crash is not zero either.
 
 ## Resources
 
@@ -348,9 +403,123 @@ with tempfile.TemporaryDirectory() as directory:
 too is added as a note, so the caller still sees the error that stopped the write. `os.replace` makes a
 reader see the old file or the new one, never half of one; it does not make the new content survive a
 power cut, which needs `os.fsync()` on the file before the replace (and on the directory, on POSIX).
+`mkstemp` creates the file with mode 0600, and the published file keeps it: `chmod` it first if other
+users read it.
 
 - A path built from outside input is resolved and checked against its base:
   `candidate.resolve().is_relative_to(base.resolve())`.
+
+## Publishing without replacing
+
+`os.replace` is for a target that may be overwritten. Where an earlier result must survive, a check
+with `exists()` before it leaves a gap in which another run can publish. `os.link` gives the finished
+file its second name and fails if that name is taken, by a dangling link too:
+
+```python
+import logging
+import os
+import tempfile
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+def publish_new(path: Path, text: str) -> None:
+    """Create `path` with `text`; never replace what is there.
+
+    Raises:
+        OSError: Nothing was published. FileExistsError: `path` is taken.
+    """
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            tmp_file.write(text)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.link(tmp, path)  # the moment of publication
+    except BaseException as err:
+        try:
+            os.unlink(tmp)
+        except OSError as cleanup_err:
+            err.add_note(f"could not remove {tmp}: {cleanup_err}")
+        raise
+    try:
+        os.unlink(tmp)
+    except OSError as err:
+        logger.warning("%s is published; %s is left behind: %s", path, tmp, err)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    target = Path(directory, "report.json")
+    publish_new(target, "first")
+    try:
+        publish_new(target, "second")
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("an earlier report was replaced")
+    assert target.read_text(encoding="utf-8") == "first"
+    assert os.listdir(directory) == ["report.json"]
+```
+
+- **The link divides the failures.** Before it nothing of this run is visible: the caller gets the
+  error, prints no verdict and ends as "not checked". That holds for `FileExistsError` too: the report
+  that is there is another run's. After it the result is complete and final: a temporary name that
+  cannot be removed is a warning with its path, and the verdict and its exit code stay as they were.
+- It needs a file system with hard links and both names on the same one. Where `os.link` fails for
+  another reason than `FileExistsError`, report it; do not fall back to `os.replace`, which overwrites.
+- `fsync` brings a write error out before the publication. Alone it does not promise that the new name
+  survives a power cut.
+
+## Undoing a half-done operation
+
+An operation that creates several files records each one it really created, and after a failure removes
+those and nothing else. `mkdir()` and the mode `"x"` refuse what is already there, so nothing of
+somebody else's gets on the list. One removal that fails does not stop the others, and the caller sees
+the error that started it, with what was left behind:
+
+```python
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+
+
+def create_bundle(directory: Path, files: Mapping[str, str]) -> None:
+    """Create `directory` with `files` in it, or leave nothing of it behind."""
+    directory.mkdir()
+    created: list[Path] = []
+    try:
+        for name, text in files.items():
+            path = directory / name
+            with path.open("x", encoding="utf-8") as file:
+                created.append(path)
+                file.write(text)
+    except BaseException as err:
+        for path in reversed(created):
+            try:
+                path.unlink()
+            except OSError as cleanup_err:
+                err.add_note(f"left behind: {path} ({cleanup_err})")
+        try:
+            directory.rmdir()  # only an empty directory: a file of others keeps it
+        except OSError as cleanup_err:
+            err.add_note(f"left behind: {directory} ({cleanup_err})")
+        raise
+
+
+with tempfile.TemporaryDirectory() as base:
+    bundle = Path(base, "bundle")
+    try:
+        create_bundle(bundle, {"a.txt": "1", "no/such/b.txt": "2"})
+    except FileNotFoundError as err:
+        assert not hasattr(err, "__notes__")
+    else:
+        raise AssertionError("the second file cannot be created")
+    assert not bundle.exists()
+```
+
+`contextlib.ExitStack` also runs every callback, but an error in one replaces the first error, which is
+then only its `__context__`. Never undo with `shutil.rmtree` on a directory that was there before.
 
 ## Subprocesses
 
@@ -431,9 +600,72 @@ assert parse_port("8080") == 8080
   stack. Use the parser of the declared format (`json.loads`, `tomllib.loads`, `yaml.safe_load`),
   limit the size of the input before parsing, and then check the structure and the type of every
   field: parsing alone validates nothing.
+- A numeric limit says who set it and what it protects: the format, the program that writes the data,
+  or your own bound on memory. A reader then knows whether a larger value is damage or only unexpected.
 - SQL takes parameters, never f-strings: `cursor.execute("SELECT * FROM t WHERE id = ?", (item_id,))`.
 - Parsed JSON is `Any` until checked; turn it into a `TypedDict` or a dataclass at the border (see
   `parse_order` in [interfaces-and-types.md](interfaces-and-types.md)).
+
+## Binary records
+
+A length read from a file is outside input: check it against its limit before you read or allocate that
+many bytes, and compare what you got with what was declared. Three cases look alike and are not: a short
+record that is complete, a record whose writer stored only part of the data and says so, and a file that
+is cut or damaged.
+
+```python
+import io
+import struct
+from collections.abc import Iterator
+from typing import BinaryIO, NamedTuple
+
+HEADER = struct.Struct("<II")  # bytes stored, bytes the message had
+MAX_STORED = 65_536  # the writer's buffer: a larger value is damage, not a big message
+
+
+class Record(NamedTuple):
+    data: bytes
+    original_size: int
+
+    @property
+    def is_partial(self) -> bool:
+        return len(self.data) < self.original_size
+
+
+def read_records(stream: BinaryIO) -> Iterator[Record]:
+    """Yield the records of a buffered stream.
+
+    Raises:
+        ValueError: The file is cut or damaged.
+    """
+    while header := stream.read(HEADER.size):
+        if len(header) < HEADER.size:
+            raise ValueError(f"cut inside a header: {len(header)} bytes")
+        stored, original = HEADER.unpack(header)
+        if stored > min(original, MAX_STORED):
+            raise ValueError(f"damaged header: {stored} bytes stored of {original}")
+        data = stream.read(stored)
+        if len(data) < stored:
+            raise ValueError(f"cut inside a record: {len(data)} of {stored} bytes")
+        yield Record(data, original)
+
+
+good = HEADER.pack(3, 3) + b"abc" + HEADER.pack(3, 900) + b"xyz"
+short, partial = read_records(io.BytesIO(good))
+assert not short.is_partial
+assert partial.is_partial
+for bad in (good[:-1], good + b"\0", HEADER.pack(2**31, 2**31)):
+    try:
+        list(read_records(io.BytesIO(bad)))
+    except ValueError:
+        continue
+    raise AssertionError(bad)
+```
+
+No bytes at all where a header would start is the normal end. A buffered stream (`open(path, "rb")`)
+returns fewer bytes than asked only at the end of the file; a raw stream or a socket may do so at any
+time and needs a loop. What a partial record means is the caller's decision: data that was not stored
+cannot be compared.
 
 ## Numbers and time
 
