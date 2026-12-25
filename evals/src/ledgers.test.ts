@@ -22,20 +22,34 @@ const FILE = "src/ledger-fixture/one.eval.ts";
 // Nothing of the run this test is part of: neither its ids nor the settings of whoever started it.
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(EVAL_|VITEST|TEST$|NODE_ENV$)/.test(k)));
 
-function start(dir: string, args: string[], more: Record<string, string> = {}): Promise<string> {
+interface Ended {
+  /** Null if a signal ended it. */
+  code: number | null;
+  text: string;
+}
+function start(dir: string, args: string[], more: Record<string, string> = {}): Promise<Ended> {
   return new Promise((done) => {
     const child = spawn(process.execPath, args, { cwd: EVALS_DIR, env: { ...env, EVAL_RESULTS_DIR: dir, ...more } });
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
-    child.on("close", () => done(out.replace(/\x1b\[[0-9;]*m/g, "")));
+    child.on("close", (code) => done({ code, text: out.replace(/\x1b\[[0-9;]*m/g, "") }));
   });
+}
+/**
+ * A vitest process that ended well, ran a test, and passed all it had. How many is up to the file it ran. A second line that
+ * begins with "Tests" leaves open which of the two is the summary, whatever it says.
+ */
+function allPassed({ code, text }: Ended): boolean {
+  const summaries = text.match(/^\s*Tests\b.*$/gm) ?? [];
+  return code === 0 && summaries.length === 1 && /^\s*Tests +([1-9]\d*) passed \(\1\)$/.test(summaries[0]);
 }
 const run = [VITEST, "run", ...CONFIG];
 const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src/ledger-fixture/two.eval.ts", ...CONFIG, ...args];
 
 const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "" };
 const out: Record<string, string> = {};
+const codes: Record<string, number | null> = {};
 const read = <T,>(dir: string, file: string): T[] =>
   readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
 const records = (dir: string) => read<EvalRecord & { output_file: string }>(dir, "records.jsonl");
@@ -56,7 +70,7 @@ beforeAll(async () => {
     appendFileSync(${JSON.stringify(join(dirs.temp, "pids.txt"))}, process.pid + "\\n");
   `);
   const temp = { TEMP: dirs.temp, TMP: dirs.temp, TMPDIR: dirs.temp, NODE_OPTIONS: `--import ${pathToFileURL(inTheWay)}` };
-  const jobs: Record<string, Promise<string>> = {
+  const jobs: Record<string, Promise<Ended>> = {
     tidy: start(dirs.temp, [VITEST, "run", "--reporter=dot", "src/compare-ledgers.test.ts"], temp),
     list: start(dirs.temp, [VITEST, "list", "src/compare-ledgers.test.ts", "src/ledgers.test.ts"], temp),
     a: start(dirs.plain, run),
@@ -70,7 +84,7 @@ beforeAll(async () => {
     noBaseline: start(dirs.refused, run, { EVAL_AGENT_RUN: "subagent", EVAL_CONFIG: "baseline" }),
     lift: start(dirs.series, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_RUN_ID: "mine" }),
   };
-  for (const [key, job] of Object.entries(jobs)) out[key] = await job;
+  for (const [key, job] of Object.entries(jobs)) ({ code: codes[key], text: out[key] } = await job);
 }, 120_000);
 afterAll(() => Object.values(dirs).filter(Boolean).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
@@ -87,8 +101,44 @@ test("every process has its own id, and both of its ledgers carry the same two i
   expect(records(dirs.manual).every((r) => r.run_id === "mine")).toBe(true);
 });
 
+test.each<[string, number | null, string, boolean]>([
+  ["one test", 0, "      Tests  1 passed (1)", true],
+  ["any other number", 0, " Test Files  1 passed (1)\n      Tests  12 passed (12)\n   Start at  10:00:00", true],
+  ["an exit code that is not 0", 1, "      Tests  8 passed (8)", false],
+  ["a signal", null, "      Tests  8 passed (8)", false],
+  ["no test", 0, "      Tests  0 passed (0)", false],
+  ["fewer than there are", 0, "      Tests  8 passed (9)", false],
+  ["a number that only begins like the other", 0, "      Tests  1 passed (12)", false],
+  ["a failure", 0, "      Tests  1 failed | 8 passed (9)", false],
+  ["a skipped test", 0, "      Tests  8 passed | 1 skipped (9)", false],
+  ["the files alone", 0, " Test Files  1 passed (1)", false],
+  ["no summary", 0, "", false],
+  ["a second summary with a skipped test", 0, "      Tests  1 passed (1)\n      Tests  8 passed | 1 skipped (9)", false],
+  ["a second summary without a test", 0, "      Tests  1 passed (1)\n      Tests  0 passed (0)", false],
+  ["a second summary that names no number", 0, "      Tests  1 passed (1)\n      Tests  no tests", false],
+  ["the same summary twice", 0, "      Tests  8 passed (8)\n      Tests  8 passed (8)", false],
+  ["two that are green", 0, "      Tests  8 passed (8)\n\n      Tests  9 passed (9)", false],
+])("a run is all green or it is not: %s", (_, code, text, expected) => {
+  expect(allPassed({ code, text })).toBe(expected);
+  expect(allPassed({ code, text: text.split("\n").reverse().join("\n") })).toBe(expected);
+});
+
+test("a real process with one summary is all green, and one with two that disagree is not", async () => {
+  const [green, skipped] = ["      Tests  1 passed (1)", "      Tests  8 passed | 1 skipped (9)"];
+  const print = (...lines: string[]) => start(dirs.refused, ["-e", `console.log(${JSON.stringify(lines.join("\n"))})`]);
+  const ended = await Promise.all([print(" Test Files  1 passed (1)", green), print(green, skipped), print(skipped, green)]);
+  expect(ended.map(({ code }) => code)).toEqual([0, 0, 0]);
+  expect(ended.map(allPassed)).toEqual([true, false, false]);
+});
+
+test("the exit code is that of the process", () => {
+  expect(out.a).toMatch(/Tests +\d+ failed/); // the fixture fails on purpose
+  expect(codes.a).toBe(1);
+  expect(codes.list).toBe(0);
+});
+
 test("the tests of the ledgers remove what they made and nothing else, and loading them makes nothing", () => {
-  expect(out.tidy).toMatch(/Tests\s+1 passed/);
+  expect(allPassed({ code: codes.tidy, text: out.tidy }), `exit code ${codes.tidy}\n${out.tidy}`).toBe(true);
   expect(out.list).toContain("src/ledgers.test.ts > ");
   const pids = [...new Set(readFileSync(join(dirs.temp, "pids.txt"), "utf8").split("\n").filter(Boolean))];
   expect(pids.length).toBeGreaterThanOrEqual(4); // the main process and a worker of both
@@ -150,7 +200,7 @@ test("a real agent without its definition is refused before anything runs", () =
 });
 
 test("eval:compare sees one run under a shared id, takes no row for the result, and names what has no record", async () => {
-  const said = await start(dirs.manual, ["--import", "tsx", "src/compare.ts", "mine", "mine"]);
+  const { text: said } = await start(dirs.manual, ["--import", "tsx", "src/compare.ts", "mine", "mine"]);
   expect(said).toContain("2 vitest processes wrote records under this run id");
   expect(said).toMatch(/several records of one case in mine: 8/);
   expect(said).toMatch(/failed without a record in mine: 4/);
@@ -161,7 +211,7 @@ test("a finished verdict whose reply cannot be written is not said to have died 
   expect(out.a).toMatch(/the reply could not be written to .*scored-and-cannot-be-written\.md.*EACCES/);
   expect(records(dirs.plain).map((r) => name(r.nodeid))).not.toContain("scored and cannot be written");
   const [id] = ids(records(dirs.plain)) as string[];
-  const said = await start(dirs.plain, ["--import", "tsx", "src/compare.ts", id, id]);
+  const { text: said } = await start(dirs.plain, ["--import", "tsx", "src/compare.ts", id, id]);
   expect(said).toMatch(/failed without a record in [^]*scored and cannot be written/);
   expect(said).not.toMatch(/before scoring/);
 });

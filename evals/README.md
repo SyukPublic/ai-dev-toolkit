@@ -417,6 +417,21 @@ A case sitting at 12/37 flips on its own, and a case that always fails at a mode
 by failing again. Everything else is listed under *within known variance* — visible, but not counted.
 `pnpm eval:repeat <pattern> -n 5` is still the only way to say anything about those.
 
+The two results of a case can also come from two models. Compare says so by case and not by run, because a run has no single
+model: activation cases have their own. A warning counts the shared cases concerned, names them if the others are not
+concerned, and marks their flips. It changes no verdict, and it does not say that the model made the difference: two runs
+cannot tell the effect of the model from that of the change. A case is called by its file and label, and by more of its
+nodeid if another shared case would have the same name.
+
+What a row proves about its model is limited. For standard sessions, `model_used` identifies the model or models that answered
+on the main thread. With `EVAL_AGENT_RUN=subagent`, it identifies the model of the evaluated agent. For model warnings,
+`model_used` takes precedence over `model`, which records the requested model. Without `model_used` the full ID that was asked
+for is taken for the model; that is a rule for older rows and no proof. No name, an alias alone (`opus`) or several models in
+`model_used` leave the model *unconfirmed*, neither the same nor different. An ID with a date and the same ID without one are
+one model, two dates are two.
+The lifetime rate still matches the requested `model`. For subagent runs, `model_used` also contributes to the environment
+comparison and can therefore affect the lifetime sample.
+
 `history.jsonl` says what vitest saw, and compare reads it for one thing: why a case has no score. **Failed without
 a record** means exactly that: the test had announced a record, vitest saw it fail, and the same process
 (`invocation_id`) saved none. At which step is not known from the ledgers: the session may have died, or a finished
