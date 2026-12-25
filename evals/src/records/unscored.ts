@@ -36,7 +36,9 @@ export interface Unscored {
   unknown: string[];
 }
 
-const isEval = (h: HistoryRow): boolean => h.nodeid.split(" > ")[0].endsWith(".eval.ts");
+const fileOf = (nodeid: string): string => nodeid.split(" > ")[0];
+const isEval = (h: HistoryRow): boolean => fileOf(h.nodeid).endsWith(".eval.ts");
+const isSkipped = ({ outcome }: HistoryRow): boolean => outcome === "skip" || outcome === "todo";
 /**
  * One name of a test for both ledgers: its file relative to `evals/`, with forward slashes, then its suites and its own
  * name word for word, where a backslash is a character like any other. Each ledger has its own way to write the file,
@@ -53,10 +55,37 @@ export function recordKey(nodeid: string, evalsDir = EVALS_DIR, p: typeof path.p
   return parts[0] === ".." || p.isAbsolute(parts.join(p.sep)) ? undefined : [parts.join("/"), ...names].join(" > ");
 }
 
-/** The history has the path relative to `evals/`, with forward slashes on every system. */
+/**
+ * The history has the path relative to `evals/` in its plain form on every system: names with one forward slash between
+ * them. For a file in its root vitest writes no other, so any other is refused and not made plain: `d/..` leads elsewhere
+ * when `d` is a link, and `E:x` depends on the current folder of that drive.
+ */
 export function historyKey(nodeid: string): string | undefined {
-  const [file] = nodeid.split(" > ");
-  return path.posix.isAbsolute(file) || path.win32.isAbsolute(file) || file.split("/")[0] === ".." ? undefined : nodeid;
+  const file = fileOf(nodeid);
+  const plain = !/\\|^[a-z]:/i.test(file) && file.split("/").every((name) => name !== "" && name !== "." && name !== "..");
+  return plain ? nodeid : undefined;
+}
+
+/**
+ * What in the paths of one process speaks against matching its two ledgers, or undefined. `history` is all it wrote, for
+ * vitest names every file it ran: a record of a file that is not there shows that the ledgers name files differently, as
+ * they do when vitest ran with another root than `evals/`.
+ *
+ * That none is missing does not prove the same root. From `evals/plugins` the history has `plugins/p/x.eval.ts` for
+ * `evals/plugins/plugins/p/x.eval.ts`, and a record of `evals/plugins/p/x.eval.ts` is taken for one of that file.
+ */
+function mismatch(own: EvalRecord[], history: HistoryRow[], keyOf: (nodeid: string) => string | undefined): string | undefined {
+  const odd = history.find((h) => isEval(h) && !historyKey(h.nodeid));
+  if (odd) return `has "${fileOf(odd.nodeid)}" in its history, which is not a plain path relative to evals/`;
+  const files = new Set(history.map((h) => fileOf(h.nodeid)));
+  for (const { nodeid } of own) {
+    const key = keyOf(nodeid);
+    if (!key) return `has a record of "${fileOf(nodeid)}", which is not a path in this evals/ (perhaps of another checkout or another system)`;
+    if (!files.has(fileOf(key))) {
+      return `has a record of "${fileOf(key)}", which is not in its history (perhaps vitest ran with another root than evals/, or the ledgers do not belong together)`;
+    }
+  }
+  return undefined;
 }
 
 function groupBy<T>(xs: T[], key: (x: T) => string): Map<string, T[]> {
@@ -92,11 +121,14 @@ export function unscored(rows: EvalRecord[], history: HistoryRow[], keyOf = (nod
       );
       continue;
     }
-    const keys = own.map((r) => keyOf(r.nodeid));
-    if (keys.includes(undefined) || seen.some((h) => !historyKey(h.nodeid))) {
-      out.unknown.push(`${id} names files that cannot be placed in this evals/, of another checkout or another system: its two ledgers are not matched`);
+    const why = mismatch(own, history.filter((h) => h.invocation_id === id), keyOf);
+    if (why) {
+      out.unknown.push(`${id} ${why}: its two ledgers are not matched`);
+      // What one ledger says by itself still holds: the judge's failures above, and here what vitest was told to skip.
+      out.skipped.push(...seen.filter(isSkipped).map((h) => h.nodeid));
       continue;
     }
+    const keys = own.map((r) => keyOf(r.nodeid));
     for (const [key, tests] of groupBy(seen, (h) => historyKey(h.nodeid)!)) {
       const [{ nodeid }] = tests;
       const recorded = keys.filter((k) => k === key).length;
@@ -105,8 +137,9 @@ export function unscored(rows: EvalRecord[], history: HistoryRow[], keyOf = (nod
         unclear(`${tests.length} tests have this name and ${recorded} left a record: not known which`, nodeid);
         continue;
       }
-      for (const { outcome, leaves_record } of tests) {
-        if (outcome === "skip" || outcome === "todo") out.skipped.push(nodeid);
+      for (const test of tests) {
+        const { outcome, leaves_record } = test;
+        if (isSkipped(test)) out.skipped.push(nodeid);
         else if (outcome === "none") unclear(REASONS.none, nodeid);
         else if (outcome === "fail") leaves_record ? out.failed.push(nodeid) : unclear(REASONS.silent, nodeid);
         else if (leaves_record) unclear(REASONS.passed, nodeid);

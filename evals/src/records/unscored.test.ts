@@ -62,8 +62,43 @@ test("no history: by the choice of the reporters, or because vitest did not fini
 });
 
 test("the unit tests in the history are no cases", () => {
-  expect(said([], [seen({ nodeid: "src/a.test.ts > x", outcome: "none" })])).toEqual({});
+  const unit = seen({ nodeid: "src/a.test.ts > x", outcome: "none" });
+  expect(said([], [unit])).toEqual({});
+  expect(said([rec({ nodeid: `${EVALS_DIR}/${unit.nodeid}` })], [unit, seen()])).toEqual({ failed: [CASE] }); // but files it ran
 });
+
+test("paths that do not match concern one process, and there only what matching would have said", () => {
+  const bad = { invocation_id: "bad" };
+  const unscoredRows = [rec({ ...bad, judge_error: "no JSON" }), rec({ ...bad, measurement_error: "the time was up", nodeid: `${rec().nodeid} b` })];
+  const elsewhere = rec({ ...bad, nodeid: `${EVALS_DIR}/../copy/evals/${CASE}` });
+  for (const [path, more, named] of [
+    [`./${CASE}`, [], "./plugins/p/x.eval.ts"],
+    ["p/x.eval.ts > skill:x > does it", [], "plugins/p/x.eval.ts"],
+    [CASE, [elsewhere], "/copy/evals/plugins/p/x.eval.ts"],
+  ] as const) {
+    const history = [seen({ ...bad, nodeid: path }), seen({ ...bad, nodeid: `${path} skipped`, outcome: "skip" }), seen(), seen({ nodeid: `${CASE} too` })];
+    expect(said([...unscoredRows, ...more, rec()], history), path).toEqual({
+      judge: unscoredRows.map((r) => r.nodeid),
+      skipped: [`${path} skipped`],
+      failed: [`${CASE} too`], // of the other process
+      unknown: [expect.stringMatching(/^bad has /)],
+    });
+    expect(unscored([...unscoredRows, ...more], history).unknown[0]).toContain(`${named}"`);
+  }
+});
+
+test("a process without any record has lost its cases, whatever root vitest had", () => {
+  const nodeid = "p/x.eval.ts > skill:x > does it";
+  expect(said([], [seen({ nodeid })])).toEqual({ failed: [nodeid] });
+});
+
+/** Vitest writes none of these. Most of them could be meant for plugins/p/x.eval.ts. */
+const NOT_PLAIN = [
+  "./plugins/p/x.eval.ts", "plugins/./p/x.eval.ts", "plugins/d/../p/x.eval.ts", "plugins//p/x.eval.ts",
+  "../x.eval.ts", "../other/x.eval.ts", "plugins/../../x.eval.ts", "E:plugins/p/x.eval.ts", "e:x.eval.ts",
+  "plugins\\p\\x.eval.ts", "plugins/p\\x.eval.ts", ".\\plugins\\p\\x.eval.ts", "..\\x.eval.ts", "plugins/d/..\\p/x.eval.ts",
+  "/repo/evals/plugins/p/x.eval.ts", "//host/x.eval.ts", "E:/repo/evals/plugins/p/x.eval.ts", "E:\\repo\\x.eval.ts", "\\\\host\\x.eval.ts",
+];
 
 // The drive Windows would put a path without one on, so that such a path really leads into this evals/.
 const DRIVE = /^[a-z]:/i.exec(process.cwd())?.[0].toUpperCase() ?? "E:";
@@ -91,8 +126,46 @@ describe.each([
 
   test("a file whose path only ends like it is another file", () => {
     const other = p.join(evals, "other", FILE);
-    expect(diagnose([`${other} > s > a`], [`${FILE} > s > a`]).failed).toEqual([`${FILE} > s > a`]);
+    // Vitest ran both and one left a record: the case of the other one is lost.
+    expect(diagnose([`${other} > s > a`], [`${FILE} > s > a`, `other/${FILE} > s > a`])).toMatchObject({ failed: [`${FILE} > s > a`], unknown: [] });
+    expect(diagnose([`${files[0]} > s > a`], [`${FILE} > s > a`, `other/${FILE} > s > a`])).toMatchObject({ failed: [`other/${FILE} > s > a`], unknown: [] });
     expect(diagnose([`${other} > s > a`], [`other/${FILE} > s > a`]).failed).toEqual([]);
+  });
+
+  test("a record of a file that is not in the history: nothing is claimed, and the file is named", () => {
+    const nothing = (file: string) => ({ failed: [], judge: [], skipped: [], unclear: {}, unknown: [expect.stringContaining(`"${file}"`)] });
+    expect(diagnose([`${p.join(evals, "other", FILE)} > s > a`], [`${FILE} > s > a`])).toEqual(nothing(`other/${FILE}`));
+    // As vitest writes it when it is started in evals/plugins.
+    expect(diagnose([`${files[0]} > s > a`], ["p/x.eval.ts > s > a", "p/x.eval.ts > s > b"])).toEqual(nothing(FILE));
+    // One of several is enough.
+    expect(diagnose([`${files[0]} > s > a`, `${p.join(evals, "y.eval.ts")} > s > a`], [`${FILE} > s > a`, `${FILE} > s > b`])).toEqual(nothing("y.eval.ts"));
+  });
+
+  test("a path of the history that is not plain is neither matched nor made plain, and it is named", () => {
+    for (const file of NOT_PLAIN) {
+      expect(historyKey(`${file} > s > a`), file).toBeUndefined();
+      for (const recorded of [[`${files[0]} > s > a`], []]) {
+        // The plain rows beside it are of the same process, so nothing is said of them either.
+        const u = diagnose(recorded, [`${FILE} > s > b`, `${file} > s > a`]);
+        expect(u, file).toEqual({ failed: [], judge: [], skipped: [], unclear: {}, unknown: [expect.stringContaining(`"${file}"`)] });
+      }
+    }
+  });
+
+  test("a plain path stays as it is, and a case without a record is still found beside a recorded one", () => {
+    for (const file of [FILE, "x.eval.ts", "..p/x.eval.ts", "p/.q/x.eval.ts", "p/.../x.eval.ts", "p q/E:x.eval.ts"]) {
+      expect(historyKey(`${file} > s > a`)).toBe(`${file} > s > a`);
+      expect(diagnose([`${p.join(evals, file)} > s > a`], [`${file} > s > a`, `${file} > s > b`]), file)
+        .toMatchObject({ failed: [`${file} > s > b`], unclear: {}, unknown: [] });
+    }
+  });
+
+  test("what would be no plain path is a name like any other in a suite or a test", () => {
+    for (const name of ["./a", "a//b", "../a", "a/../b", "a\\b", "E:x", "E:/x", "/a"]) {
+      const names = `${name} > ${name}`;
+      expect(historyKey(`${FILE} > ${names}`)).toBe(`${FILE} > ${names}`);
+      expect(diagnose([`${files[0]} > ${names}`], [`${FILE} > ${names}`]), name).toMatchObject({ failed: [], unknown: [] });
+    }
   });
 
   test("a ledger of another checkout is not matched, and nothing is claimed of its cases", () => {
@@ -107,14 +180,6 @@ describe.each([
       expect(u, file).toMatchObject({ failed: [], unclear: {}, skipped: [], unknown: [expect.stringContaining("another system")] });
     }
   });
-});
-
-test("the history has relative paths with forward slashes, and nothing else is taken for one", () => {
-  expect(historyKey("plugins/p/x.eval.ts > s > a \\ b")).toBe("plugins/p/x.eval.ts > s > a \\ b");
-  for (const file of ["/repo/evals/x.eval.ts", "E:/repo/evals/x.eval.ts", "E:\\repo\\x.eval.ts", "../other/x.eval.ts"]) {
-    expect(historyKey(`${file} > a`), file).toBeUndefined();
-    expect(unscored([], [seen({ nodeid: `${file} > a` })])).toMatchObject({ failed: [], unknown: [expect.any(String)] });
-  }
 });
 
 test("on Linux a backslash is part of a file name, and another drive of Windows is outside", () => {
