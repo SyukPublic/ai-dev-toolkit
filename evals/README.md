@@ -423,10 +423,12 @@ concerned, and marks their flips. It changes no verdict, and it does not say tha
 cannot tell the effect of the model from that of the change. A case is called by its file and label, and by more of its
 nodeid if another shared case would have the same name.
 
-What a row proves about its model is limited. `model_used` names what answered on the main thread, not in the subagents, and
-goes before `model`, which is what was asked for. Without `model_used` the full ID that was asked for is taken for the model;
-that is a rule for older rows and no proof. No name, an alias alone (`opus`) or several models in `model_used` leave the model
-*unconfirmed*, neither the same nor different. An ID with a date and the same ID without one are one model, two dates are two.
+What a row proves about its model is limited. For standard sessions, `model_used` identifies the model or models that answered
+on the main thread. With `EVAL_AGENT_RUN=subagent`, it identifies the model of the evaluated agent. For model warnings,
+`model_used` takes precedence over `model`, which records the requested model. Without `model_used` the full ID that was asked
+for is taken for the model; that is a rule for older rows and no proof. No name, an alias alone (`opus`) or several models in
+`model_used` leave the model *unconfirmed*, neither the same nor different. An ID with a date and the same ID without one are
+one model, two dates are two.
 The lifetime rate still matches the requested `model`. For subagent runs, `model_used` also contributes to the environment
 comparison and can therefore affect the lifetime sample.
 
