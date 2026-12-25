@@ -2,7 +2,8 @@
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { printDelta, type RepeatFile } from "../delta.js";
-import { buildReport, renderConsole, renderMarkdown, type BenchmarkMetadata } from "./benchmark.js";
+import { renderConsole, renderMarkdown, reportOn, type BenchmarkMetadata } from "./benchmark.js";
+import type { SeriesRun } from "./completion.js";
 import { aggregate, evidenceKey, withEvidence, type EvalRecord } from "./stats.js";
 
 const meta: BenchmarkMetadata = {
@@ -26,8 +27,17 @@ const row = (outcome: boolean, over: Partial<EvalRecord> = {}): EvalRecord => ({
 });
 
 const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-const outputs = (cand: EvalRecord[], base: EvalRecord[]) => {
-  const report = buildReport(cand, base, meta);
+/** Each row of a test is of another run, as in a real series; numbered once, so that another order leaves it its run. */
+const numbered = (config: SeriesRun["config"], rows: EvalRecord[]): EvalRecord[] =>
+  rows.map((r, i) => ({ ...r, config, invocation_id: r.invocation_id ?? `${config} ${rows.slice(0, i).filter((o) => o.nodeid === r.nodeid).length + 1}` }));
+/** A series over the tests of these rows, unless others were selected. */
+const outputs = (cand: EvalRecord[], base: EvalRecord[], selected: string[] = [], started: SeriesRun["config"][] = ["candidate", "baseline"]) => {
+  const ledger = [...numbered("candidate", cand), ...numbered("baseline", base)];
+  const times = Math.max(1, ...ledger.map((r) => Number(r.invocation_id!.split(" ")[1])));
+  const runs = started.flatMap((config) => Array.from({ length: times }, (_, i) => ({ config, run: i + 1, id: `${config} ${i + 1}`, code: 1, signal: null, output: "" })));
+  const nodeids = [...new Set([...ledger.map((r) => r.nodeid), ...selected])];
+  const tests = nodeids.map((id) => ({ file: id.split(" > ")[0], name: id.split(" > ").slice(1).join(" > ") }));
+  const report = reportOn(tests, runs, ledger, { ...meta, runs_per_configuration: times });
   return { report, json: JSON.parse(JSON.stringify(report)), console: plain(renderConsole(report)), md: renderMarkdown(report) };
 };
 
@@ -125,7 +135,7 @@ describe("a mix of both", () => {
   test("a case that does not compare is named and does not move the lift", () => {
     const { report, console, md } = outputs([row(true), row(true, { nodeid: other })], [row(false), row(true, { ...UNKNOWN, nodeid: other })]);
     expect(report.delta).toMatchObject({ pass_rate: 1, cases_compared: 1, cases: 2 });
-    for (const text of [console, md]) expect(text).toContain("+100% pass rate (over 1 of 2 cases)");
+    for (const text of [console, md]) expect(text).toContain("+100% pass rate (over 1 of 2 selected tests)");
   });
 
   test("runs left out on one side do not turn the difficulty of a case into a lift", () => {
@@ -137,10 +147,67 @@ describe("a mix of both", () => {
   });
 });
 
+describe("the status", () => {
+  const other = "f.eval.ts > agent:x > other";
+  const lost = { judge_error: "no JSON" };
+
+  test.each<[string, string, ReturnType<typeof outputs>]>([
+    ["complete", "COMPLETE: every selected test has a verdict", outputs([row(false)], [row(true)])],
+    ["incomplete", "INCOMPLETE: the lift is not over everything", outputs([row(true)], [row(false)], [other])],
+    ["incomplete", "INCOMPLETE: the lift is not over everything", outputs([row(true), row(true)], [row(false), row(false, lost)])],
+    ["no_result", "NO RESULT: no baseline run has a verdict", outputs([row(true)], [])],
+    ["no_result", "NO RESULT: both configurations have verdicts, but no test can be compared", outputs([row(true)], [row(true, OTHER_LIST)])],
+    ["no_result", "NO RESULT: no candidate run has a verdict", outputs([row(true, lost)], [], [], ["candidate"])],
+  ])("%s: the same in all three outputs, and before any number of the lift: %s", (status, words, { json, console, md }) => {
+    expect(json.completion.status).toBe(status);
+    for (const text of [console, md]) {
+      expect(text.split(words)).toHaveLength(2);
+      expect(text.slice(0, text.indexOf(words))).not.toMatch(/lift[^\n]*\d|N\/A|%|pass_rate/i);
+      expect(text.indexOf("Lift (") + text.indexOf("lift: ")).toBeGreaterThan(text.indexOf(words));
+    }
+  });
+
+  test("a test that is in no record: two selected, one compared, and never 1 of 1", () => {
+    const { json, console, md } = outputs([row(true)], [row(false)], [other]);
+    expect(json.completion).toMatchObject({
+      tests: { selected: 2, recorded: 1, compared: 1 },
+      candidate: { expected: 2, verdicts: 1, without_record: 1 },
+      gaps: [{ what: "no_record", test: other, candidate: [1], baseline: [1] }],
+    });
+    for (const text of [console, md]) {
+      expect(text).toContain("tests: 2 selected, 1 with a record, 1 compared");
+      expect(text).toContain("+100% pass rate (over 1 of 2 selected tests)");
+      expect(text).toContain("no record: agent:x > other (candidate run 1; baseline run 1)");
+    }
+  });
+
+  test("a baseline that was not to run has lost nothing", () => {
+    const { json, console, md } = outputs([row(true, UNKNOWN), row(true, UNKNOWN)], [], [], ["candidate"]);
+    expect(json.completion).toMatchObject({ status: "no_result", baseline_started: false, baseline: { expected: 2, verdicts: 0, without_record: 0, not_run: 2 } });
+    expect(json.completion.reason).toBe("the candidate has verdicts, but none in a skill environment that can be compared (plugins/full/unknown)");
+    expect(json.flags).toEqual([{ nodeid: "f.eval.ts > agent:x > case", flags: ["not_comparable"] }]);
+    for (const text of [console, md]) {
+      expect(text).toContain("baseline: not started, because no lift was possible any more");
+      expect(text).toContain("its skill environment compares with nothing, so the baseline was not started: case");
+      expect(text).not.toMatch(/no baseline runs|missing_data|baseline: \d|without a record|no record/);
+    }
+  });
+
+  test("many gaps do not push the lift off the console; the Markdown has them all", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `f.eval.ts > agent:x > lost ${i}`);
+    const { console, md } = outputs([row(true)], [row(false)], many);
+    expect(console.match(/no record: /g)).toHaveLength(10);
+    expect(console).toContain("and 20 more such lines, all of them in the report");
+    expect(md.match(/no record: /g)).toHaveLength(30);
+  });
+});
+
 describe("the order of the rows", () => {
   const [a, b] = [{}, OTHER_LIST];
-  const both = (cand: EvalRecord[], base: EvalRecord[]) =>
-    [[cand, base], [[...cand].reverse(), base], [cand, [...base].reverse()], [[...cand].reverse(), [...base].reverse()]].map(([c, d]) => outputs(c, d));
+  const both = (...sides: [EvalRecord[], EvalRecord[]]) => {
+    const [cand, base] = [numbered("candidate", sides[0]), numbered("baseline", sides[1])];
+    return [[cand, base], [[...cand].reverse(), base], [cand, [...base].reverse()], [[...cand].reverse(), [...base].reverse()]].map(([c, d]) => outputs(c, d));
+  };
 
   test("does not choose between two lists that are equally good: N/A, with that reason", () => {
     // By list aaa the artifact is worth +100%, by list bbb −100%.

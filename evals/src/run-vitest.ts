@@ -5,7 +5,7 @@
  * Falls back to a single static line when stdout is not a TTY (CI logs).
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,10 +102,19 @@ export function testsToRun(vitestArgs: string[]): ListedTest[] | undefined {
 /** Tests are what can be counted beforehand. How many sessions they open shows only when they run. */
 export const SESSIONS_NOTE = "an estimate of the model sessions, not their number: a unit test opens none, a judged case more than one";
 
+/** The vitest process could not be started, so none of it wrote a row under this id. */
+export class NotStarted extends Error {
+  constructor(readonly id: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Run vitest once; resolves with the id of that process, which all its rows carry (`writtenBy` in records/stats.ts),
- * and with its combined stdout+stderr (for crash diagnosis). An EVAL_RUN_ID set by the caller stays the name of the
- * run and is on the rows as well; it does not tell the children of one series apart, nor two series.
+ * with its combined stdout+stderr (for crash diagnosis), and with how it ended: an exit code, or the signal that ended it.
+ * Neither says what became of a test: 1 is also the end of a run with an ordinary FAIL. An EVAL_RUN_ID set by the caller
+ * stays the name of the run and is on the rows as well; it does not tell the children of one series apart, nor two series.
+ * Rejects with NotStarted if there is no process. eval:benchmark goes on with its next run then, eval:repeat ends as it did.
  *
  * NOTE: `--reporter=dot` REPLACES the reporters configured in vitest.config.ts rather than adding
  * to them, so neither the trend ledger nor the activation summary is produced by a repeat run.
@@ -117,18 +126,23 @@ export function runVitestOnce(
   label: string,
   vitestArgs: string[],
   extraEnv: Record<string, string> = {},
-): Promise<{ id: string; output: string }> {
+): Promise<{ id: string; output: string; code: number | null; signal: string | null }> {
   const id = newRunId();
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const start = Date.now();
     let out = "";
-    const child = spawn(process.execPath, [VITEST_ENTRY, "run", "--reporter=dot", ...vitestArgs], {
-      cwd: EVALS_DIR,
-      env: { ...process.env, EVAL_QUIET: "1", ...extraEnv, [HANDED_ID_ENV]: id },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (out += d));
+    let child: ChildProcess;
+    try {
+      child = spawn(process.execPath, [VITEST_ENTRY, "run", "--reporter=dot", ...vitestArgs], {
+        cwd: EVALS_DIR,
+        env: { ...process.env, EVAL_QUIET: "1", ...extraEnv, [HANDED_ID_ENV]: id },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (e) {
+      return reject(new NotStarted(id, e)); // for some reasons spawn throws, for others it sends `error`
+    }
+    // The bytes of one letter can come in two chunks, so each stream decodes for itself. Without a process there may be no streams.
+    for (const stream of [child.stdout, child.stderr]) stream?.setEncoding("utf8").on("data", (d) => (out += d));
 
     let timer: ReturnType<typeof setInterval> | undefined;
     if (process.stdout.isTTY) {
@@ -143,12 +157,21 @@ export function runVitestOnce(
       process.stdout.write(`  ${label} running…\n`);
     }
 
-    child.on("close", () => {
-      if (timer) {
-        clearInterval(timer);
-        process.stdout.write("\r\x1b[K"); // clear the spinner line; caller prints the result
-      }
-      resolve({ id, output: out });
+    const clear = () => {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = undefined;
+      process.stdout.write("\r\x1b[K"); // clear the spinner line; caller prints the result
+    };
+    // No such program is an `error` and then a `close`, no free handles an `error` alone. Whatever comes first ends it.
+    child.on("error", (e) => {
+      if (child.pid !== undefined) return void (out += `\n${e}\n`); // it runs all the same, and its `close` will come
+      clear();
+      reject(new NotStarted(id, e));
+    });
+    child.on("close", (code, signal) => {
+      clear();
+      resolve({ id, output: out, code, signal });
     });
   });
 }
