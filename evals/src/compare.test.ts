@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { classifyFlip, lifetime, loadRuns, modelMatch, reportModels, reportUnscored } from "./compare.js";
+import { classifyFlip, lifetime, loadRuns, modelMatch, reportConditions, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -295,14 +295,14 @@ describe("modelMatch", () => {
   });
 });
 
-describe("reportModels", () => {
+describe("reportConditions", () => {
   type Row = [name: string, model?: string, over?: Partial<EvalRecord>];
   const plain = (lines: string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const report = (a: Row[], b: Row[], mix = (rows: EvalRecord[]) => rows) => {
     const rows = ([["A", a], ["B", b]] as const).flatMap(([run_id, list]) =>
-      list.map(([label, model, over]) => ({ run_id, nodeid: `E:/repo/evals/p/x.eval.ts > skill:x > ${label}`, label, model, outcome: true, ...over }) as EvalRecord));
+      list.map(([label, model, over]) => ({ run_id, skill_refs: false, nodeid: `E:/repo/evals/p/x.eval.ts > skill:x > ${label}`, label, model, outcome: true, ...over }) as EvalRecord));
     const runs = loadRuns(mix(rows));
-    const { compared, lines, marks } = reportModels(runs.get("A")!, runs.get("B")!);
+    const { compared, lines, marks } = reportConditions(runs.get("A")!, runs.get("B")!);
     return { compared, lines: plain(lines), marks: [...marks].map(([id, m]) => id.split(" > ").at(-1) + plain([m])[0]).sort() };
   };
   const nothing = (compared: number) => ({ compared, lines: [], marks: [] });
@@ -391,7 +391,7 @@ describe("reportModels", () => {
       const at = (id: string) => (root.includes("\\") ? id.replaceAll("/", "\\") : id);
       const rows = ["A", "B"].flatMap((run_id) => list.map(([id, label]) => ({ run_id, nodeid: root + at(id), label, model: "m-1", outcome: true }) as EvalRecord));
       const runs = loadRuns(rows);
-      const { names } = reportModels(runs.get("A")!, runs.get("B")!);
+      const { names } = reportConditions(runs.get("A")!, runs.get("B")!);
       expect(new Set(names.values()).size).toBe(cases.length);
       expect([...names.values()].sort()).toEqual(expected.map(at).sort());
     }
@@ -402,6 +402,64 @@ describe("reportModels", () => {
     const oneTest = (rows: EvalRecord[]) => rows.map((r) => ({ ...r, nodeid: r.nodeid.replace(/ \[\w+\]$/, "") }));
     expect(report(z, [...z].reverse(), oneTest)).toEqual(nothing(2));
     expect(report(z, m, oneTest).marks).toEqual(["c [control] [different models: z-1 vs m-1]"]);
+  });
+
+  describe("what the skill tier injected", () => {
+    const [REFS, ALONE, NONE] = [{ skill_refs: true, skill_ref_files: 3 }, { skill_refs: false, skill_ref_files: 3 }, { skill_ref_files: 0 }];
+    const c = (over: Partial<EvalRecord>, name = "c"): Row => [name, "m-1", over];
+
+    it("says nothing where the flag was one, or made no difference, or was another only beside the shared results", () => {
+      for (const [a, b] of [
+        [REFS, { ...REFS, skill_ref_files: 1 }],
+        [{ skill_refs: true }, REFS],
+        [{ ...NONE, skill_refs: true }, NONE],
+        [{ ...NONE, skill_refs: true }, ALONE],
+        [REFS, NONE],
+        ...[{ config: "baseline" }, { nodeid: "f > retrieval:x > c" }, { nodeid: "f > agent:x > c" }].map((o) => [{ ...REFS, ...o }, { ...ALONE, ...o }]),
+      ]) {
+        expect(report([c(a)], [c(b)])).toEqual(nothing(1));
+        expect(report([c(b)], [c(a)])).toEqual(nothing(1));
+      }
+      expect(report([c(ALONE), c(REFS, "only in A")], [c(ALONE), c({ skill_refs: undefined }, "only in B")])).toEqual(nothing(1));
+      expect(report([c(ALONE), c(REFS, "twice"), c(REFS, "twice"), c({ ...REFS, ...failed }, "judge")], [c(ALONE), c(ALONE, "twice"), c(ALONE, "judge")])).toEqual(nothing(1));
+    });
+
+    it("tells another payload from one that is not known, and says what each row proves", () => {
+      const unknown = { skill_refs: undefined };
+      const a = [c(REFS, "other"), c({ skill_refs: true }, "if any"), c(unknown, "none"), c(unknown, "one"), c(ALONE, "same")];
+      const b = [c(ALONE, "other"), c({}, "if any"), c(unknown, "none"), c({}, "one"), c({}, "same")];
+      expect(report(a, b)).toEqual({
+        compared: 5,
+        lines: [
+          "warning: different skill payloads for 1 of 5 shared case(s) (with references vs SKILL.md alone). What was injected may affect these results; the effect of the evaluated change cannot be isolated.",
+          "   ~ x.eval.ts > other",
+          "warning: the skill payload could not be established for 3 of 5 shared case(s) (not recorded vs SKILL.md alone, references unknown: 1; not recorded vs not recorded: 1; with references, if any vs SKILL.md alone, references unknown: 1). Payload comparability is unconfirmed.",
+          ...["if any", "none", "one"].map((name) => `   ~ x.eval.ts > ${name}`),
+        ],
+        marks: [
+          "if any [payload unconfirmed: with references, if any vs SKILL.md alone, references unknown]",
+          "none [payload unconfirmed: not recorded vs not recorded]",
+          "one [payload unconfirmed: not recorded vs SKILL.md alone, references unknown]",
+          "other [different payloads: with references vs SKILL.md alone]",
+        ],
+      });
+      expect(report(b, a).marks[3]).toBe("other [different payloads: SKILL.md alone vs with references]");
+    });
+
+    it("does not take for known what is no value of the field", () => {
+      const [text, none] = ["true", null] as unknown as boolean[];
+      const said = (a: Partial<EvalRecord>, b: Partial<EvalRecord>) => report([c(a)], [c(b)]).marks;
+      expect(said({ ...REFS, skill_refs: text }, REFS)).toEqual(["c [payload unconfirmed: not recorded vs with references]"]);
+      expect(said({ skill_refs: none }, { skill_refs: none })).toEqual(["c [payload unconfirmed: not recorded vs not recorded]"]);
+      expect(said({ skill_refs: true, skill_ref_files: -1 }, ALONE)).toEqual(["c [payload unconfirmed: with references, if any vs SKILL.md alone]"]);
+      expect(said({ skill_refs: true, skill_ref_files: 0.5 }, ALONE)).toEqual(["c [payload unconfirmed: with references, if any vs SKILL.md alone]"]);
+    });
+
+    it("says both of a case that has another model and another payload", () => {
+      const said = report([["c", "m-1", REFS]], [["c", "z-1", ALONE]]);
+      expect(said.lines.map((l) => l.split(" for ")[0])).toEqual(["warning: different models", "warning: different skill payloads"]);
+      expect(said.marks).toEqual(["c [different models: m-1 vs z-1] [different payloads: with references vs SKILL.md alone]"]);
+    });
   });
 
   it("says when nothing is compared, and claims no difference then", () => {

@@ -2,7 +2,8 @@
  * `eval:compare` beside a run that is still writing. The other process is made to finish exactly between the two reads,
  * so nothing here depends on timing: the first read of a ledger, whichever it is, is followed by its last writes.
  * And what the whole command says of one test whose rows were written under two drive letters, or that ran at several
- * models, configurations or effort levels or with several skill payloads, and what it says of the models behind the results.
+ * models, configurations or effort levels or with several skill payloads, and what it says of the models and payloads
+ * behind the results.
  */
 
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -237,7 +238,12 @@ test("a flip is judged by the runs with the payload of its own row", () => {
   write("records", ...refs, ...alone, { ...alone[0], run_id: `${name} alone B`, outcome: false }, { ...refs[0], run_id: `${name} B`, outcome: true });
   const same = compare(`${name} 9 alone`, `${name} alone B`);
   expect(same).toMatch(/regressed \(pass→fail\): 1\n.* lifetime 10\/11 91%\n/);
+  expect(same).not.toContain("payload");
   expect(compare(`${name} 9`, `${name} B`)).toMatch(/improved \(fail→pass\): 1\n.* lifetime 1\/11 9%\n/);
+  // From one to the other it stays the flip it was, by the norm of the second row, and says what else changed.
+  const across = compare(`${name} B`, `${name} alone B`);
+  expect(across).toContain("warning: different skill payloads for 1 of 1 shared case(s) (with references vs SKILL.md alone).");
+  expect(across).toMatch(/regressed \(pass→fail\): 1\n.* lifetime 10\/11 91%.* \[different payloads: with references vs SKILL\.md alone\]\n/);
 });
 
 test("a flip of a row that proves no payload has no norm to be judged by", () => {
@@ -245,8 +251,9 @@ test("a flip of a row that proves no payload has no norm to be judged by", () =>
   const rows = series(name, "m-1", true, { skill_refs: undefined, dirty: true });
   write("records", ...rows, { ...rows[0], run_id: `${name} B`, outcome: false });
   const said = compare(`${name} 9`, `${name} B`);
+  expect(said).toContain("warning: the skill payload could not be established for 1 of 1 shared case(s) (not recorded vs not recorded). Payload comparability is unconfirmed.");
   expect(said).toContain("regressed (pass→fail): 0");
-  expect(said).toContain("lifetime 0/1 0%");
+  expect(said).toMatch(/lifetime 0\/1 0% .*\[payload unconfirmed: not recorded vs not recorded\]/);
 });
 
 test("a flip of such a row is judged by the runs of a skill without references, which fit it whatever it was", () => {
@@ -255,4 +262,16 @@ test("a flip of such a row is judged by the runs of a skill without references, 
   write("records", ...rows, { ...rows[0], run_id: `${name} B`, outcome: false, skill_refs: undefined, skill_ref_files: undefined });
   const said = compare(`${name} 9`, `${name} B`);
   expect(said).toMatch(/regressed \(pass→fail\): 1\n.* lifetime 10\/11 91%\n/);
+  expect(said).not.toContain("payload");
+});
+
+test("another payload is said of the cases that have it, also without a flip, and not of what the runs do not share", () => {
+  const name = "one of two";
+  const row = (run: string, label: string, over: object) => ({ ...series(label, "m-1", true, over)[0], run_id: `${name} ${run}` });
+  write("records", row("A", "c", ALONE), row("A", "d", REFS), row("B", "c", ALONE), row("C", "c", ALONE), row("C", "d", ALONE));
+  expect(compare(`${name} A`, `${name} B`)).not.toContain("payload");
+  const said = compare(`${name} A`, `${name} C`);
+  expect(said).toContain("warning: different skill payloads for 1 of 2 shared case(s) (with references vs SKILL.md alone).");
+  expect(said).toMatch(/cannot be isolated\.\n {3}~ x\.eval\.ts > d\n/);
+  expect(said).toContain("(no flips between these runs)");
 });

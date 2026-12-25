@@ -25,8 +25,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
-import { countsFor } from "./records/payload.js";
-import { isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, testId, type EvalRecord } from "./records/stats.js";
+import { countsFor, flagOf, hadReferences, payloadMatch } from "./records/payload.js";
+import { isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, testId, type EvalRecord } from "./records/stats.js";
 import { unscored, type HistoryRow } from "./records/unscored.js";
 
 /**
@@ -85,8 +85,6 @@ interface Run {
   /** Reasoning-effort levels behind the run; "default" is a row taken before EVAL_EFFORT existed. */
   efforts: Set<string>;
   configs: Set<string>;
-  /** Skill-payload settings behind the run: "refs" / "skill-only" / "unknown". See skillRefsUsed. */
-  skillRefs: Set<string>;
   /** Revisions of the plugins under test; empty on rows predating `plugins_digest`. */
   plugins: Set<string>;
   /** case → what its session was given to choose skills from. See skillEnvironment. */
@@ -115,7 +113,6 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
         models: new Set<string>(),
         efforts: new Set<string>(),
         configs: new Set<string>(),
-        skillRefs: new Set<string>(),
         plugins: new Set<string>(),
         environments: new Map<string, string>(),
         outcomes: new Map<string, boolean>(),
@@ -129,7 +126,6 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
     if (r.model) run.models.add(r.model);
     run.efforts.add(r.effort ?? "default");
     if (r.config) run.configs.add(r.config);
-    for (const s of skillRefsUsed([r])) run.skillRefs.add(s);
     if (r.plugins_digest) run.plugins.add(r.plugins_digest);
     runs.set(r.run_id, run);
   }
@@ -233,37 +229,71 @@ export function modelMatch(a: EvalRecord, b: EvalRecord): "same" | "different" |
   return x === y || undated(x) === y || x === undated(y) ? "same" : "different";
 }
 
+type Match = "same" | "different" | "unknown";
+
+/** A condition of a run that is not under test, and what is said where two results do not share it. */
+interface Condition {
+  match(a: EvalRecord, b: EvalRecord): Match;
+  shown(r: EvalRecord): string;
+  /** How a warning begins, how it ends, and the mark at a flip. */
+  said: Record<Exclude<Match, "same">, readonly [head: string, tail: string, mark: string]>;
+}
+
+const MODEL: Condition = {
+  match: modelMatch,
+  shown: (r) => modelsOf(r).map((m) => (ALIAS.test(m) ? `alias ${m}` : m || "not recorded")).join(" + "),
+  said: {
+    different: ["different models for", "Model differences may affect these results; the effect of the evaluated change cannot be isolated.", "different models"],
+    unknown: ["model identity could not be established for", "Model comparability is unconfirmed.", "model unconfirmed"],
+  },
+};
+
+const PAYLOAD: Condition = {
+  match: payloadMatch,
+  // Only for rows of the skill tier whose skill had references, or may have had: any other row matches.
+  shown: (r) => {
+    const flag = flagOf(r);
+    if (flag === undefined) return "not recorded";
+    const known = hadReferences(r) !== undefined;
+    return flag ? (known ? "with references" : "with references, if any") : known ? "SKILL.md alone" : "SKILL.md alone, references unknown";
+  },
+  said: {
+    different: ["different skill payloads for", "What was injected may affect these results; the effect of the evaluated change cannot be isolated.", "different payloads"],
+    unknown: ["the skill payload could not be established for", "Payload comparability is unconfirmed.", "payload unconfirmed"],
+  },
+};
+
 /**
- * What is to be said of the models behind the results that are compared: the cases with one scored row in either run, and
- * no others. A run has no single model (activation cases have their own), so the models of two runs say nothing here.
+ * What is to be said of the conditions behind the results that are compared, the models and what the skill tier injected:
+ * of the cases with one scored row in either run, and no others. A run has no single model (activation cases have their own)
+ * and holds tiers to which the payload means nothing, so what is true of two runs says nothing here.
  * Every shared case is looked at and not the flips alone, since "no flip" between two models is no news about the change
  * either. `marks` and `names` are for the lines of the flips, where a case is called as in the warnings; `compared` is the
  * number of shared cases.
  */
-export function reportModels(a: Run, b: Run): { compared: number; lines: string[]; marks: Map<string, string>; names: Map<string, string> } {
+export function reportConditions(a: Run, b: Run): { compared: number; lines: string[]; marks: Map<string, string>; names: Map<string, string> } {
   const results = (run: Run) => new Map(run.rows.map((r) => [caseOf(r), r] as const).filter(([id]) => run.outcomes.has(id)));
   const [ra, rb] = [results(a), results(b)];
   const shared = [...ra.keys()].filter((id) => rb.has(id)).sort();
   const names = namesOf(new Map(shared.map((id) => [id, b.labels.get(id)!])));
   const [lines, marks] = [[] as string[], new Map<string, string>()];
   if (!shared.length) lines.push(`${DIM}note: no case has a result in both runs, so nothing is compared here.${RESET}`);
-  const shown = (r: EvalRecord) => modelsOf(r).map((m) => (ALIAS.test(m) ? `alias ${m}` : m || "not recorded")).join(" + ");
-  for (const [kind, head, tail, mark] of [
-    ["different", "different models for", "Model differences may affect these results; the effect of the evaluated change cannot be isolated.", "different models"],
-    ["unknown", "model identity could not be established for", "Model comparability is unconfirmed.", "model unconfirmed"],
-  ] as const) {
-    const ids = shared.filter((id) => modelMatch(ra.get(id)!, rb.get(id)!) === kind);
-    if (!ids.length) continue;
-    const pairs = new Map<string, number>();
-    for (const id of ids) {
-      const pair = `${shown(ra.get(id)!)} vs ${shown(rb.get(id)!)}`;
-      pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
-      marks.set(id, ` ${YELLOW}[${mark}: ${pair}]${RESET}`);
+  for (const { match, shown, said } of [MODEL, PAYLOAD]) {
+    for (const kind of ["different", "unknown"] as const) {
+      const [head, tail, mark] = said[kind];
+      const ids = shared.filter((id) => match(ra.get(id)!, rb.get(id)!) === kind);
+      if (!ids.length) continue;
+      const pairs = new Map<string, number>();
+      for (const id of ids) {
+        const pair = `${shown(ra.get(id)!)} vs ${shown(rb.get(id)!)}`;
+        pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+        marks.set(id, `${marks.get(id) ?? ""} ${YELLOW}[${mark}: ${pair}]${RESET}`);
+      }
+      const which = [...pairs].sort().map(([pair, n]) => (pairs.size > 1 ? `${pair}: ${n}` : pair)).join("; ");
+      lines.push(`${YELLOW}warning: ${head} ${ids.length} of ${shared.length} shared case(s) (${which}). ${tail}${RESET}`);
+      // Named only where the others are not concerned.
+      if (ids.length < shared.length) lines.push(...ids.map((id) => `${DIM}   ~ ${names.get(id)}${RESET}`));
     }
-    const which = [...pairs].sort().map(([pair, n]) => (pairs.size > 1 ? `${pair}: ${n}` : pair)).join("; ");
-    lines.push(`${YELLOW}warning: ${head} ${ids.length} of ${shared.length} shared case(s) (${which}). ${tail}${RESET}`);
-    // Named only where the others are not concerned.
-    if (ids.length < shared.length) lines.push(...ids.map((id) => `${DIM}   ~ ${names.get(id)}${RESET}`));
   }
   return { compared: shared.length, lines, marks, names };
 }
@@ -356,9 +386,10 @@ export function main(args = process.argv.slice(2)): void {
     console.log(`${DIM}note: same git sha — differences are run-to-run noise, not a version change.${RESET}`);
   }
   // Two results of two models may differ because of the model, and nothing here can tell that from the effect of the
-  // change. Same trap the activation floor and summary already guard against.
-  const models = reportModels(a, b);
-  models.lines.forEach((l) => console.log(l));
+  // change. Same trap the activation floor and summary already guard against. The same goes for a skill that was given to
+  // one of them with its references and to the other without.
+  const conditions = reportConditions(a, b);
+  conditions.lines.forEach((l) => console.log(l));
   // Reasoning effort is the same trap wearing different clothes, and it is worse in one way: nothing
   // else in the output hints at it, and the two series can share a model AND a sha while measuring
   // different amounts of thinking. "default" is a row taken before EVAL_EFFORT existed.
@@ -367,18 +398,6 @@ export function main(args = process.argv.slice(2)): void {
     console.log(
       `${YELLOW}warning: different reasoning effort (${[...a.efforts].sort().join(",")} vs ` +
         `${[...b.efforts].sort().join(",")}) — this diff measures the effort level, not the change.${RESET}`,
-    );
-  }
-  // The same trap as the model switch, one level down and much easier to miss: for the 5 skills that
-  // ship a references/ directory, "SKILL.md" and "SKILL.md + references" are different measurements
-  // (fastify injects 177,440 chars against SKILL.md's 4,574), and nothing else in the output would
-  // reveal that the two runs were not asking the same question. "unknown" is a pre-field row, so a
-  // mixed set including it is only suspect for those 5 suites.
-  const refs = new Set([...a.skillRefs, ...b.skillRefs]);
-  if (refs.size > 1) {
-    console.log(
-      `${YELLOW}warning: mixed skill payloads (${[...refs].join(", ")}) — for the skills that ship ` +
-        `references/, this diff measures what was injected, not the change.${RESET}`,
     );
   }
   const shared = [...b.environments].filter(([id]) => a.environments.has(id));
@@ -414,12 +433,12 @@ export function main(args = process.argv.slice(2)): void {
     if (oa === ob) continue;
 
     // The norm is that of B's row, since B is the run being judged; an outcome means there is exactly one. When the
-    // two results come from different models, or it is not known whether they do, the line says so.
+    // two results come from different models or payloads, or it is not known whether they do, the line says so.
     const lt = lifetime(records, b.rows.find((r) => caseOf(r) === node)!);
     const pct = lt.total ? `${lt.passed}/${lt.total} ${Math.round(lt.rate * 100)}%` : "unknown, no comparable rows";
     const bFailedToRun = b.failedToRun.has(node);
     const why = bFailedToRun ? `${DIM} [session errored, not a bad answer]${RESET}` : "";
-    const line = `${models.names.get(node)}  ${DIM}lifetime ${pct}${RESET}${why}${models.marks.get(node) ?? ""}`;
+    const line = `${conditions.names.get(node)}  ${DIM}lifetime ${pct}${RESET}${why}${conditions.marks.get(node) ?? ""}`;
 
     const verdict = classifyFlip(ob, lt, bFailedToRun);
     if (verdict === "regressed") lost.push(`- ${line}`);
@@ -444,7 +463,7 @@ export function main(args = process.argv.slice(2)): void {
     unstable.forEach((n) => console.log(`   ${DIM}${n}${RESET}`));
   }
   // Where nothing is compared "no flips" would read like a result; the note above says what is the case.
-  if (models.compared && !gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
+  if (conditions.compared && !gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
 
   for (const [id, run] of [[ids[0], a], [ids[1], b]] as const) {
     reportUnscored(id, run.rows, run.repeated, history.filter((h) => h.run_id === id)).forEach((l) => console.log(l));

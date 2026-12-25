@@ -216,7 +216,7 @@ export const runAgentCases = (agent: string, cases: AgentCase[]) => runQualityCa
  *     paved-path skills of its own and its reads land in the PARENT trace, so the row would stop
  *     describing this session.
  *   - `skill_refs` on the record is meaningless for these rows — nothing is injected. It is still
- *     stamped from the env, so keep a series' flag consistent or `eval:compare` will warn.
+ *     stamped from the env, and `eval:compare` does not look at it here (src/records/payload.ts).
  */
 export const runSkillRetrievalCases = (skill: string, cases: SkillCase[]) =>
   runQualityCases(skill, cases, (prompt, _skill, opts) =>

@@ -444,9 +444,10 @@ The lifetime rate still matches the requested `model`. For subagent runs, `model
 comparison and can therefore affect the lifetime sample.
 
 In the skill tier two results can also differ in the **payload**: `SKILL.md` alone, or with its `references/*.md`
-(`EVAL_SKILL_REFS`). The flag changes nothing for a baseline, in the other tiers and for a skill without references. What the
-files say, and how many there are, is no condition of the run but the thing under test, so two versions of a skill compare as
-long as the flag was the same.
+(`EVAL_SKILL_REFS`). Compare says so in the same way, by case: *different* if the skill had references and the flag was
+another, *unconfirmed* if a row does not prove enough. It says nothing where the flag changes nothing: for a baseline, in the
+other tiers, for a skill without references. What the files say, and how many there are, is no condition of the run but the
+thing under test, so two versions of a skill compare as long as the flag was the same.
 
 Whether a skill had references is on the row: `skill_ref_files` is the number of files that the flag adds or would add,
 counted in the plugins under test when the skill was injected, with either value of the flag. `0` means none, and an absent
