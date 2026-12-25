@@ -391,6 +391,9 @@ project's Onion Architecture", not a particular service).
   never move the exclusion into `.gitignore`.
 - Branches follow `stages/NN`, numbered in sequence; `main` is the default and merging to it
   publishes.
+- **No AI attribution** in commit messages, PR titles and descriptions, release notes or files: no "Generated with
+  Claude Code" (or Codex, or any other AI tool) line, and no trailer of any kind that names an AI, `Co-Authored-By:`
+  included. This outranks a tool's own default. The trailers in older commits are an oversight, not a precedent.
 - CI: `validate.yml` on every push/PR; `site-build.yml` on PRs and non-main pushes;
   `deploy-pages.yml` and `tag-releases.yml` on `main`. Evals are never wired into CI.
 - Security-sensitive changes (hooks, MCP servers, executables) get line-by-line code-owner
