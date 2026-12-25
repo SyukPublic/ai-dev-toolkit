@@ -410,7 +410,9 @@ no longer uses it as its outcome source — measured divergence at the time of t
 `mermaid-diagram` 1/4 in records against 4/4 in history.
 
 Because a flip between two single runs is weak evidence, compare classifies each one against the
-case's **pooled lifetime rate at the same model**, and reports only flips that depart from that norm.
+case's **pooled lifetime rate**, and reports only flips that depart from that norm. The rate is taken over the rows
+with the same model, configuration (`candidate` or `baseline`) and requested effort as result B, the second result in
+the comparison, and with a skill list that compares; what the other cases of its run used does not matter.
 A case sitting at 12/37 flips on its own, and a case that always fails at a model has not "regressed"
 by failing again. Everything else is listed under *within known variance* — visible, but not counted.
 `pnpm eval:repeat <pattern> -n 5` is still the only way to say anything about those.

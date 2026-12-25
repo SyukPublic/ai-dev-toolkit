@@ -25,7 +25,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
-import { UNRECORDED, isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, testId, type EvalRecord } from "./records/stats.js";
+import { isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, testId, type EvalRecord } from "./records/stats.js";
 import { unscored, type HistoryRow } from "./records/unscored.js";
 
 /**
@@ -156,17 +156,23 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
 }
 
 /**
- * Pooled lifetime pass rate for a case AT ONE MODEL, over the rows that can say what is normal in this skill
- * environment. Pooling across models compares nothing, and neither does pooling a session that had the skills with
- * one that had not. Rows with another list count when both lists are confirmed complete: this tool compares versions,
- * and against the runs of the very same list a description that got worse would have no norm to fall from. A run whose
- * environment is not known has no history: nothing shows which rows are like it.
+ * What is normal for the case of ONE ROW: the pooled pass rate of the rows of that case that were run the way this one
+ * was, itself included. All of it is asked of the row and nothing of its run, which can hold several models: activation
+ * cases have their own. Pooling across models compares nothing, and neither does pooling two effort levels, or a session
+ * that had the artifact or the skills with one that had not. A model, a configuration or an effort that a row does not
+ * name is matched by rows that do not name it either, and never taken for one of the values. Rows with another list
+ * count when both lists are confirmed complete: this tool compares versions, and against the runs of the very same list a
+ * description that got worse would have no norm to fall from. A row whose environment is not known has no history:
+ * nothing shows which rows are like it.
  */
-export function lifetime(records: EvalRecord[], id: string, model: string | undefined, environment: string) {
+export function lifetime(records: EvalRecord[], of: EvalRecord) {
+  const [id, environment] = [caseOf(of), skillEnvironment(of)];
   const rows = records.filter(
     (r) =>
       caseOf(r) === id &&
-      (r.model ?? "unknown") === (model ?? "unknown") &&
+      r.model === of.model &&
+      r.config === of.config &&
+      r.effort === of.effort &&
       relation(skillEnvironment(r), environment) !== "different" &&
       !isUnscored(r),
   );
@@ -330,9 +336,9 @@ export function main(args = process.argv.slice(2)): void {
     if (oa === ob) continue;
 
     const label = b.labels.get(node) ?? a.labels.get(node) ?? node;
-    // Lifetime is taken at B's model, since B is the run being judged. When the two runs used
-    // different models the comparison is suspect anyway and the warning above says so.
-    const lt = lifetime(records, node, [...b.models][0], b.environments.get(node) ?? UNRECORDED);
+    // The norm is that of B's row, since B is the run being judged; an outcome means there is exactly one. When the
+    // two runs used different models the comparison is suspect anyway and the warning above says so.
+    const lt = lifetime(records, b.rows.find((r) => caseOf(r) === node)!);
     const pct = lt.total ? `${lt.passed}/${lt.total} ${Math.round(lt.rate * 100)}%` : "unknown, no comparable rows";
     const bFailedToRun = b.failedToRun.has(node);
     const why = bFailedToRun ? `${DIM} [session errored, not a bad answer]${RESET}` : "";
