@@ -90,7 +90,8 @@ vdev_configure(uint16_t port, uint16_t nb_rxq, uint16_t nb_txq)
   output, with exit code 0; after 3 seconds all of them were there (measured). On a slow host or with a
   large capture the answer can be 1 with nothing wrong: a false FAIL, not a false PASS. An acceptance
   procedure waits for the condition that ends the run (the expected number of frames in the output),
-  with a time limit.
+  with a time limit. For the procedure itself (its verdicts, its runs, clean-up, proof that it can fail)
+  use `verification-engineering:check-procedures`, if it is installed.
 
 ```sh testpmd_run
 # testpmd_run <new directory>: port 0 receives in.pcap, port 1 sends to <directory>/out.pcap.

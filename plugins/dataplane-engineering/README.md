@@ -13,6 +13,12 @@ It supports the **25.11 LTS** (the baseline) and the **26.11 LTS**.
 | `dpdk-dataplane-engineering` | skill | The method (ownership / topology / budget contract, task classifier, target-version rules, hot-path contract, anti-pattern table, five verification gates) in `SKILL.md`; the depth in six `references/` files and a `references/versions/` folder read on demand; four read-only helper scripts; `tests/` for checking the references against an installed DPDK. |
 | `dataplane-reviewer` | agent | A read-only reviewer of packet-path changes. It follows every packet the change touches to one outcome and checks the code against the DPDK API, the target version and your acceptance criteria and decision records. Each finding carries `file:line`, a severity, its observable consequence, whether it is a fact or a risk, the source of the rule (DPDK API, language, or your contract) and the smallest check that would settle it. Code the change does not touch is not graded unless the change makes it wrong; what it noticed there is listed without a severity. The report ends with a PASS/FAIL gate. It preloads only the skill above, loads `cpp-engineering:cpp-style` if you have it, and never builds, runs or changes anything: the runs and the hardware it would need are listed instead, with the reason. Ask for it directly ("review this ring change"), or let the `sdd-engineering` pipeline call it for DPDK changes. |
 
+**Run the reviewer on the model it declares** (`opus`, `high` effort). On synthetic changes,
+claude-opus-5-6 refused six different defects in 8 of 8 runs and passed correct changes in 3 of 3.
+claude-haiku-4-5 gave one of these defects, the wrong part of a partial burst freed, a false PASS in 2 of 3
+runs. These are small samples taken under different evaluation configurations. They do not establish an
+error rate or isolate the effect of model choice.
+
 ## Installation
 
 ```

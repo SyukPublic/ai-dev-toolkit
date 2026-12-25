@@ -104,6 +104,7 @@ before writing new ones (adopt → adapt → invent, in that order).
 | C/C++ tests | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both, and the rules below always apply |
 | Python tests | `python-engineering:python-style`, if it is installed. The project's coding rules come before it, and the rules below always apply |
 | Tests of dependency setup and build environments (CMake, Python) | `build-engineering:build-dependencies`, if it is installed, when the code under test adds or checks a dependency, provisions an environment, reads a lock file or reports on an environment; not because such a file is in the project. The rules below always apply |
+| Tests of a script, run-book or CI step that judges something else | `verification-engineering:check-procedures`, if it is installed, when the code under test is one; not for ordinary tests in a framework, and not because one is in the project. The project's criteria, statuses and exit codes come before it. The rules below always apply |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
 
 ### Skills marked "if it is installed"
@@ -136,7 +137,8 @@ They come from plugins this one does not require, so any of them may be missing.
    `python-engineering:python-style`, in your list of available skills and, if it is
    there, invoke it before the first edit, however small the test is. When the code under
    test sets up an environment or checks a dependency, look for
-   `build-engineering:build-dependencies` the same way.
+   `build-engineering:build-dependencies` the same way; when it is a script, a run-book or
+   a CI step that judges something else, for `verification-engineering:check-procedures`.
 3. **Find existing patterns.** Use `Grep`/`Glob`/`Read` to locate existing test
    utilities, shared `render` wrappers, fake adapters, and test helpers. Reuse them.
 4. **State intentions.** For each test case, explicitly name: unit under test →

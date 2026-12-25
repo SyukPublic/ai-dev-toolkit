@@ -120,8 +120,11 @@ pkg-config: exit 0 passed, 1 failed, 2 not run. Its Python blocks pass `mypy --s
 bash`. Its examples and fixtures are synthetic and offline (local archives, `--no-index`, `--offline`):
 no network URL in a fixture, and no claim about TLS from a `file://` test.
 `verification-engineering` (`check-procedures` skill) is the fifth standalone leaf: scripts, run-books and
-CI steps that judge something else, and what makes their PASS believable. No other plugin names it. It
-speaks of met / violated / no verdict; the names of statuses stay with the project and with
+CI steps that judge something else, and what makes their PASS believable. `implementation-planner`,
+`implementer`, `test-writer` and `plan-verifier` load it in the same optional way when the task's subject is
+such a procedure, never because one is in the project; `python-style` and the DPDK skill point to it (one
+line each, no requirement). SDD's own rules on evidence stay in `sdd-engineering` and work without it, so none of
+them moves into the skill. The skill names no other plugin. It speaks of met / violated / no verdict; the names of statuses stay with the project and with
 `sdd-engineering`, exit codes in Python with `python-style`, environments with `build-dependencies`.
 Every `sh` and `bash` block in its `references/` starts with `# BAD: <name>`, `# GOOD: <name>` or
 `# fragment`. BAD and GOOD of one name are a pair: `skills/check-procedures/tests/run.sh` runs both on the

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.1 - 2026-12-24
+
+- `virtual-devices.md` points to `verification-engineering:check-procedures`, if it is installed, for the
+  procedure around a check without a NIC: its verdicts, its runs, clean-up and the proof that it can fail.
+  No requirement, no dependency; what the page says about the drivers is unchanged.
+- The README says to run `dataplane-reviewer` on the model it declares, with the measurements behind it:
+  claude-haiku-4-5 passed a change that frees the wrong part of a partial burst in 2 of 3 runs, while
+  claude-opus-5-6 refused six different defects in 8 of 8 and passed correct changes in 3 of 3. Small
+  samples under different evaluation configurations: no error rate, and no isolated effect of the model.
+  The agent itself is unchanged.
+
 ## 1.6.0 - 2026-12-24
 
 Checks without a NIC: what `net_pcap`, `net_ring`, `net_null` and testpmd do on 25.11.4 and 26.11.0, and

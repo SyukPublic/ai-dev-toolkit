@@ -52,6 +52,7 @@ lean while running in parallel, skills load in two ways:
 | C/C++ | `cpp-engineering:cpp-style` for C++ code and `dataplane-engineering:dpdk-dataplane-engineering` for DPDK code, each if it is installed. The project's coding rules come before both. "Compiled code" below always applies |
 | Python | `python-engineering:python-style`, if it is installed. The project's coding rules come before it |
 | Third-party dependencies and build environments (CMake, Python) | `build-engineering:build-dependencies`, if it is installed, for a slice that adds, pins or upgrades a dependency, or changes a provisioning script, a lock file or an environment report; not because such a file is in the project. The project's build and package-manager rules come before it. "Dependencies and environments" below always applies |
+| Scripts, run-books and CI steps that judge something else | `verification-engineering:check-procedures`, if it is installed, for a slice that writes or changes one (an acceptance or check script, a run-book, a CI step that gives a verdict); not because one is in the project. The project's criteria, statuses and exit codes come before it. Always: provoke the faults it has to notice only in a temporary directory |
 | Cross-cutting (untrusted input, secrets, authz) | `engineering-paved-path:security` is already preloaded |
 | Other surfaces (shared contracts/validation, DB schema, ORM, …) | any project-provided skill for that surface, if the host project ships one |
 

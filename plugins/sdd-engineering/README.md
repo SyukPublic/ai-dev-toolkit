@@ -114,6 +114,8 @@ Put the configure, build and test commands into your project's `CLAUDE.md` or `A
 
 **Dependencies and build environments.** With [`build-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/build-engineering) installed, the planner, the implementer, the test-writer and `plan-verifier` use it when a task adds, pins or upgrades a third-party dependency, or changes a provisioning script, a lock file or an environment report. A `CMakeLists.txt` or `pyproject.toml` in your project is not by itself a reason. The planner takes only the checks the change calls for, a script that creates or deletes an environment is run and tested on a throwaway copy, never on yours, and `plan-verifier` judges the evidence against the approved plan without adding requirements.
 
+**Scripts and run-books that check something.** With [`verification-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/verification-engineering) installed, the same four agents use it when a task is about an acceptance or check script, a run-book or a CI step that gives a verdict. One that is only in your project is not a reason. Your criteria, status names and exit codes come first, and the rules on evidence above hold without the plugin. `plan-verifier` follows such a procedure with one input it has to reject: if it reports success there, the requirement is not met.
+
 **When an optional skill is missing**, the agent that needed it says so in one line ("not available") and goes on with your rules; a skill that does not apply to the task is not mentioned at all. A skill or check that your project's policy makes mandatory blocks only the work that depends on it.
 
 ## Shared work context: `.agent-work/`

@@ -252,6 +252,8 @@ with tempfile.TemporaryDirectory() as directory:
 - The caller takes every code except 0 and 1 for "not checked": a process killed by a signal has a code
   of its own, and Python ends with 120 when it cannot flush its output at exit (a full disk).
 - A test of a refusal asserts the documented code, not "not zero": a crash is not zero either.
+- The procedure around the program (a script, a run-book, a CI step, and what its PASS rests on) is the
+  subject of `verification-engineering:check-procedures`, if it is installed.
 
 ## Resources
 
