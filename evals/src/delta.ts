@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GREEN, RED, DIM, RESET } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
-import { relation, skillEnvironment, type NodeAggregate, type Series, type Stats } from "./records/stats.js";
+import { relation, skillEnvironment, testId, type NodeAggregate, type Series, type Stats } from "./records/stats.js";
 
 export interface RepeatFile {
   label: string;
@@ -54,13 +54,27 @@ function metricRow(label: string, a: Stats, b: Stats): void {
   console.log(`      ${label}: ${a.mean.toFixed(0)} -> ${b.mean.toFixed(0)}  ${col}(${sign}${d.toFixed(0)})${RESET}`);
 }
 
+/** The results of a series by their test (`testId`). A file put together from two series can have two of one test. */
+function byTest({ tests }: RepeatFile): Map<string, NodeAggregate[]> {
+  const out = new Map<string, NodeAggregate[]>();
+  for (const [nodeid, t] of Object.entries(tests)) out.set(testId(nodeid), [...(out.get(testId(nodeid)) ?? []), t]);
+  return out;
+}
+
 /** Per case the two series side by side. A difference is printed only where it can mean the change. */
 export function printDelta(a: RepeatFile, b: RepeatFile): void {
-  const nodeids = [...new Set([...Object.keys(a.tests), ...Object.keys(b.tests)])].sort();
-  for (const id of nodeids) {
-    const ta = a.tests[id];
-    const tb = b.tests[id];
+  const [as, bs] = [byTest(a), byTest(b)];
+  for (const id of [...new Set([...as.keys(), ...bs.keys()])].sort()) {
     const shortId = id.split(" > ").slice(-1)[0];
+    const [ofA, ofB] = [as.get(id) ?? [], bs.get(id) ?? []];
+    const twice = [...(ofA.length > 1 ? [`series A (${a.label})`] : []), ...(ofB.length > 1 ? [`series B (${b.label})`] : [])];
+    if (twice.length) {
+      // Neither of the two is "the" result, so no number is taken from them.
+      const why = `two results of this test, under ${id[0].toLowerCase()}: and ${id[0]}:, in ${twice.join(" and ")}`;
+      console.log(`\n  ${shortId}\n      ${RED}not comparable: ${why}${RESET}`);
+      continue;
+    }
+    const [ta, tb] = [ofA.at(0), ofB.at(0)];
     // A series saved before the field has none. The tier in its nodeid still says whether it was without skills.
     const [ea, eb] = [ta, tb].map((t) => t?.environment ?? skillEnvironment({ nodeid: id }));
     const how = ta && tb ? relation(ea, eb) : "same";

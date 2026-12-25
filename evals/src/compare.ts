@@ -25,7 +25,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
-import { UNRECORDED, isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, type EvalRecord } from "./records/stats.js";
+import { UNRECORDED, isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, testId, type EvalRecord } from "./records/stats.js";
 import { unscored, type HistoryRow } from "./records/unscored.js";
 
 /**
@@ -100,7 +100,7 @@ interface Run {
 }
 
 /** A contrast case leaves two rows under one test name, told apart by the end of the label (dsl/case.ts). */
-export const caseOf = (r: EvalRecord): string => r.nodeid + (/ \[(?:treatment|control)\]$/.exec(r.label)?.[0] ?? "");
+export const caseOf = (r: EvalRecord): string => testId(r.nodeid) + (/ \[(?:treatment|control)\]$/.exec(r.label)?.[0] ?? "");
 
 export function loadRuns(records: EvalRecord[]): Map<string, Run> {
   const runs = new Map<string, Run>();

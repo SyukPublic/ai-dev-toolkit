@@ -147,6 +147,14 @@ export interface EvalRecord {
 export const isUnscored = (r: Pick<EvalRecord, "judge_error" | "measurement_error">): boolean =>
   r.judge_error !== undefined || r.measurement_error !== undefined;
 
+/**
+ * Which test a row is of: its nodeid, with the drive letter of an absolute Windows path in upper case. The letter is
+ * written as the shell had it, and Windows does not tell `e:` from `E:`. Everything else stays word for word, and so
+ * does the nodeid of the row. For matching the rows of a test, and for nothing else: one test does not mean that two
+ * results compare (`relation`).
+ */
+export const testId = (nodeid: string): string => nodeid.replace(/^[a-z]:(?=[\\/])/, (drive) => drive.toUpperCase());
+
 type ListingFields = Pick<
   EvalRecord,
   | "skill_source" | "skill_listing_mode" | "skill_listing_visibility" | "skill_listing_gaps" | "skill_listing_id"
@@ -267,7 +275,10 @@ export interface ListingEvidence {
   facts?: ListingFacts;
 }
 
-/** A row that names its session is found by it, any other by its run and case. */
+/**
+ * A row that names its session is found by it, any other by its run and case. By the nodeid as it is stored and not by
+ * `testId`: this is one row and its own evidence, which is filed under that text.
+ */
 export const evidenceKey = (r: Pick<EvalRecord, "run_id" | "nodeid" | "label" | "session_id">): string =>
   r.session_id ? `session|${r.session_id}` : [r.run_id, r.nodeid, r.label].join("|");
 
@@ -429,7 +440,7 @@ export interface ActivationAggregate {
 }
 
 /**
- * Per-case activation stats over the rows that carry activation metadata. Keyed by nodeid, so a
+ * Per-case activation stats over the rows that carry activation metadata. Keyed by `testId`, so a
  * case renamed mid-series splits into two entries rather than silently pooling.
  *
  * `engaged` counts engagement, NOT case pass: for a negative case a HIGH engaged rate is the
@@ -441,9 +452,10 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
   const byNode = new Map<string, EvalRecord[]>();
   for (const r of records) {
     if (r.case_kind !== "activation") continue;
-    const arr = byNode.get(r.nodeid) ?? [];
+    const id = testId(r.nodeid);
+    const arr = byNode.get(id) ?? [];
     arr.push(r);
-    byNode.set(r.nodeid, arr);
+    byNode.set(id, arr);
   }
 
   const out: Record<string, ActivationAggregate> = {};
@@ -470,7 +482,7 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
  * activation case `outcome === (activated === shouldActivate)`, so given the polarity the
  * engagement is exact arithmetic, not an inference: activated = shouldActivate ? outcome : !outcome.
  *
- * Polarity is supplied per nodeid by the caller (from rows that DO carry metadata), which is what
+ * Polarity is supplied per `testId` by the caller (from rows that DO carry metadata), which is what
  * keeps this honest — a nodeid whose polarity is unknown is skipped rather than assumed positive.
  * Without this, the historical rate would restart from zero on every existing records.jsonl and the
  * summary would report "1/1" for a case that has engaged once in twelve tries.
@@ -487,12 +499,13 @@ export function engagementByOutcome(
   const engaged = new Map<string, number>();
   const total = new Map<string, number>();
   for (const r of records) {
-    const shouldActivate = polarity[r.nodeid];
+    const id = testId(r.nodeid);
+    const shouldActivate = polarity[id];
     if (shouldActivate === undefined) continue;
-    if (environment && relation(skillEnvironment(r), environment[r.nodeid]) !== "same") continue;
-    total.set(r.nodeid, (total.get(r.nodeid) ?? 0) + 1);
+    if (environment && relation(skillEnvironment(r), environment[id]) !== "same") continue;
+    total.set(id, (total.get(id) ?? 0) + 1);
     const didEngage = r.activated ?? (shouldActivate ? r.outcome : !r.outcome);
-    if (didEngage) engaged.set(r.nodeid, (engaged.get(r.nodeid) ?? 0) + 1);
+    if (didEngage) engaged.set(id, (engaged.get(id) ?? 0) + 1);
   }
   const out: Record<string, Series> = {};
   for (const [nodeid, n] of total) out[nodeid] = series(engaged.get(nodeid) ?? 0, n);

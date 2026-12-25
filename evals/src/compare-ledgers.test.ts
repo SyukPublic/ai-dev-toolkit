@@ -1,6 +1,7 @@
 /**
  * `eval:compare` beside a run that is still writing. The other process is made to finish exactly between the two reads,
  * so nothing here depends on timing: the first read of a ledger, whichever it is, is followed by its last writes.
+ * And what the whole command says of one test whose rows were written under two drive letters.
  */
 
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -32,12 +33,12 @@ const write = (ledger: string, ...rows: object[]) =>
   rows.forEach((r) => appendFileSync(join(dir, `${ledger}.jsonl`), `${JSON.stringify({ run_id: "r", invocation_id: "i", git_sha: "s", ...r })}\n`));
 const record = (name: string) => ({ nodeid: `${evals}/${FILE} > skill:x > ${name}`, label: name, outcome: true, history: true });
 const seen = (name: string) => ({ nodeid: `${FILE} > skill:x > ${name}`, outcome: "pass", leaves_record: true });
-const compare = (): string => {
+const compare = (...ids: string[]): string => {
   const said: string[] = [];
   const log = vi.spyOn(console, "log").mockImplementation((line) => void said.push(String(line)));
-  main(["r", "r"]);
+  main(ids.length ? ids : ["r", "r"]);
   log.mockRestore();
-  return said.join("\n");
+  return said.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
 };
 
 beforeAll(async () => {
@@ -66,4 +67,19 @@ test("a case recorded between the two reads is not one without a record", () => 
   expect(during).not.toMatch(/without a record|no record/);
   expect(during).toContain("or not yet"); // its history came too late for this look
   expect(compare()).not.toMatch(/without a record|no record|not yet/);
+});
+
+test.each([["E", "e"], ["e", "E"]])("a flip between runs under %s: and %s: is found, and judged by all rows of the test", (before, after) => {
+  for (const [usual, news, none, lifetime] of [
+    [true, "regressed (pass→fail)", "improved (fail→pass)", "10/11 91%"],
+    [false, "improved (fail→pass)", "regressed (pass→fail)", "1/11 9%"],
+  ] as const) {
+    const name = `${before} usually ${usual}`;
+    const row = (run_id: string, drive: string, outcome: boolean) =>
+      ({ run_id, model: "m", nodeid: `${drive}:/repo/evals/${FILE} > skill:x > ${name}`, label: name, outcome });
+    write("records", ...Array.from({ length: 10 }, (_, i) => row(`${name} ${i}`, before, usual)), row(`${name} last`, after, !usual));
+    const said = compare(`${name} 9`, `${name} last`);
+    expect(said).toContain(`${news}: 1\n   ${usual ? "-" : "+"} x.eval.ts > ${name}  lifetime ${lifetime}`);
+    expect(said).toContain(`${none}: 0`);
+  }
 });

@@ -22,6 +22,7 @@ import {
   relation,
   skillEnvironment,
   skillRefsUsed,
+  testId,
   withEvidence,
   writtenBy,
   type EvalRecord,
@@ -61,6 +62,37 @@ const CONTENT = { nodeid: "f.eval.ts > skill:x > a case" };
 /** An activation row: `activated` is the raw fact, `outcome` folds the polarity in. */
 const act = (over: Partial<EvalRecord>): EvalRecord =>
   rec({ case_kind: "activation", skill: "s", should_activate: true, indicative: true, ...CONFIRMED, skill_listing_id: "aaa", ...over });
+
+/** One test, as two shells write it. */
+const [UPPER, LOWER] = ["E", "e"].map((drive) => `${drive}:/repo/evals/plugins/p/x.eval.ts > workflow:x > a case`);
+
+describe("testId", () => {
+  test("the drive letter of an absolute Windows path is written in upper case, with either separator", () => {
+    expect(testId(LOWER)).toBe(UPPER);
+    expect(testId("e:\\repo\\x.eval.ts > s > a")).toBe("E:\\repo\\x.eval.ts > s > a");
+    // The first letter and no other: a name can look like a path.
+    expect(testId("e:/e:/R/x.eval.ts > e:/a > e:\\b [e:/c]")).toBe("E:/e:/R/x.eval.ts > e:/a > e:\\b [e:/c]");
+  });
+
+  test("everything else stays word for word", () => {
+    for (const nodeid of [
+      UPPER, "E:\\repo\\x.eval.ts > s > a", "/repo/evals/x.eval.ts > s > a", "/e:/x.eval.ts > s > a", "plugins/p/x.eval.ts > e:/s > e:/a",
+      "e:repo/x.eval.ts > s > a", "e: > e:/s", "//host/e:/x.eval.ts > s", "\\\\host\\e$\\x.eval.ts > s", "\\\\?\\e:\\x.eval.ts > s",
+      "ae:/x.eval.ts > s", " e:/x.eval.ts > s", "é:/x.eval.ts > s", "? > e:/a", "",
+    ]) expect(testId(nodeid)).toBe(nodeid);
+  });
+
+  test("two tests stay two, and done twice it is the same", () => {
+    const tests = [
+      "e:/r/p/x.eval.ts > s > a", "e:\\r\\p\\x.eval.ts > s > a", "d:/r/p/x.eval.ts > s > a", "e:/R/p/x.eval.ts > s > a", "e:/r/p/X.eval.ts > s > a",
+      "e:/r//p/x.eval.ts > s > a", "e:/r/p/x.eval.ts > S > a", "e:/r/p/x.eval.ts > s > A", "e:/r/p/x.eval.ts > s > a (n=1)", "e:/r/p/x.eval.ts > s > a (N=1)",
+      "e:/r/p/x.eval.ts > s > e:/a", "e:/r/p/x.eval.ts > s > E:/a", "e:r/p/x.eval.ts > s > a", "E:r/p/x.eval.ts > s > a",
+    ];
+    const ids = tests.map(testId);
+    expect(new Set(ids).size).toBe(tests.length);
+    expect(ids.map(testId)).toEqual(ids);
+  });
+});
 
 describe("skill environments", () => {
   test("mode and visibility are told apart, and a missing field is unknown, not a guess by model", () => {
@@ -338,6 +370,13 @@ describe("evidence for old rows", () => {
     expect(withEvidence(complete, byId)).toBe(complete);
   });
 
+  test("is found under the nodeid as it was written, and is of that row alone", () => {
+    const [upper, lower] = [UPPER, LOWER].map((nodeid) => act({ ...OLD, run_id: "r1", nodeid }));
+    const ofLower = { [["r1", LOWER, "a case"].join("|")]: found("partial", [], ["s"]) };
+    expect(withEvidence(lower, ofLower)).toMatchObject({ nodeid: LOWER, skill_listing_visibility: "partial" });
+    expect(withEvidence(upper, ofLower)).toBe(upper);
+  });
+
   test("evidence of the first version, without an id, is not used", () => {
     expect(withEvidence(old, { [evidenceKey(old)]: { visibility: "complete", gaps: [] } as never })).toBe(old);
   });
@@ -529,6 +568,20 @@ describe("engagementByOutcome", () => {
     expect(engagementByOutcome([unconfirmed, unconfirmed], { [id]: true }, { [id]: skillEnvironment(unconfirmed) })).toEqual({});
   });
 
+  test("a test has one history, whichever drive letter its rows have, and only of its own skill environment", () => {
+    const rows = [
+      act({ nodeid: UPPER, activated: true }), act({ nodeid: LOWER, activated: false, outcome: false }), act({ nodeid: LOWER, activated: true }),
+      act({ nodeid: LOWER, skill_listing_id: "bbb", activated: true }),
+    ];
+    for (const own of [UPPER, LOWER]) {
+      const fresh = activationSeries([act({ nodeid: own })]);
+      expect(Object.keys(fresh)).toEqual([UPPER]);
+      for (const ledger of [rows, [...rows].reverse()]) {
+        expect(engagementByOutcome(ledger, { [UPPER]: true }, { [UPPER]: fresh[UPPER].environment })).toEqual({ [UPPER]: series(2, 3) });
+      }
+    }
+  });
+
   test("a nodeid with unknown polarity is skipped, never assumed positive", () => {
     expect(engagementByOutcome([rec({ outcome: false })], {})).toEqual({});
     expect(engagementByOutcome([rec({ nodeid: "other" })], { "f.eval.ts > d > a case": true })).toEqual({});
@@ -562,6 +615,18 @@ describe("activationFloorBreaches", () => {
     expect(activationFloorBreaches(zeros(2), [...zeros(5), ...other], 5)).toHaveLength(1);
     // Nothing from this invocation → nothing to fail on, however bad the ledger looks.
     expect(activationFloorBreaches([], other, 5)).toEqual([]);
+  });
+
+  test("the lifetime is that of the test, whichever drive letter the series was run under", () => {
+    for (const [before, now] of [[UPPER, LOWER], [LOWER, UPPER]]) {
+      const own = zeros(5, { nodeid: now });
+      const engagedOnce = [...zeros(19, { nodeid: before }), act({ nodeid: before, activated: true })];
+      expect(activationFloorBreaches(own, [...engagedOnce, ...own], 5)).toEqual([]); // 0/5 alone would be a false alarm
+      const [four, more] = [now, before].map((nodeid) => zeros(4, { nodeid }));
+      expect(activationFloorBreaches(four, [...more, ...four], 5)).toMatchObject([{ engaged: series(0, 8) }]);
+      const elsewhere = zeros(4, { nodeid: before, skill_listing_id: "bbb" });
+      expect(activationFloorBreaches(four, [...elsewhere, ...four], 5)).toEqual([]);
+    }
   });
 
   test("a NEGATIVE case never breaches — not engaging is what it asks for", () => {
