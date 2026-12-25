@@ -9,17 +9,18 @@
  * a baseline whose list nobody confirmed measures the list, so there the lift is N/A, with the reason, and no number.
  * The order of the rows decides nothing.
  *
- *   pnpm eval:benchmark skills/engineering-insights -n 5
+ *   pnpm eval:benchmark skills/cpp-style -t "^skill:" -n 5
  *
- * Skills/agents only — a "no artifact" baseline is meaningless for the workflow tier, which has
- * its own control-vs-treatment design; workflow patterns are refused.
+ * Skill and agent tier only: they alone read EVAL_CONFIG (src/tasks.ts), so for any other test both configurations would be
+ * the same runs, and the lift chance. A selection with such a test in it is refused as a whole, before the first run. The
+ * suites of a skill hold trigger cases of the workflow tier as well, hence the `-t`.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GREEN, RED, YELLOW, DIM, RESET } from "../ansi.js";
-import { SESSIONS_NOTE, runVitestOnce, testsToRun } from "../run-vitest.js";
+import { SESSIONS_NOTE, runVitestOnce, testsToRun, type ListedTest } from "../run-vitest.js";
 import { EVAL_AGENT_RUN, EVAL_MODEL, EVAL_JUDGE_MODEL } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
@@ -236,6 +237,38 @@ const lift = ({ delta: d }: Report): string =>
     ? `${NA}, no case has comparable runs on both sides`
     : `${signed(d.pass_rate * 100)}% pass rate` + (d.cases_compared < d.cases ? ` (over ${d.cases_compared} of ${d.cases} cases)` : "");
 
+/**
+ * The outermost suite of an eval that has a baseline (src/dsl/describe.ts). Its name is all that `vitest list` says of a
+ * tier, so whatever is not known to have one is refused.
+ */
+const WITH_BASELINE = /^(skill|agent):\S.* > /;
+/** Any other file holds unit tests, which have no baseline, whatever their suites are called. */
+const isEval = (t: ListedTest): boolean => t.file.endsWith(".eval.ts");
+
+/** Why these tests cannot be benchmarked, or undefined when all of them can. */
+export function refusal(tests: ListedTest[]): string | undefined {
+  const without = tests.filter((t) => !isEval(t) || !WITH_BASELINE.test(t.name));
+  if (!without.length) return undefined;
+  const tiers = new Map<string, ListedTest[]>();
+  for (const t of without) {
+    const tier = !isEval(t) ? "not an eval" : (/^(retrieval|workflow):\S.* > /.exec(t.name)?.[1] ?? "no known tier");
+    tiers.set(tier, [...(tiers.get(tier) ?? []), t]);
+  }
+  const perTier = [...tiers].map(([tier, of]) => {
+    const files = [...new Set(of.map((t) => t.file.split(/[\\/]/).at(-1)))];
+    const more = files.length > 3 ? ` and ${files.length - 3} more` : "";
+    return `    ${tier.padEnd(13)} ${String(of.length).padStart(4)}  ${files.slice(0, 3).join(", ")}${more}`;
+  });
+  return [
+    `  ${RED}Nothing was started: ${without.length} of ${tests.length} test(s) have no baseline.${RESET}`,
+    ...perTier,
+    "  A benchmark compares runs with and without the artifact, and only the skill and the agent tier can leave it out.",
+    "  Elsewhere both sides would be the same runs. Narrow the selection to these two, for example with one of",
+    '    -t "^skill:"   -t "^agent:"   -t "^(skill|agent):"',
+    "  or use eval:repeat, which takes every tier.",
+  ].join("\n");
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   let times = 5;
@@ -248,7 +281,7 @@ async function main(): Promise<void> {
     else vitestArgs.push(a);
   }
   if (vitestArgs.length === 0 || !Number.isFinite(times) || times < 1) {
-    console.error("usage: pnpm eval:benchmark <vitest pattern> [-n runs] [--label name]");
+    console.error("usage: pnpm eval:benchmark <vitest pattern> [-t testNamePattern] [-n runs] [--label name]");
     process.exit(1);
   }
   if (EVAL_AGENT_RUN === "subagent") {
@@ -256,18 +289,18 @@ async function main(): Promise<void> {
     console.error("EVAL_AGENT_RUN=subagent has no baseline: without its definition there is no agent to start.");
     process.exit(1);
   }
-  if (vitestArgs.some((a) => a.includes("workflow"))) {
-    console.error(
-      "benchmark does not apply to the workflow tier: a 'no artifact' baseline is meaningless\n" +
-        "for tests that load the real harness. Use pnpm eval:workflow / eval:repeat instead.",
-    );
-    process.exit(1);
-  }
 
   // Sequential — never parallelize benchmark runs (subscription rate limits).
   console.log(`\nBenchmark: ${vitestArgs.join(" ")}`);
-  const nCases = testsToRun(vitestArgs);
-  if (nCases === undefined) return;
+  const tests = testsToRun(vitestArgs);
+  if (tests === undefined) return;
+  const refused = refusal(tests);
+  if (refused) {
+    console.error(refused);
+    process.exitCode = 1;
+    return;
+  }
+  const nCases = tests.length;
   console.log(`  ${nCases} test(s) × ${times} runs × 2 configs = ${nCases * times * 2} test runs (${SESSIONS_NOTE})`);
   console.log(`  ${GREEN}candidate${RESET} = artifact injected (with skill)   ${DIM}·${RESET}   ${YELLOW}baseline${RESET} = raw model, no artifact\n`);
   const ids = await runConfig("candidate", times, vitestArgs);

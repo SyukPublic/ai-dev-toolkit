@@ -41,15 +41,21 @@ const VITEST_ENTRY = (() => {
 const UNHANDLED =
   /^There were unhandled errors during test collection\n(?:\{$|\w*Error\b)[^]*?^ {2}type: '(?:Unhandled Rejection|Uncaught Exception|Unhandled Error)'/m;
 
+/** A test as `vitest list` names it: its suites and its title, joined by " > ", and its file. */
+export interface ListedTest {
+  name: string;
+  file: string;
+}
+
 /**
- * How many tests the arguments select, by `vitest list` (it loads the files and runs nothing), or why that is not known,
+ * Which tests the arguments select, by `vitest list` (it loads the files and runs nothing), or why that is not known,
  * with all that Vitest said: a file may print a lot while it loads, and the cause comes last.
  *
  * Exit code 0 is not enough: Vitest 2.1.9 ends with 0 and an EMPTY output after an error that nobody handled, while an
  * empty selection is the list `[]`. Text on stderr is not an error by itself: what a file prints while it loads goes
  * there (default-reporter.ts).
  */
-export function countTests(vitestArgs: string[]): { tests: number } | { error: string; said: string } {
+export function countTests(vitestArgs: string[]): { tests: ListedTest[] } | { error: string; said: string } {
   // --json comes last: it takes an optional path, and a pattern after it would be the name of a file to write.
   const list = spawnSync(process.execPath, [VITEST_ENTRY, "list", ...vitestArgs, "--json"], {
     cwd: EVALS_DIR,
@@ -71,14 +77,14 @@ export function countTests(vitestArgs: string[]): { tests: number } | { error: s
   }
   const isTest = (t: any) => typeof t?.name === "string" && typeof t?.file === "string" && t.file.trim() !== "";
   if (!Array.isArray(tests) || !tests.every(isTest)) return failed("its JSON is not a list of tests");
-  return { tests: tests.length };
+  return { tests };
 }
 
 /**
- * The number of tests a series is about to run, or undefined when it must not start: nobody could say then what it is
+ * The tests a series is about to run, or undefined when it must not start: nobody could say then what it is
  * going to cost. An empty selection is an answer, everything else that is no number is a failure of the command.
  */
-export function testsToRun(vitestArgs: string[]): number | undefined {
+export function testsToRun(vitestArgs: string[]): ListedTest[] | undefined {
   const count = countTests(vitestArgs);
   if ("error" in count) {
     if (count.said) console.error(`${count.said}\n`);
@@ -86,7 +92,7 @@ export function testsToRun(vitestArgs: string[]): number | undefined {
     process.exitCode = 1;
     return undefined;
   }
-  if (count.tests === 0) {
+  if (count.tests.length === 0) {
     console.log("  No test matches these arguments, so nothing was started.");
     return undefined;
   }
