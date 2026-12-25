@@ -242,6 +242,7 @@ pnpm eval:skills      # content tier only
 pnpm eval:agents      # agent tier only
 pnpm eval:workflow    # workflow tier only
 pnpm vitest run plugins/engineering-paved-path/skills/security   # one suite
+pnpm vitest list skills                                          # which tests a pattern selects; runs none
 
 pnpm eval:quality     # static SKILL.md checks for all plugins/*/skills — no model
 pnpm eval:scaffold    # list artifacts + scaffold an eval trio for one
@@ -277,6 +278,26 @@ What still speaks against jobs at the same time: they share the rate limits of o
 the same `--label` write the same `repeat-<label>.json`, where the last one stays. Rows recorded before 2026-12-24 have
 no `invocation_id`; parallel jobs could share a `run_id` then, and a series saved in those days may hold rows of another.
 
+### What a pattern selects
+
+`pnpm vitest list [pattern] [-t name]` loads the files and runs no test. It shows what would run with the variables you have
+set: a test skipped by a condition is not in it, nor are the neighbours of a `test.only`.
+
+- **Exit code 0 alone does not prove that the list is whole.** Vitest 2.1.9 ends with 0 and an empty output when a promise is
+  rejected while a file loads and nobody handles it; the error is on stderr only. A pattern that matches nothing gives an
+  empty output and 0 as well. With `--json` the two differ: nothing at all, or `[]`. Put `--json` last, because a pattern after it
+  is taken for the name of a file to write.
+- **A test file only registers tests while it loads.** What costs time or makes files, such as `evalWorkspace()`, belongs into
+  `beforeAll`. A print on load does no harm: it goes to stderr. That is the work of `src/default-reporter.ts`, because in
+  Vitest 2.1.9 such a print ended the whole list. The file says when it can go.
+- `eval:repeat` and `eval:benchmark` count the tests this way before the first session. If they cannot be counted, for example
+  because a file does not load, the command prints the reason, starts nothing and ends with exit code 1. If nothing matches, it
+  says so and starts nothing. The number is one of tests. How many sessions they open shows only when they run: a unit
+  test opens none, a judged case more than one.
+
+`src/vitest-list.test.ts` compares the list of everything with what the files register when they are loaded without Vitest,
+`src/run-vitest.test.ts` checks that no series starts without a count. No model in either.
+
 ### Environment variables
 
 | Var | Default | Meaning |
@@ -302,7 +323,7 @@ no `invocation_id`; parallel jobs could share a `run_id` then, and a series save
 | `EVAL_REPEAT_MAX` | `5` | ceiling `eval:repeat -n` is capped to |
 | `EVAL_ACTIVATION_FLOOR_N` | `2` | shortest series a zero is reported on |
 | `EVAL_ACTIVATION_FAIL_N` | `5` | shortest series a zero **fails** the run on |
-| `EVAL_REPEAT_WARN_SESSIONS` | `12` | warn before spending more model sessions than this |
+| `EVAL_REPEAT_WARN_SESSIONS` | `12` | `eval:repeat` warns when tests × runs is more than this. That is an estimate of the model sessions (see *What a pattern selects*) |
 
 ### Reading activation results
 

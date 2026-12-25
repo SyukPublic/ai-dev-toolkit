@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { GREEN, RED, DIM, RESET, rateColor } from "./ansi.js";
 import { ACTIVATION_FLOOR_FAIL_N, EVAL_ACTIVATION_MODEL, REPEAT_WARN_SESSIONS } from "./config.js";
 import { gitInfo } from "./git.js";
-import { countTests, runVitestOnce } from "./run-vitest.js";
+import { SESSIONS_NOTE, runVitestOnce, testsToRun } from "./run-vitest.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
 import {
   activationFloorBreaches,
@@ -132,16 +132,17 @@ async function main(): Promise<void> {
   vitestArgs.splice(0, vitestArgs.length, ...resolveEvalPatterns(vitestArgs));
 
   const ids: string[] = [];
-  const nCases = countTests(vitestArgs);
   console.log(`\nRepeat: ${vitestArgs.map((a) => (a.includes(" ") ? JSON.stringify(a) : a)).join(" ")}`);
-  console.log(`  ${nCases ?? "?"} test case(s) × ${times} runs  (full traces in results/outputs/)\n`);
-  // Cost tripwire. Each case is a real model session, and a pattern that matches more than intended
+  const nCases = testsToRun(vitestArgs);
+  if (nCases === undefined) return;
+  console.log(`  ${nCases} test(s) × ${times} runs  (full traces in results/outputs/)\n`);
+  // Cost tripwire. A case is a real model session, and a pattern that matches more than intended
   // is invisible in the summary that follows — it just looks like a broader series. Quoting the
   // args above makes a mangled -t value legible; this makes an unexpectedly wide match legible.
-  if (nCases !== null && nCases * times > REPEAT_WARN_SESSIONS) {
+  if (nCases * times > REPEAT_WARN_SESSIONS) {
     console.log(
-      `  ${RED}${nCases * times} model sessions${RESET} — more than ${REPEAT_WARN_SESSIONS}. ` +
-        `If that is more than you meant, check the pattern above:\n` +
+      `  ${RED}${nCases * times} test runs${RESET} — more than ${REPEAT_WARN_SESSIONS} (${SESSIONS_NOTE}).\n` +
+        `  If that is more than you meant, check the pattern above:\n` +
         `  ${DIM}a -t value is ONE argument (quote it), and every bare positional is a separate` +
         ` file filter.${RESET}\n`,
     );
@@ -167,7 +168,7 @@ async function main(): Promise<void> {
     // rate reads slightly better than it was measured. Such a run writes no history ledger, so what
     // became of the case (it failed without a record, it was skipped, it leaves none by design) is
     // only in the child's own output. Dump it instead of losing it.
-    if (nCases !== null && fresh.length < nCases) {
+    if (fresh.length < nCases) {
       const missing = nCases - fresh.length;
       console.log(
         `        ${RED}${missing} case(s) produced no record${RESET} ${DIM}— failed without one, was skipped, or leaves` +

@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GREEN, RED, YELLOW, DIM, RESET } from "../ansi.js";
-import { countTests, runVitestOnce } from "../run-vitest.js";
+import { SESSIONS_NOTE, runVitestOnce, testsToRun } from "../run-vitest.js";
 import { EVAL_AGENT_RUN, EVAL_MODEL, EVAL_JUDGE_MODEL } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
@@ -265,11 +265,10 @@ async function main(): Promise<void> {
   }
 
   // Sequential — never parallelize benchmark runs (subscription rate limits).
-  const nCases = countTests(vitestArgs);
   console.log(`\nBenchmark: ${vitestArgs.join(" ")}`);
-  console.log(
-    `  ${nCases ?? "?"} test case(s) × ${times} runs × 2 configs = ${(nCases ?? 0) * times * 2} sessions`,
-  );
+  const nCases = testsToRun(vitestArgs);
+  if (nCases === undefined) return;
+  console.log(`  ${nCases} test(s) × ${times} runs × 2 configs = ${nCases * times * 2} test runs (${SESSIONS_NOTE})`);
   console.log(`  ${GREEN}candidate${RESET} = artifact injected (with skill)   ${DIM}·${RESET}   ${YELLOW}baseline${RESET} = raw model, no artifact\n`);
   const ids = await runConfig("candidate", times, vitestArgs);
   ids.push(...(await runConfig("baseline", times, vitestArgs)));

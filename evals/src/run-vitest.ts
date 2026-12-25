@@ -5,11 +5,11 @@
  * Falls back to a single static line when stdout is not a TTY (CI logs).
  */
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DIM, RESET } from "./ansi.js";
+import { DIM, RED, RESET } from "./ansi.js";
 import { HANDED_ID_ENV, newRunId } from "./run-id.js";
 
 const EVALS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,20 +33,68 @@ const VITEST_ENTRY = (() => {
   return join(dirname(require.resolve("vitest/package.json")), "vitest.mjs");
 })();
 
-/** How many test cases the pattern matches, via `vitest list` (no model calls). null on error. */
-export function countTests(vitestArgs: string[]): number | null {
+/**
+ * What Vitest 2.1.9 prints when an error on load was handled by nobody: this line, and directly below it the error, which
+ * names its kind. Measured for a rejection, an exception out of a timer and a worker that dies. The line alone is only a
+ * quotation, and so is any other text with these words in it.
+ */
+const UNHANDLED =
+  /^There were unhandled errors during test collection\n(?:\{$|\w*Error\b)[^]*?^ {2}type: '(?:Unhandled Rejection|Uncaught Exception|Unhandled Error)'/m;
+
+/**
+ * How many tests the arguments select, by `vitest list` (it loads the files and runs nothing), or why that is not known,
+ * with all that Vitest said: a file may print a lot while it loads, and the cause comes last.
+ *
+ * Exit code 0 is not enough: Vitest 2.1.9 ends with 0 and an EMPTY output after an error that nobody handled, while an
+ * empty selection is the list `[]`. Text on stderr is not an error by itself: what a file prints while it loads goes
+ * there (default-reporter.ts).
+ */
+export function countTests(vitestArgs: string[]): { tests: number } | { error: string; said: string } {
+  // --json comes last: it takes an optional path, and a pattern after it would be the name of a file to write.
+  const list = spawnSync(process.execPath, [VITEST_ENTRY, "list", ...vitestArgs, "--json"], {
+    cwd: EVALS_DIR,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  const failed = (error: string) => ({ error, said: list.stderr?.trim() || (list.stdout ?? "").trim().slice(0, 2000) });
+  if (list.error) return failed(list.error.message);
+  if (list.status !== 0) return failed(list.signal ? `ended by ${list.signal}` : `exit code ${list.status}`);
+  const plain = list.stderr.replace(/\x1b\[[0-9;]*m/g, "").replace(/\r\n/g, "\n");
+  if (UNHANDLED.test(plain)) return failed("an error that nobody handled while the files were loaded");
+  if (!list.stdout.trim()) return failed("no output, not even an empty list");
+  let tests: unknown;
   try {
-    const out = execFileSync(process.execPath, [VITEST_ENTRY, "list", ...vitestArgs], {
-      cwd: EVALS_DIR,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const n = out.split("\n").filter((l) => l.includes(" > ")).length;
-    return n || null;
-  } catch {
-    return null;
+    tests = JSON.parse(list.stdout);
+  } catch (e) {
+    return failed(`its output is no JSON (${e instanceof Error ? e.message : e})`);
   }
+  const isTest = (t: any) => typeof t?.name === "string" && typeof t?.file === "string" && t.file.trim() !== "";
+  if (!Array.isArray(tests) || !tests.every(isTest)) return failed("its JSON is not a list of tests");
+  return { tests: tests.length };
 }
+
+/**
+ * The number of tests a series is about to run, or undefined when it must not start: nobody could say then what it is
+ * going to cost. An empty selection is an answer, everything else that is no number is a failure of the command.
+ */
+export function testsToRun(vitestArgs: string[]): number | undefined {
+  const count = countTests(vitestArgs);
+  if ("error" in count) {
+    if (count.said) console.error(`${count.said}\n`);
+    console.error(`  ${RED}The tests could not be counted, so nothing was started.${RESET} vitest list: ${count.error}`);
+    process.exitCode = 1;
+    return undefined;
+  }
+  if (count.tests === 0) {
+    console.log("  No test matches these arguments, so nothing was started.");
+    return undefined;
+  }
+  return count.tests;
+}
+
+/** Tests are what can be counted beforehand. How many sessions they open shows only when they run. */
+export const SESSIONS_NOTE = "an estimate of the model sessions, not their number: a unit test opens none, a judged case more than one";
 
 /**
  * Run vitest once; resolves with the id of that process, which all its rows carry (`writtenBy` in records/stats.ts),
