@@ -6,10 +6,12 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { classifyFlip, lifetime, loadRuns, reportUnscored } from "./compare.js";
+import { caseOf, classifyFlip, lifetime, loadRuns, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
+/** One test of the skill tier, as two shells write it. */
+const [UPPER, LOWER] = ["E", "e"].map((drive) => `${drive}:/repo/evals/plugins/p/x.eval.ts > skill:x > c`);
 
 describe("classifyFlip", () => {
   it("calls it a regression when a normally-passing case fails in the later run", () => {
@@ -80,6 +82,17 @@ describe("lifetime", () => {
     expect(lifetime([laid("partial")], old.nodeid, "m", skillEnvironment(laid("partial")))).toEqual(lt(1, 1));
   });
 
+  it("is that of the test, whichever drive letter a row has, but still of one model and one environment", () => {
+    const row = (over: Partial<EvalRecord>) => ({ run_id: "r", nodeid: LOWER, label: "c", model: "m", outcome: true, ...over }) as EvalRecord;
+    const listed = { skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } as const;
+    const rows = [row({}), row({ nodeid: UPPER, outcome: false }), row({ nodeid: UPPER }), row({ model: "other" }), row(listed), row({ judge_error: "no JSON" })];
+    for (const order of [rows, [...rows].reverse()]) {
+      expect(lifetime(order, caseOf(rows[0]), "m", skillEnvironment(rows[0]))).toEqual(lt(2, 3));
+      expect(lifetime(order, caseOf(rows[1]), "other", skillEnvironment(rows[0]))).toEqual(lt(1, 1));
+      expect(lifetime(order, caseOf(rows[1]), "m", "plugins/complete#1")).toEqual(lt(1, 1));
+    }
+  });
+
   it("keeps the norm when a description changes, and takes none from an incomplete or unconfirmed list", () => {
     const row = (over: Partial<EvalRecord>) =>
       ({ nodeid: "a", model: "m", outcome: true, skill_source: "project", skill_listing_mode: "full", ...over }) as EvalRecord;
@@ -119,6 +132,17 @@ describe("loadRuns", () => {
     }
   });
 
+  it("takes rows under two drive letters for one case with several records, and loses none", () => {
+    const rows = [row({ nodeid: UPPER }), row({ nodeid: LOWER, outcome: false })];
+    for (const order of [rows, [...rows].reverse()]) {
+      const run = loadRuns(order).get("r")!;
+      expect([run.outcomes.size, run.environments.size]).toEqual([0, 0]);
+      expect(run.rows).toEqual(order); // with the nodeid each was written with
+      expect([...run.repeated]).toEqual([[UPPER, order]]);
+      expect(reportUnscored("r", run.rows, run.repeated, []).join("\n")).toMatch(/several records of one case in r: 1[^]*1\/2 passed/);
+    }
+  });
+
   it("knows no environment of a run that measured nothing, and warns of none", () => {
     const run = loadRuns([row({ outcome: false, agent_run: "subagent", measurement_error: "the time was up" }), row({ nodeid: "b" })]).get("r")!;
     expect([...run.environments.keys()]).toEqual(["b"]);
@@ -127,6 +151,8 @@ describe("loadRuns", () => {
   });
 
   it("keeps the two arms of a contrast case apart, which share a test name", () => {
+    const arms = [row({ nodeid: UPPER, label: "c [treatment]" }), row({ nodeid: LOWER, label: "c [control]", outcome: false })];
+    expect([...loadRuns(arms).get("r")!.outcomes]).toEqual([[`${UPPER} [treatment]`, true], [`${UPPER} [control]`, false]]);
     const run = loadRuns([row({ label: "a [treatment]" }), row({ label: "a [control]", outcome: false })]).get("r")!;
     expect([...run.outcomes]).toEqual([["a [treatment]", true], ["a [control]", false]]);
     expect(lifetime(run.rows, "a [control]", undefined, UNRECORDED).total).toBe(0);

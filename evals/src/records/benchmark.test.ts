@@ -176,13 +176,14 @@ describe("the order of the rows", () => {
 });
 
 describe("eval:delta", () => {
-  const print = (a: EvalRecord, b: EvalRecord, change = (f: RepeatFile) => f): string => {
+  const file = (label: string, ...rows: EvalRecord[]): RepeatFile => ({ label, git_sha: "s", dirty: false, times: 1, tests: aggregate(rows) });
+  const printed = (a: RepeatFile, b: RepeatFile): string => {
     const said: string[] = [];
     vi.spyOn(console, "log").mockImplementation((line) => void said.push(plain(String(line))));
-    const file = (r: EvalRecord): RepeatFile => ({ label: "l", git_sha: "s", dirty: false, times: 1, tests: aggregate([r]) });
-    printDelta(change(file(a)), change(file(b)));
+    printDelta(a, b);
     return said.join("\n");
   };
+  const print = (a: EvalRecord, b: EvalRecord, change = (f: RepeatFile) => f): string => printed(change(file("l", a)), change(file("l", b)));
   afterEach(() => void vi.restoreAllMocks());
 
   test("gives no difference between series that do not compare", () => {
@@ -196,6 +197,33 @@ describe("eval:delta", () => {
     const out = print(row(false), row(true, { skill_listing_id: "bbb" }));
     expect(out).toContain("another list of skills, both complete");
     expect(out).toMatch(/Δ\s+\+100/);
+  });
+
+  const at = (drive: string, outcome: boolean, name = "case") => row(outcome, { nodeid: `${drive}:/r/x.eval.ts > agent:x > ${name}` });
+
+  test("compares a test with itself, whichever drive letter each series was run under", () => {
+    const same = print(at("E", false), at("E", true));
+    expect(same).toMatch(/Δ\s+\+100/);
+    for (const [a, b] of [["E", "e"], ["e", "E"], ["e", "e"]]) expect(print(at(a, false), at(b, true))).toBe(same);
+    expect(print(at("E", false), at("e", true, "Case")).match(/Δ\s+\S+/g)).toEqual(Array(4).fill("Δ  n/a")); // another test
+  });
+
+  test("gives no number for a test that a series has under both letters, and compares the others as before", () => {
+    const [one, two] = [[at("E", false)], [at("E", true), at("e", false)]];
+    const others = [[at("E", false, "a"), at("e", true, "z")], [at("e", true, "a"), at("E", true, "z")]];
+    const alone = printed(file("before", ...others[0]), file("after", ...others[1]));
+    expect(alone).toMatch(/Δ\s+\+100/);
+    for (const [a, b, where] of [
+      [two, one, "series A (before)"], [one, two, "series B (after)"], [two, two, "series A (before) and series B (after)"],
+      [two, [], "series A (before)"], [[], two, "series B (after)"],
+    ] as const) {
+      const orders = [[a, b], [[...a].reverse(), b], [a, [...b].reverse()]];
+      const outs = orders.map(([x, y]) => printed(file("before", ...x, ...others[0]), file("after", ...others[1], ...y)));
+      expect(new Set(outs).size).toBe(1);
+      const said = `\n  case\n      not comparable: two results of this test, under e: and E:, in ${where}`;
+      expect(outs[0].split(said)).toHaveLength(2);
+      expect(outs[0].replace(`${said}\n`, "")).toBe(alone); // the reason is all that is said of it
+    }
   });
 
   test("a series saved before the field compares in the skill tier only", () => {

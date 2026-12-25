@@ -270,6 +270,10 @@ is always safe.
   `EVAL_RUN_ID`, which puts everything you start with it under one name. A case that then has several rows has no
   single outcome: `eval:compare` lists it with its counts and compares it with nothing.
 
+**Which test is it of.** `nodeid` begins with the absolute path of the file, and its drive letter is written as the shell
+had it. So `eval:compare`, `eval:delta`, the activation summary and the floor take `e:/…` and `E:/…` for one test (`testId`
+in `src/records/stats.ts`). Paths or names that differ in anything else are different tests.
+
 A reply never overwrites another: when `outputs/<run_id>/` already has a file of that name, the next one gets `-2`,
 `-3`. `output_file` of a row says which one is its own. `src/ledgers.test.ts` checks all of this with real vitest
 processes at the same time, no model.
