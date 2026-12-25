@@ -185,6 +185,84 @@ const shortNode = (nodeid: string, label: string) => {
   return `${file} > ${label}`;
 };
 
+/**
+ * What the output calls each of these cases (id → label): file and label, as everywhere. Where two would have one name, as
+ * much of the id as tells them apart: the suite and the test, then one folder after the other. The whole id is the last
+ * resort, and unique.
+ */
+function namesOf(cases: Map<string, string>): Map<string, string> {
+  const left = [...cases].map(([id, label]) => {
+    const folders = [...id.split(" > ")[0].matchAll(/[\\/]/g)].map((m) => id.slice(m.index + 1)).reverse();
+    return { id, names: [shortNode(id, label), ...folders, id] };
+  });
+  for (;;) {
+    const uses = new Map<string, number>();
+    for (const { names } of left) uses.set(names[0], (uses.get(names[0]) ?? 0) + 1);
+    const clashing = left.filter(({ names }) => uses.get(names[0])! > 1 && names.length > 1);
+    if (!clashing.length) return new Map(left.map(({ id, names }) => [id, names[0]]));
+    clashing.forEach(({ names }) => names.shift());
+  }
+}
+
+/** A bare word such as `opus`. Which model it stood for was up to the CLI of that day, and the row does not say. */
+const ALIAS = /^[a-z]+(\[\w+\])?$/i;
+
+/**
+ * The models a row names: those that answered, where the run left evidence of it, else the one asked for. An empty name stays
+ * in the list: evidence that is blank or has a gap is not made whole by what was asked for, nor by the rest of the list.
+ */
+const modelsOf = (r: EvalRecord): string[] => [...new Set((r.model_used ?? r.model ?? "").split(",").map((m) => m.trim()))].sort();
+
+/**
+ * Do two results come from the same model? `unknown` is an answer of its own: a row that names no model, an alias or
+ * several models proves neither. Without `model_used` the full ID that was asked for is taken for the model, as older rows
+ * have nothing else. The API may add a date to a name: the name without one is the same model, another date is not.
+ */
+export function modelMatch(a: EvalRecord, b: EvalRecord): "same" | "different" | "unknown" {
+  const [x, y] = [a, b].map((r) => {
+    const names = modelsOf(r);
+    return names.length === 1 && !ALIAS.test(names[0]) ? names[0] : undefined; // "" is no name either
+  });
+  if (!x || !y) return "unknown";
+  const undated = (name: string) => name.replace(/-\d{8}$/, "");
+  return x === y || undated(x) === y || x === undated(y) ? "same" : "different";
+}
+
+/**
+ * What is to be said of the models behind the results that are compared: the cases with one scored row in either run, and
+ * no others. A run has no single model (activation cases have their own), so the models of two runs say nothing here.
+ * Every shared case is looked at and not the flips alone, since "no flip" between two models is no news about the change
+ * either. `marks` and `names` are for the lines of the flips, where a case is called as in the warnings; `compared` is the
+ * number of shared cases.
+ */
+export function reportModels(a: Run, b: Run): { compared: number; lines: string[]; marks: Map<string, string>; names: Map<string, string> } {
+  const results = (run: Run) => new Map(run.rows.map((r) => [caseOf(r), r] as const).filter(([id]) => run.outcomes.has(id)));
+  const [ra, rb] = [results(a), results(b)];
+  const shared = [...ra.keys()].filter((id) => rb.has(id)).sort();
+  const names = namesOf(new Map(shared.map((id) => [id, b.labels.get(id)!])));
+  const [lines, marks] = [[] as string[], new Map<string, string>()];
+  if (!shared.length) lines.push(`${DIM}note: no case has a result in both runs, so nothing is compared here.${RESET}`);
+  const shown = (r: EvalRecord) => modelsOf(r).map((m) => (ALIAS.test(m) ? `alias ${m}` : m || "not recorded")).join(" + ");
+  for (const [kind, head, tail, mark] of [
+    ["different", "different models for", "Model differences may affect these results; the effect of the evaluated change cannot be isolated.", "different models"],
+    ["unknown", "model identity could not be established for", "Model comparability is unconfirmed.", "model unconfirmed"],
+  ] as const) {
+    const ids = shared.filter((id) => modelMatch(ra.get(id)!, rb.get(id)!) === kind);
+    if (!ids.length) continue;
+    const pairs = new Map<string, number>();
+    for (const id of ids) {
+      const pair = `${shown(ra.get(id)!)} vs ${shown(rb.get(id)!)}`;
+      pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+      marks.set(id, ` ${YELLOW}[${mark}: ${pair}]${RESET}`);
+    }
+    const which = [...pairs].sort().map(([pair, n]) => (pairs.size > 1 ? `${pair}: ${n}` : pair)).join("; ");
+    lines.push(`${YELLOW}warning: ${head} ${ids.length} of ${shared.length} shared case(s) (${which}). ${tail}${RESET}`);
+    // Named only where the others are not concerned.
+    if (ids.length < shared.length) lines.push(...ids.map((id) => `${DIM}   ~ ${names.get(id)}${RESET}`));
+  }
+  return { compared: shared.length, lines, marks, names };
+}
+
 const shaOf = (r: Run) => [...r.shas].join(",") + (r.dirty ? "-dirty" : "");
 
 /** What is to be said of the cases of one run that have no single score. Nothing when each has one. */
@@ -263,8 +341,8 @@ export function main(args = process.argv.slice(2)): void {
   }
   const [a, b] = ids.map((id) => runs.get(id)!);
 
-  console.log(`A ${ids[0]}  sha ${shaOf(a)}  ${[...a.models].join(",")}`);
-  console.log(`B ${ids[1]}  sha ${shaOf(b)}  ${[...b.models].join(",")}`);
+  console.log(`A ${ids[0]}  sha ${shaOf(a)}  ${[...a.models].sort().join(",")}`);
+  console.log(`B ${ids[1]}  sha ${shaOf(b)}  ${[...b.models].sort().join(",")}`);
   const samePlugins = [...a.plugins].join(",") === [...b.plugins].join(",");
   if (!samePlugins) {
     console.log(`${DIM}plugins under test: ${[...a.plugins].join(",") || "not recorded"} vs ${[...b.plugins].join(",") || "not recorded"}${RESET}`);
@@ -272,15 +350,10 @@ export function main(args = process.argv.slice(2)): void {
   if ([...a.shas].join(",") === [...b.shas].join(",") && samePlugins) {
     console.log(`${DIM}note: same git sha — differences are run-to-run noise, not a version change.${RESET}`);
   }
-  // A model switch restarts every pooled statistic, so a cross-model diff measures the model rather
-  // than the change. Same trap the activation floor and summary already guard against.
-  const sameModel = [...a.models].join(",") === [...b.models].join(",");
-  if (!sameModel) {
-    console.log(
-      `${YELLOW}warning: different models (${[...a.models].join(",") || "?"} vs ` +
-        `${[...b.models].join(",") || "?"}) — this diff measures the model, not the change.${RESET}`,
-    );
-  }
+  // Two results of two models may differ because of the model, and nothing here can tell that from the effect of the
+  // change. Same trap the activation floor and summary already guard against.
+  const models = reportModels(a, b);
+  models.lines.forEach((l) => console.log(l));
   // Reasoning effort is the same trap wearing different clothes, and it is worse in one way: nothing
   // else in the output hints at it, and the two series can share a model AND a sha while measuring
   // different amounts of thinking. "default" is a row taken before EVAL_EFFORT existed.
@@ -335,14 +408,13 @@ export function main(args = process.argv.slice(2)): void {
     const ob = b.outcomes.get(node)!;
     if (oa === ob) continue;
 
-    const label = b.labels.get(node) ?? a.labels.get(node) ?? node;
     // The norm is that of B's row, since B is the run being judged; an outcome means there is exactly one. When the
-    // two runs used different models the comparison is suspect anyway and the warning above says so.
+    // two results come from different models, or it is not known whether they do, the line says so.
     const lt = lifetime(records, b.rows.find((r) => caseOf(r) === node)!);
     const pct = lt.total ? `${lt.passed}/${lt.total} ${Math.round(lt.rate * 100)}%` : "unknown, no comparable rows";
     const bFailedToRun = b.failedToRun.has(node);
     const why = bFailedToRun ? `${DIM} [session errored, not a bad answer]${RESET}` : "";
-    const line = `${shortNode(node, label)}  ${DIM}lifetime ${pct}${RESET}${why}`;
+    const line = `${models.names.get(node)}  ${DIM}lifetime ${pct}${RESET}${why}${models.marks.get(node) ?? ""}`;
 
     const verdict = classifyFlip(ob, lt, bFailedToRun);
     if (verdict === "regressed") lost.push(`- ${line}`);
@@ -366,7 +438,8 @@ export function main(args = process.argv.slice(2)): void {
     );
     unstable.forEach((n) => console.log(`   ${DIM}${n}${RESET}`));
   }
-  if (!gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
+  // Where nothing is compared "no flips" would read like a result; the note above says what is the case.
+  if (models.compared && !gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
 
   for (const [id, run] of [[ids[0], a], [ids[1], b]] as const) {
     reportUnscored(id, run.rows, run.repeated, history.filter((h) => h.run_id === id)).forEach((l) => console.log(l));

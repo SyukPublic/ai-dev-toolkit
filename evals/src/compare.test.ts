@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { classifyFlip, lifetime, loadRuns, reportUnscored } from "./compare.js";
+import { classifyFlip, lifetime, loadRuns, modelMatch, reportModels, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -190,5 +190,169 @@ describe("loadRuns", () => {
     const content = [row({ nodeid: "f > skill:x > a", label: "a [treatment]" }), row({ nodeid: "f > skill:x > a", label: "a [control]", outcome: false })];
     expect(content.map((r) => lifetime(content, r))).toEqual([lt(1, 1), lt(0, 1)]);
     expect(run.repeated.size).toBe(0);
+  });
+});
+
+describe("modelMatch", () => {
+  const [haiku, sonnet] = ["claude-haiku-4-5", "claude-sonnet-5"];
+  it.each<[string, Partial<EvalRecord>, Partial<EvalRecord>, "same" | "different" | "unknown"]>([
+    ["one model asked for", { model: haiku }, { model: haiku }, "same"],
+    ["two models asked for", { model: haiku }, { model: sonnet }, "different"],
+    ["no model in either row", {}, {}, "unknown"],
+    ["no model in one row", { model: haiku }, {}, "unknown"],
+    ["one model asked for, another one answered", { model: haiku, model_used: sonnet }, { model: haiku }, "different"],
+    ["two models asked for, one answered both", { model: haiku, model_used: sonnet }, { model: sonnet }, "same"],
+    ["a model that answered where none is recorded as asked for", { model_used: haiku }, { model: haiku }, "same"],
+    ["the date that the API adds", { model: haiku, model_used: `${haiku}-20251001` }, { model: haiku }, "same"],
+    ["two dates of one model", { model: `${haiku}-20251001` }, { model: `${haiku}-20260101` }, "different"],
+    ["an alias and a model", { model: "opus" }, { model: "claude-opus-5" }, "unknown"],
+    ["an alias twice", { model: "opus" }, { model: "opus" }, "unknown"],
+    ["an alias with a context size", { model: "sonnet[1m]" }, { model: sonnet }, "unknown"],
+    ["an alias of which the answer is recorded", { model: "opus", model_used: "claude-opus-5" }, { model: "claude-opus-5" }, "same"],
+    ["an alias in the place of the model that answered", { model: "claude-opus-5", model_used: "opus" }, { model: "claude-opus-5" }, "unknown"],
+    ["evidence that names nobody", { model: haiku, model_used: "" }, { model: haiku }, "unknown"],
+    ["blank evidence", { model: haiku, model_used: "  " }, { model: haiku }, "unknown"],
+    ["blank evidence twice", { model: haiku, model_used: " " }, { model: haiku, model_used: "\t" }, "unknown"],
+    ["evidence with a gap", { model_used: `${haiku}, ` }, { model: haiku }, "unknown"],
+    ["an alias with a space after it", { model: "opus " }, { model: "claude-opus-5" }, "unknown"],
+    ["an alias with a capital", { model: "Opus" }, { model: "claude-opus-5" }, "unknown"],
+    ["spaces around a model", { model_used: ` ${haiku} ` }, { model: haiku }, "same"],
+    ["one model that answered, named twice", { model_used: `${haiku},${haiku}` }, { model: haiku }, "same"],
+    ["a full ID in other letters", { model: "Claude-Haiku-4-5" }, { model: haiku }, "different"],
+    ["several without a space between them, and one of them", { model_used: `${haiku},${sonnet}` }, { model: haiku }, "unknown"],
+    ["the same several without a space between them", { model_used: `${haiku},${sonnet}` }, { model_used: `${haiku},${sonnet}` }, "unknown"],
+    ["several that answered one of the two", { model: haiku, model_used: `${haiku}, ${sonnet}` }, { model: haiku }, "unknown"],
+    ["the same several that answered both", { model_used: `${haiku}, ${sonnet}` }, { model_used: `${sonnet}, ${haiku}` }, "unknown"],
+    ["other several that answered each", { model_used: `${haiku}, ${sonnet}` }, { model_used: `${haiku}, claude-opus-5` }, "unknown"],
+  ])("%s", (_, a, b, expected) => {
+    const row = (over: Partial<EvalRecord>) => ({ nodeid: "x", ...over }) as EvalRecord;
+    expect(modelMatch(row(a), row(b))).toBe(expected);
+    expect(modelMatch(row(b), row(a))).toBe(expected);
+  });
+});
+
+describe("reportModels", () => {
+  type Row = [name: string, model?: string, over?: Partial<EvalRecord>];
+  const plain = (lines: string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  const report = (a: Row[], b: Row[], mix = (rows: EvalRecord[]) => rows) => {
+    const rows = ([["A", a], ["B", b]] as const).flatMap(([run_id, list]) =>
+      list.map(([label, model, over]) => ({ run_id, nodeid: `E:/repo/evals/p/x.eval.ts > skill:x > ${label}`, label, model, outcome: true, ...over }) as EvalRecord));
+    const runs = loadRuns(mix(rows));
+    const { compared, lines, marks } = reportModels(runs.get("A")!, runs.get("B")!);
+    return { compared, lines: plain(lines), marks: [...marks].map(([id, m]) => id.split(" > ").at(-1) + plain([m])[0]).sort() };
+  };
+  const nothing = (compared: number) => ({ compared, lines: [], marks: [] });
+  const failed = { outcome: undefined, judge_error: "no reply" } as Partial<EvalRecord>;
+  const MAY = "Model differences may affect these results; the effect of the evaluated change cannot be isolated.";
+  const UNKNOWN = "warning: model identity could not be established for";
+
+  it("says nothing when every shared case has one model, whatever the order and the other cases", () => {
+    expect(report([["c", "m-1"], ["d", "z-1"]], [["d", "z-1"], ["c", "m-1"]])).toEqual(nothing(2));
+    expect(report([["c", "m-1"], ["only in A", "z-1"]], [["c", "m-1"], ["only in B", "y-1"]])).toEqual(nothing(1));
+    expect(report([["c", "m-1"], ["twice", "z-1"], ["twice", "y-1"]], [["c", "m-1"], ["twice", "m-1"]])).toEqual(nothing(1));
+    expect(report([["c", "m-1"], ["judge", "z-1", failed]], [["c", "m-1"], ["judge", "m-1"]])).toEqual(nothing(1));
+    expect(report([["c", "m-1"], ["measured", "z-1", { measurement_error: "timeout" }]], [["c", "m-1"], ["measured", "m-1"]])).toEqual(nothing(1));
+  });
+
+  it("finds the cases that changed places between the models of two runs", () => {
+    expect(report([["c", "m-1"], ["d", "z-1"]], [["d", "m-1"], ["c", "z-1"]])).toEqual({
+      compared: 2,
+      lines: [`warning: different models for 2 of 2 shared case(s) (m-1 vs z-1: 1; z-1 vs m-1: 1). ${MAY}`],
+      marks: ["c [different models: m-1 vs z-1]", "d [different models: z-1 vs m-1]"],
+    });
+  });
+
+  it("names the cases concerned when the others are not", () => {
+    expect(report([["c", "m-1"], ["d", "m-1"], ["e", "m-1"], ["only in A", "m-1"]], [["e", "z-1"], ["d", "m-1"], ["c", "z-1"]])).toEqual({
+      compared: 3,
+      lines: [`warning: different models for 2 of 3 shared case(s) (m-1 vs z-1). ${MAY}`, "   ~ x.eval.ts > c", "   ~ x.eval.ts > e"],
+      marks: ["c [different models: m-1 vs z-1]", "e [different models: m-1 vs z-1]"],
+    });
+  });
+
+  it("takes a model that is not known for neither the same nor another", () => {
+    expect(report([["c"]], [["c"]]).lines).toEqual([`${UNKNOWN} 1 of 1 shared case(s) (not recorded vs not recorded). Model comparability is unconfirmed.`]);
+    expect(report([["c"]], [["c", "m-1"]]).marks).toEqual(["c [model unconfirmed: not recorded vs m-1]"]);
+    expect(report([["c", "m-1"]], [["c", "opus"]]).marks).toEqual(["c [model unconfirmed: m-1 vs alias opus]"]);
+    expect(report([["c", "m-1", { model_used: "z-1, m-1" }]], [["c", "m-1"]]).marks).toEqual(["c [model unconfirmed: m-1 + z-1 vs m-1]"]);
+  });
+
+  it("counts and marks each state by itself where all three meet", () => {
+    const a: Row[] = [["same 1", "m-1"], ["other 1", "m-1"], ["none"], ["same 2", "z-1"], ["other 2", "z-1"], ["alias", "opus"], ["same 3", "y-1"], ["several", "m-1", { model_used: "m-1, z-1" }], ["other 3", "m-1"]];
+    const b: Row[] = [["several", "m-1"], ["other 3", "z-1"], ["alias", "z-1"], ["same 3", "y-1"], ["other 2", "m-1"], ["same 1", "m-1"], ["none"], ["other 1", "z-1"], ["same 2", "z-1"]];
+    expect(report(a, b)).toEqual({
+      compared: 9,
+      lines: [
+        `warning: different models for 3 of 9 shared case(s) (m-1 vs z-1: 2; z-1 vs m-1: 1). ${MAY}`,
+        ...["other 1", "other 2", "other 3"].map((c) => `   ~ x.eval.ts > ${c}`),
+        `${UNKNOWN} 3 of 9 shared case(s) (alias opus vs z-1: 1; m-1 + z-1 vs m-1: 1; not recorded vs not recorded: 1). Model comparability is unconfirmed.`,
+        ...["alias", "none", "several"].map((c) => `   ~ x.eval.ts > ${c}`),
+      ],
+      marks: [
+        "alias [model unconfirmed: alias opus vs z-1]",
+        "none [model unconfirmed: not recorded vs not recorded]",
+        "other 1 [different models: m-1 vs z-1]",
+        "other 2 [different models: z-1 vs m-1]",
+        "other 3 [different models: m-1 vs z-1]",
+        "several [model unconfirmed: m-1 + z-1 vs m-1]",
+      ],
+    });
+    // The number of one state does not move with that of another.
+    const without = (state: string) => report(...([a, b].map((rows) => rows.filter(([label]) => !label.startsWith(state))) as [Row[], Row[]])).lines.join("\n");
+    expect(without("other")).toMatch(/^warning: model identity could not be established for 3 of 6 /);
+    expect(without("same")).toMatch(/different models for 3 of 6 [^]*could not be established for 3 of 6 /);
+    expect(without("none")).toMatch(/different models for 3 of 8 [^]*could not be established for 2 of 8 /);
+  });
+
+  it("shows what a row says of its models, however it is written", () => {
+    const mark = (over: Partial<EvalRecord>) => report([["c", "m-1", over]], [["c", "m-1"]]).marks;
+    expect(mark({ model_used: "z-1,m-1" })).toEqual(["c [model unconfirmed: m-1 + z-1 vs m-1]"]);
+    expect(mark({ model_used: " " })).toEqual(["c [model unconfirmed: not recorded vs m-1]"]);
+    expect(mark({ model_used: "m-1," })).toEqual(["c [model unconfirmed: not recorded + m-1 vs m-1]"]);
+    expect(mark({ model_used: "opus " })).toEqual(["c [model unconfirmed: alias opus vs m-1]"]);
+  });
+
+  it.each<[string, [id: string, label: string][], string[]]>([
+    ["file and label, where that is enough", [["p/x.eval.ts > skill:p > c", "c"], ["p/x.eval.ts > skill:p > d", "d"], ["q/y.eval.ts > skill:q > c", "c"]], ["x.eval.ts > c", "x.eval.ts > d", "y.eval.ts > c"]],
+    ["two suites of one file", [["p/x.eval.ts > skill:p > c", "c"], ["p/x.eval.ts > retrieval:p > c", "c"]], ["x.eval.ts > skill:p > c", "x.eval.ts > retrieval:p > c"]],
+    ["two folders and two suites", [["p/x.eval.ts > skill:p > c", "c"], ["q/x.eval.ts > skill:q > c", "c"]], ["x.eval.ts > skill:p > c", "x.eval.ts > skill:q > c"]],
+    ["two folders and one name of a suite", [["p/x.eval.ts > skill:x > c", "c"], ["q/x.eval.ts > skill:x > c", "c"]], ["p/x.eval.ts > skill:x > c", "q/x.eval.ts > skill:x > c"]],
+    ["folders that differ further up", [["p/s/x/x.eval.ts > skill:x > c", "c"], ["q/s/x/x.eval.ts > skill:x > c", "c"]], ["p/s/x/x.eval.ts > skill:x > c", "q/s/x/x.eval.ts > skill:x > c"]],
+    ["one path inside the other", [["x.eval.ts > skill:x > c", "c"], ["p/x.eval.ts > skill:x > c", "c"]], ["evals/x.eval.ts > skill:x > c", "p/x.eval.ts > skill:x > c"]],
+    ["one label of two tests", [["p/x.eval.ts > skill:p > first", "c"], ["p/x.eval.ts > skill:p > second", "c"]], ["x.eval.ts > skill:p > first", "x.eval.ts > skill:p > second"]],
+    ["the arms of two contrast cases", [["p/x.eval.ts > skill:p > c", "c [control]"], ["p/x.eval.ts > agent:p > c", "c [control]"], ["p/x.eval.ts > agent:p > c", "c [treatment]"]], ["x.eval.ts > skill:p > c [control]", "x.eval.ts > agent:p > c [control]", "x.eval.ts > c [treatment]"]],
+    ["a longer name that is the short one of a third", [["p/x.eval.ts > skill:p > c", "c"], ["q/x.eval.ts > skill:q > c", "c"], ["r/x.eval.ts > skill:r > d", "skill:p > c"]], ["p/x.eval.ts > skill:p > c", "x.eval.ts > skill:q > c", "x.eval.ts > skill:r > d"]],
+  ])("gives each shared case a name of its own: %s", (_, cases, expected) => {
+    for (const [root, list] of [["E:/repo/evals/", cases], ["E:/repo/evals/", [...cases].reverse()], ["E:\\repo\\evals\\", cases]] as const) {
+      const at = (id: string) => (root.includes("\\") ? id.replaceAll("/", "\\") : id);
+      const rows = ["A", "B"].flatMap((run_id) => list.map(([id, label]) => ({ run_id, nodeid: root + at(id), label, model: "m-1", outcome: true }) as EvalRecord));
+      const runs = loadRuns(rows);
+      const { names } = reportModels(runs.get("A")!, runs.get("B")!);
+      expect(new Set(names.values()).size).toBe(cases.length);
+      expect([...names.values()].sort()).toEqual(expected.map(at).sort());
+    }
+  });
+
+  it("keeps the two arms of a contrast case apart", () => {
+    const [m, z]: Row[][] = ["m-1", "z-1"].map((model) => [["c [treatment]", "m-1"], ["c [control]", model]]);
+    const oneTest = (rows: EvalRecord[]) => rows.map((r) => ({ ...r, nodeid: r.nodeid.replace(/ \[\w+\]$/, "") }));
+    expect(report(z, [...z].reverse(), oneTest)).toEqual(nothing(2));
+    expect(report(z, m, oneTest).marks).toEqual(["c [control] [different models: z-1 vs m-1]"]);
+  });
+
+  it("says when nothing is compared, and claims no difference then", () => {
+    const none = { compared: 0, lines: ["note: no case has a result in both runs, so nothing is compared here."], marks: [] };
+    expect(report([["c", "m-1"]], [["d", "z-1"]])).toEqual(none);
+    expect(report([["c", "m-1", failed]], [["c", "z-1"]])).toEqual(none);
+  });
+
+  it("says the same whatever the order of the rows, and the reverse for the reverse", () => {
+    const a: Row[] = [["c", "m-1"], ["d", "z-1"], ["e"], ["f", "y-1"], ["g", "m-1"]];
+    const b: Row[] = [["c", "z-1"], ["d", "m-1"], ["e", "m-1"], ["f", "y-1"], ["g", "z-1"]];
+    const said = report(a, b);
+    expect(said.lines[0]).toContain("different models for 3 of 5 shared case(s) (m-1 vs z-1: 2; z-1 vs m-1: 1)");
+    expect(report(a, b, (rows) => [...rows].reverse())).toEqual(said);
+    expect(report(a, b, (rows) => rows.filter((_, i) => i % 2).concat(rows.filter((_, i) => i % 2 === 0)))).toEqual(said);
+    expect(report(b, a).lines[0]).toContain("different models for 3 of 5 shared case(s) (m-1 vs z-1: 1; z-1 vs m-1: 2)");
   });
 });

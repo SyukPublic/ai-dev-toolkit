@@ -2,7 +2,7 @@
  * `eval:compare` beside a run that is still writing. The other process is made to finish exactly between the two reads,
  * so nothing here depends on timing: the first read of a ledger, whichever it is, is followed by its last writes.
  * And what the whole command says of one test whose rows were written under two drive letters, or that ran at several
- * models, configurations or effort levels.
+ * models, configurations or effort levels, and what it says of the models behind the results.
  */
 
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -141,4 +141,90 @@ test("a flip with the artifact is judged without the baseline runs, and one of t
   const across = compare(`${name} 9`, `${name} 1 base`);
   expect(across).toContain("regressed (pass→fail): 0");
   expect(across).toContain("lifetime 1/11 9%");
+});
+
+test("a flip between two models is marked, and stays what it was", () => {
+  const name = "moved to z";
+  const rows = series(name, "z-1", true);
+  const beside = (run_id: string) => ({ ...rows[0], run_id, model: "m-1", nodeid: `${rows[0].nodeid} beside`, label: `${name} beside` });
+  write("records", ...rows, { ...rows[0], run_id: `${name} A`, model: "m-1" }, beside(`${name} A`), { ...rows[0], run_id: `${name} B`, outcome: false }, beside(`${name} B`));
+  const said = compare(`${name} A`, `${name} B`);
+  expect(said).toContain(`A ${name} A  sha s  m-1\nB ${name} B  sha s  m-1,z-1\n`);
+  expect(said).toContain(
+    "warning: different models for 1 of 2 shared case(s) (m-1 vs z-1). Model differences may affect these results; " +
+      `the effect of the evaluated change cannot be isolated.\n   ~ x.eval.ts > ${name}\n`,
+  );
+  expect(said).toContain(`regressed (pass→fail): 1\n   - x.eval.ts > ${name}  lifetime 10/11 91% [different models: m-1 vs z-1]`);
+  expect(compare(`${name} 9`, `${name} B`)).toContain(`regressed (pass→fail): 1\n   - x.eval.ts > ${name}  lifetime 10/11 91%\n`);
+  const back = compare(`${name} B`, `${name} A`);
+  expect(back).toContain("(z-1 vs m-1)");
+  expect(back).toContain("lifetime 1/1 100% [different models: z-1 vs m-1]");
+});
+
+test("flips at the same model, at another and at one not known are told apart, whatever the order of the rows", () => {
+  const said = [false, true].map((reversed) => {
+    const name = `three states ${reversed}`;
+    const run = (id: string, outcome: boolean, models: Record<string, string | undefined>) =>
+      Object.entries(models).map(([label, model]) => ({ ...series(`${name} ${label}`, "z-1", outcome)[0], run_id: `${name} ${id}`, model }));
+    const rows = [
+      ...["other", "same", "unnamed"].flatMap((label) => series(`${name} ${label}`, "z-1", true)),
+      ...run("A", true, { other: "m-1", same: "z-1", unnamed: undefined }),
+      ...run("B", false, { same: "z-1", unnamed: "z-1", other: "z-1" }),
+    ];
+    write("records", ...(reversed ? rows.reverse() : rows));
+    return compare(`${name} A`, `${name} B`).replaceAll(name, "3");
+  });
+  expect(said[1]).toBe(said[0]);
+  expect(said[0]).toMatch(/different models for 1 of 3 shared case\(s\) \(m-1 vs z-1\)\..*\n {3}~ x\.eval\.ts > 3 other\nwarning/);
+  expect(said[0]).toMatch(/could not be established for 1 of 3 shared case\(s\) \(not recorded vs z-1\)\..*\n {3}~ x\.eval\.ts > 3 unnamed\n\n/);
+  expect(said[0]).toContain(
+    "regressed (pass→fail): 3\n" +
+      "   - x.eval.ts > 3 other  lifetime 10/11 91% [different models: m-1 vs z-1]\n" +
+      "   - x.eval.ts > 3 same  lifetime 11/12 92%\n" +
+      "   - x.eval.ts > 3 unnamed  lifetime 10/11 91% [model unconfirmed: not recorded vs z-1]\n",
+  );
+});
+
+test("two cases of one file name and label are told apart in the warnings and at their flips", () => {
+  const [name, tests] = ["same name", { p: "plugins/p/x.eval.ts > skill:p", q: "plugins/q/x.eval.ts > skill:q" }];
+  const run = (id: string, outcome: boolean, models: { p?: string; q?: string }) =>
+    (["p", "q"] as const).map((t) => ({ ...series(name, "", outcome)[0], run_id: `${name} ${id}`, model: models[t], nodeid: `E:/repo/evals/${tests[t]} > ${name}` }));
+  const [both, moved] = [{ p: "m-1", q: "m-1" }, { p: "m-1", q: "z-1" }];
+  const runs = {
+    A: run("A", true, both), P: run("P", false, { p: "z-1", q: "m-1" }), Q: run("Q", false, moved), U: run("U", false, { p: "z-1" }),
+    calmP: run("calmP", true, { p: "z-1", q: "m-1" }), calmQ: run("calmQ", true, moved), // the same without a flip
+  };
+  const said = [false, true].map((reversed) => {
+    write("records", ...Object.values(runs).flatMap((rows) => (reversed ? [...rows].reverse() : rows)).map((r) => ({ ...r, run_id: `${r.run_id} ${reversed}` })));
+    return ["P", "Q", "U", "calmP", "calmQ"].map((id) => compare(`${name} A ${reversed}`, `${name} ${id} ${reversed}`).replaceAll(` ${reversed}`, "").replaceAll(`${name} ${id}`, "run"));
+  });
+  // The lifetime counts what the ledger holds by then, which is more in the second round.
+  const lines = said.map((texts) => texts.map((s) => s.replace(/lifetime \S+ \S+/g, "lifetime")));
+  expect(lines[1]).toEqual(lines[0]);
+  const [p, q, unknown, calmP, calmQ] = lines[0];
+  expect(p).toContain("1 of 2 shared case(s) (m-1 vs z-1). Model differences");
+  expect(p).toContain("\n   ~ x.eval.ts > skill:p > same name\n");
+  expect(p).toContain("   - x.eval.ts > skill:p > same name  lifetime [different models: m-1 vs z-1]\n   - x.eval.ts > skill:q > same name  lifetime\n");
+  expect(q).toContain("\n   ~ x.eval.ts > skill:q > same name\n");
+  expect(q).toContain("   - x.eval.ts > skill:p > same name  lifetime\n   - x.eval.ts > skill:q > same name  lifetime [different models: m-1 vs z-1]\n");
+  expect(calmP).toContain("\n   ~ x.eval.ts > skill:p > same name\n");
+  expect(calmQ).toBe(calmP.replace("~ x.eval.ts > skill:p", "~ x.eval.ts > skill:q")); // the name is all that tells them apart
+  expect(unknown).toMatch(/different models for 1 of 2 .*\n {3}~ x\.eval\.ts > skill:p > same name\n.*could not be established for 1 of 2 .*\n {3}~ x\.eval\.ts > skill:q > same name\n/);
+  expect(unknown).toContain("skill:p > same name  lifetime [different models: m-1 vs z-1]\n   - x.eval.ts > skill:q > same name  lifetime [model unconfirmed: m-1 vs not recorded]\n");
+});
+
+test("another model is said also when nothing flipped, and runs that share no result have no flips to speak of", () => {
+  const name = "no flip";
+  const row = series(name, "m-1", true)[0];
+  const elsewhere = { ...row, model: "z-1", nodeid: `${row.nodeid} other` };
+  write("records", { ...row, run_id: `${name} A` }, { ...row, run_id: `${name} B`, model: "z-1" }, { ...elsewhere, run_id: `${name} C` });
+  write("records", { ...row, run_id: `${name} D`, outcome: undefined, judge_error: "no reply" }, { ...elsewhere, run_id: `${name} D` });
+  const said = compare(`${name} A`, `${name} B`);
+  expect(said).toContain("warning: different models for 1 of 1 shared case(s) (m-1 vs z-1).");
+  expect(said).toContain("(no flips between these runs)");
+  for (const [a, b] of [["A", "C"], ["C", "A"], ["A", "D"], ["D", "A"]]) {
+    const apart = compare(`${name} ${a}`, `${name} ${b}`);
+    expect(apart).toContain("note: no case has a result in both runs, so nothing is compared here.");
+    expect(apart).not.toMatch(/warning:|no flips/);
+  }
 });
