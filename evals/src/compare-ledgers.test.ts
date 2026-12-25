@@ -2,7 +2,7 @@
  * `eval:compare` beside a run that is still writing. The other process is made to finish exactly between the two reads,
  * so nothing here depends on timing: the first read of a ledger, whichever it is, is followed by its last writes.
  * And what the whole command says of one test whose rows were written under two drive letters, or that ran at several
- * models, configurations or effort levels, and what it says of the models behind the results.
+ * models, configurations or effort levels or with several skill payloads, and what it says of the models behind the results.
  */
 
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -31,7 +31,7 @@ let evals = "";
 let main: (args: string[]) => void;
 const FILE = "plugins/p/x.eval.ts";
 const write = (ledger: string, ...rows: object[]) =>
-  rows.forEach((r) => appendFileSync(join(dir, `${ledger}.jsonl`), `${JSON.stringify({ run_id: "r", invocation_id: "i", git_sha: "s", ...r })}\n`));
+  rows.forEach((r) => appendFileSync(join(dir, `${ledger}.jsonl`), `${JSON.stringify({ run_id: "r", invocation_id: "i", git_sha: "s", skill_refs: false, ...r })}\n`));
 const record = (name: string) => ({ nodeid: `${evals}/${FILE} > skill:x > ${name}`, label: name, outcome: true, history: true });
 const seen = (name: string) => ({ nodeid: `${FILE} > skill:x > ${name}`, outcome: "pass", leaves_record: true });
 const compare = (...ids: string[]): string => {
@@ -227,4 +227,32 @@ test("another model is said also when nothing flipped, and runs that share no re
     expect(apart).toContain("note: no case has a result in both runs, so nothing is compared here.");
     expect(apart).not.toMatch(/warning:|no flips/);
   }
+});
+
+const [REFS, ALONE] = [{ skill_refs: true, skill_ref_files: 3 }, { skill_refs: false, skill_ref_files: 3 }];
+
+test("a flip is judged by the runs with the payload of its own row", () => {
+  const name = "two kinds";
+  const [refs, alone] = [series(name, "m-1", false, REFS), series(name, "m-1", true, ALONE).map((r) => ({ ...r, run_id: `${r.run_id} alone` }))];
+  write("records", ...refs, ...alone, { ...alone[0], run_id: `${name} alone B`, outcome: false }, { ...refs[0], run_id: `${name} B`, outcome: true });
+  const same = compare(`${name} 9 alone`, `${name} alone B`);
+  expect(same).toMatch(/regressed \(pass→fail\): 1\n.* lifetime 10\/11 91%\n/);
+  expect(compare(`${name} 9`, `${name} B`)).toMatch(/improved \(fail→pass\): 1\n.* lifetime 1\/11 9%\n/);
+});
+
+test("a flip of a row that proves no payload has no norm to be judged by", () => {
+  const name = "nothing proven";
+  const rows = series(name, "m-1", true, { skill_refs: undefined, dirty: true });
+  write("records", ...rows, { ...rows[0], run_id: `${name} B`, outcome: false });
+  const said = compare(`${name} 9`, `${name} B`);
+  expect(said).toContain("regressed (pass→fail): 0");
+  expect(said).toContain("lifetime 0/1 0%");
+});
+
+test("a flip of such a row is judged by the runs of a skill without references, which fit it whatever it was", () => {
+  const name = "fits either";
+  const rows = series(name, "m-1", true, { skill_refs: false, skill_ref_files: 0 });
+  write("records", ...rows, { ...rows[0], run_id: `${name} B`, outcome: false, skill_refs: undefined, skill_ref_files: undefined });
+  const said = compare(`${name} 9`, `${name} B`);
+  expect(said).toMatch(/regressed \(pass→fail\): 1\n.* lifetime 10\/11 91%\n/);
 });

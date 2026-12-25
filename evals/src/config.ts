@@ -64,8 +64,9 @@ export const IS_BASELINE = EVAL_CONFIG === "baseline";
 /**
  * Whether the content tier injects a skill's `references/*.md` alongside its `SKILL.md`.
  *
- * Default ON, which is the long-standing behaviour — but it is not obviously the right one, and this
- * knob exists to MEASURE that rather than to argue about it. Three facts frame the question:
+ * Default OFF since 2026-08-07 (DECIDED, below; the paragraphs before it are older). Before that the references were
+ * injected by default (the exceptions are named below), which was not obviously right, and this knob exists to MEASURE that
+ * rather than to argue about it. Three facts frame the question:
  *
  * - `CLAUDE.md` states this tier measures "what `SKILL.md` itself teaches". With references injected
  *   that is true for the 7 skills which ship none, and false for the 5 that do.
@@ -81,8 +82,7 @@ export const IS_BASELINE = EVAL_CONFIG === "baseline";
  *
  * Setting this to "0" is therefore an EXPERIMENT, not a fix. It is a no-op for the 7 reference-free
  * skills (pinned by a unit test), so flipping it can never silently move those suites. If it is ever
- * made the default, note that `records.jsonl` pools lifetime rates by CASE NAME and not by injected
- * payload, so every historical row for the 5 affected suites was measured under the other setting.
+ * made the default, note that the historical rows for the 5 affected suites were measured under the other setting.
  *
  * MEASURED, AND THE ANSWER IS "NOT AT THIS BUDGET" — do not re-run this A/B blind.
  * `fastify-testing-fullrefs` vs `fastify-testing-skillonly`, one case, n=5 each, same sha. Headline
@@ -90,7 +90,7 @@ export const IS_BASELINE = EVAL_CONFIG === "baseline";
  * 4/5 without, at equal output length. It does not survive pooling. The same full-refs configuration
  * had passed that gate 6/7 across every earlier series, so full-refs pools to 7/12 (58%) against
  * skill-only's 4/5 (80%) and the arms do not separate. There is no confound — the commits between the
- * two shas touch other suites only, and the flag defaults ON so arm 1 was byte-identical to history.
+ * two shas touch other suites only, and the flag was ON by default then, so arm 1 was byte-identical to history.
  * It is within-configuration variance, and n=5 cannot see through it: separating 58% from 80% needs
  * roughly 50 runs per arm, and pooling every case in the 5 affected suites at n=2 would still cost
  * ~60 sessions. Outcome rates are the wrong instrument for this question.
@@ -134,9 +134,10 @@ export const IS_BASELINE = EVAL_CONFIG === "baseline";
  * exactly what option (c) wanted; run with the default and neither tier is measuring a table of
  * contents.
  *
- * Consequence to keep in mind: every content-tier row recorded before this flip was taken with
- * references ON. `skill_refs` is stamped per row (absent on pre-instrumentation rows, reported as
- * "unknown" and documented as refs-era), and `eval:compare` warns on a mixed set — so the
+ * Consequence to keep in mind: the content-tier rows recorded before this flip were taken with
+ * references ON, except the skill-only arm of the A/B above and a few trial rows. `skill_refs` is stamped per row, but
+ * the arms of that A/B have no such field, so its absence proves neither setting. `eval:compare` keeps the two payloads
+ * apart and says where it cannot tell them (src/records/payload.ts) — so the
  * lifetimes of the 10 remaining content cases in the 3 reference-bearing suites that DO teach in
  * their SKILL.md (`react-testing-library`, `typescript-expert`, `run-plan`) needed rebuilding
  * before they could be pooled cleanly.

@@ -4,11 +4,11 @@
  * out of the plugin catalog (plugins/<plugin>/{skills,agents}/...) by bare name — see paths.ts.
  */
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { MUTATING_TOOLS, EVAL_SKILL_REFS } from "../config.js";
 import { frontmatter } from "./frontmatter.js";
-import { skillDir, agentFile } from "./paths.js";
+import { skillDir, agentFile, isReferenceFile } from "./paths.js";
 
 export function stripFrontmatter(md: string): string {
   if (md.startsWith("---")) {
@@ -16,6 +16,28 @@ export function stripFrontmatter(md: string): string {
     if (end !== -1) return md.slice(end + 4).replace(/^\n+/, "");
   }
   return md;
+}
+
+export interface SkillPayload {
+  text: string;
+  /**
+   * How many files the flag adds or would add: 0 is a skill without any. They are counted either way, as the row of a run
+   * without them has to say whether the flag could have made a difference. Undefined when they could not be counted.
+   */
+  referenceFiles?: number;
+}
+
+/** The files that the flag adds, those directly in the folder. No folder is none; any other error is not. */
+function referenceFiles(folder: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch (e) {
+    // A link that leads nowhere gives the same error, and is something that cannot be read, not nothing.
+    if ((e as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(folder, { throwIfNoEntry: false })) return [];
+    throw e;
+  }
+  return names.filter((f) => isReferenceFile(f) && statSync(join(folder, f)).isFile()).sort();
 }
 
 /**
@@ -27,26 +49,30 @@ export function stripFrontmatter(md: string): string {
  * teaches, and widening the set would need an arbitrary payload/not-payload convention
  * (README.md? AGENTS.md? eval fixtures?) no standard defines.
  *
- * `includeReferences` defaults to EVAL_SKILL_REFS (on). Pass it explicitly only from tests — the
+ * `includeReferences` defaults to EVAL_SKILL_REFS (off). Pass it explicitly only from tests — the
  * knob is documented in config.ts, and the reason it exists is that "SKILL.md + references" and
- * "SKILL.md" are different measurements for the 5 skills that ship a references/ directory.
+ * "SKILL.md" are different measurements for the skills that ship a references/ directory.
  */
-export function skillContent(
-  skillName: string,
-  includeReferences: boolean = EVAL_SKILL_REFS,
-): string {
+export function skillPayload(skillName: string, includeReferences: boolean = EVAL_SKILL_REFS): SkillPayload {
   const dir = skillDir(skillName);
   const skillMd = join(dir, "SKILL.md");
   if (!existsSync(skillMd)) throw new Error(`SKILL.md not found: ${skillMd}`);
-  const parts = [readFileSync(skillMd, "utf8")];
   const refs = join(dir, "references");
-  if (includeReferences && existsSync(refs)) {
-    for (const f of readdirSync(refs).filter((f) => f.endsWith(".md")).sort()) {
-      parts.push(`\n\n## Reference: ${f}\n\n${readFileSync(join(refs, f), "utf8")}`);
-    }
+  let files: string[] | undefined;
+  try {
+    files = referenceFiles(refs);
+  } catch (e) {
+    if (includeReferences) throw e; // without the flag only their number is not known
   }
-  return parts.join("\n");
+  const parts = [readFileSync(skillMd, "utf8")];
+  for (const f of (includeReferences && files) || []) {
+    parts.push(`\n\n## Reference: ${f}\n\n${readFileSync(join(refs, f), "utf8")}`);
+  }
+  return { text: parts.join("\n"), referenceFiles: files?.length };
 }
+
+export const skillContent = (skillName: string, includeReferences?: boolean): string =>
+  skillPayload(skillName, includeReferences).text;
 
 /** An agent definition with its frontmatter stripped (the behavioral prompt only). */
 export function agentContent(agentName: string): string {

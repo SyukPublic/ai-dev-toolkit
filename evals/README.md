@@ -321,7 +321,7 @@ model in either.
 | `EVAL_JUDGE_MODEL` | `claude-sonnet-5` | judge (stronger family to soften self-preference) |
 | `EVAL_MAX_TURNS` | `8` | default turn cap per session |
 | `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark). Only the skill and the agent tier read it |
-| `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases |
+| `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases. Recorded as `skill_refs`, beside the number of these files, `skill_ref_files` ([what compare makes of it](#reading-activation-results)) |
 | `EVAL_SKILL_LISTING` | `full` | room for the list of skills: `full` fits every description, `cli` leaves the CLI's own limit (see *The skill list of a session*) |
 | `EVAL_PLUGINS_DIR` | `../plugins` | another revision of the plugins to put under test |
 | `EVAL_EFFORT` | unset | reasoning effort for the model under test (`low`…`max`). Unset = the SDK default for that model, which is what every row predating the knob was taken at. It exists because an agent definition can DECLARE one (`effort: xhigh` on five agents here) and the agent tier does not honour it by default — `agentTask` injects the definition as a system prompt, so frontmatter is prose to the session, not configuration. `EVAL_AGENT_RUN=subagent` measures an agent with all it declares. Stamped on every row and diffed by `eval:compare`, which warns on a mixed pair — the SDK **silently downgrades** an unsupported level, so a green run is not proof the level applied |
@@ -422,7 +422,8 @@ no longer uses it as its outcome source — measured divergence at the time of t
 Because a flip between two single runs is weak evidence, compare classifies each one against the
 case's **pooled lifetime rate**, and reports only flips that depart from that norm. The rate is taken over the rows
 with the same model, configuration (`candidate` or `baseline`) and requested effort as result B, the second result in
-the comparison, and with a skill list that compares; what the other cases of its run used does not matter.
+the comparison, with a skill list that compares and, in the skill tier, with the same payload (below); what the other cases
+of its run used does not matter.
 A case sitting at 12/37 flips on its own, and a case that always fails at a model has not "regressed"
 by failing again. Everything else is listed under *within known variance* — visible, but not counted.
 `pnpm eval:repeat <pattern> -n 5` is still the only way to say anything about those.
@@ -441,6 +442,24 @@ for is taken for the model; that is a rule for older rows and no proof. No name,
 one model, two dates are two.
 The lifetime rate still matches the requested `model`. For subagent runs, `model_used` also contributes to the environment
 comparison and can therefore affect the lifetime sample.
+
+In the skill tier two results can also differ in the **payload**: `SKILL.md` alone, or with its `references/*.md`
+(`EVAL_SKILL_REFS`). The flag changes nothing for a baseline, in the other tiers and for a skill without references. What the
+files say, and how many there are, is no condition of the run but the thing under test, so two versions of a skill compare as
+long as the flag was the same.
+
+Whether a skill had references is on the row: `skill_ref_files` is the number of files that the flag adds or would add,
+counted in the plugins under test when the skill was injected, with either value of the flag. `0` means none, and an absent
+number is not `0`. Rows recorded before the number was introduced do not have it. For them the commit is asked, if the run
+began on a clean tree and the row has no `plugins_digest`; a dirty tree can have held anything, and today's files prove nothing
+about an old run. The commit has to be in the clone, its ID has to stand for that one object, and it has to hold the skill's
+`SKILL.md`. A row recorded before `skill_refs` was introduced has the payload its commit leaves possible, or none that is
+known. A value that the field cannot have (`"true"`, `-1`) is no proof either, and is read as an absent one.
+
+A lifetime rate is of one payload, that of result B. A row of a skill without references counts at either setting, as both
+give the same text. A row whose payload is not known counts for no other result. Its own rate is taken over itself and the
+rows of a skill without references, as those fit whatever it was. With enough of them its flip is judged like any other: ten
+such passes and its own fail are 10/11, *regressed*. Without them it has too few rows and is *within known variance*.
 
 `history.jsonl` says what vitest saw, and compare reads it for one thing: why a case has no score. **Failed without
 a record** means exactly that: the test had announced a record, vitest saw it fail, and the same process

@@ -25,6 +25,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
+import { countsFor } from "./records/payload.js";
 import { isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillRefsUsed, testId, type EvalRecord } from "./records/stats.js";
 import { unscored, type HistoryRow } from "./records/unscored.js";
 
@@ -164,6 +165,9 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
  * count when both lists are confirmed complete: this tool compares versions, and against the runs of the very same list a
  * description that got worse would have no norm to fall from. A row whose environment is not known has no history:
  * nothing shows which rows are like it.
+ *
+ * In the skill tier the norm is of one payload as well, SKILL.md alone or with the references (`countsFor`). A row that does
+ * not prove which one it had is in no norm but its own. `of` has to be one of `records`, the same object, for that.
  */
 export function lifetime(records: EvalRecord[], of: EvalRecord) {
   const [id, environment] = [caseOf(of), skillEnvironment(of)];
@@ -174,6 +178,7 @@ export function lifetime(records: EvalRecord[], of: EvalRecord) {
       r.config === of.config &&
       r.effort === of.effort &&
       relation(skillEnvironment(r), environment) !== "different" &&
+      countsFor(r, of) &&
       !isUnscored(r),
   );
   const passed = rows.filter((r) => r.outcome).length;

@@ -51,6 +51,9 @@ export function pluginNames(): string[] {
     .sort();
 }
 
+/** By its name, a file in the `references/` of a skill that EVAL_SKILL_REFS adds. For the loader and for the history in Git. */
+export const isReferenceFile = (name: string): boolean => name.endsWith(".md");
+
 /** Every skill shipped by any plugin: `plugins/<plugin>/skills/<name>/SKILL.md`. */
 export function listSkills(): SkillRef[] {
   const out: SkillRef[] = [];

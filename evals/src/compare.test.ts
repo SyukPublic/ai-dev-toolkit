@@ -67,7 +67,7 @@ describe("lifetime", () => {
   });
 
   it("asks the row, so a result with the artifact and one without it have norms of their own", () => {
-    const row = (config: string, outcome: boolean) => ({ run_id: "r", nodeid: "f > skill:x > c", label: "c", model: "m", config, outcome }) as EvalRecord;
+    const row = (config: string, outcome: boolean) => ({ run_id: "r", skill_refs: false, nodeid: "f > skill:x > c", label: "c", model: "m", config, outcome }) as EvalRecord;
     const rows = [...Array.from({ length: 9 }, () => row("candidate", true)), row("candidate", false), row("baseline", false), row("baseline", false), row("baseline", true)];
     for (const order of [rows, [...rows].reverse()]) {
       expect(lifetime(order, rows[0])).toEqual(lt(9, 10));
@@ -77,7 +77,7 @@ describe("lifetime", () => {
 
   // Each row is asked in turn, so every pair of values is seen from both sides.
   const row = (over: Partial<EvalRecord>) =>
-    ({ run_id: "r", nodeid: "f > skill:x > c", label: "c", model: "m", config: "candidate", outcome: true, ...over }) as EvalRecord;
+    ({ run_id: "r", skill_refs: false, nodeid: "f > skill:x > c", label: "c", model: "m", config: "candidate", outcome: true, ...over }) as EvalRecord;
   it.each([
     ["model", "m", "n"],
     ["config", "candidate", "baseline"],
@@ -97,7 +97,7 @@ describe("lifetime", () => {
   });
 
   it("gives no norm to a run nobody can vouch for, and the skill tier keeps the one it has", () => {
-    const row = (nodeid: string, outcome: boolean) => ({ run_id: "r", nodeid, label: "l", model: "m", outcome }) as EvalRecord;
+    const row = (nodeid: string, outcome: boolean) => ({ run_id: "r", skill_refs: false, nodeid, label: "l", model: "m", outcome }) as EvalRecord;
     const [agent, content] = ["f > agent:x > c", "f > skill:x > c"].map((id) => [row(id, true), row(id, false)]);
     expect(skillEnvironment(agent[0])).toBe(UNRECORDED);
     expect(lifetime(agent, agent[0])).toEqual(lt(0, 0));
@@ -113,7 +113,7 @@ describe("lifetime", () => {
   });
 
   it("is that of the test, whichever drive letter a row has, but still of one model and one environment", () => {
-    const row = (over: Partial<EvalRecord>) => ({ run_id: "r", nodeid: LOWER, label: "c", model: "m", outcome: true, ...over }) as EvalRecord;
+    const row = (over: Partial<EvalRecord>) => ({ run_id: "r", skill_refs: false, nodeid: LOWER, label: "c", model: "m", outcome: true, ...over }) as EvalRecord;
     const listed = { skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } as const;
     const rows = [row({}), row({ nodeid: UPPER, outcome: false }), row({ nodeid: UPPER }), row({ model: "other" }), row(listed), row({ judge_error: "no JSON" })];
     for (const order of [rows, [...rows].reverse()]) {
@@ -138,6 +138,70 @@ describe("lifetime", () => {
     expect(lifetime(rows, rows[1])).toEqual(lt(1, 2));
     expect(lifetime(rows, rows[2])).toEqual(lt(1, 1));
     expect(lifetime(rows, rows[4])).toEqual(lt(0, 0));
+  });
+});
+
+describe("lifetime in the skill tier", () => {
+  const row = (over: Partial<EvalRecord>) =>
+    ({ run_id: "r", nodeid: LOWER, label: "c", model: "m", config: "candidate", outcome: true, git_sha: "s", dirty: true, ...over }) as EvalRecord;
+  const times = (n: number, over: Partial<EvalRecord>) => Array.from({ length: n }, () => row(over));
+  const [REFS, ALONE] = [{ skill_refs: true, skill_ref_files: 3 }, { skill_refs: false, skill_ref_files: 3 }];
+  const norms = (rows: EvalRecord[], ...of: EvalRecord[]) => {
+    const got = of.map((r) => lifetime(rows, r));
+    expect(of.map((r) => lifetime([...rows].reverse(), r))).toEqual(got);
+    return got;
+  };
+
+  it("is of the payload of the row", () => {
+    const rows = [...times(10, { ...REFS, outcome: false }), ...times(9, ALONE)];
+    expect(norms(rows, rows[0], rows[10])).toEqual([lt(0, 10), lt(9, 9)]);
+    // How many references there were says nothing more. That is the text of the skill, which is under test.
+    expect(norms([...rows, row({ ...REFS, skill_ref_files: 4 })], rows[0])).toEqual([lt(1, 11)]);
+  });
+
+  it("takes an old row by its flag, and one that proves no payload into no norm but its own", () => {
+    const rows = [row(REFS), row(ALONE), row({ skill_refs: true }), row({ skill_refs: false }), row({ outcome: false }), row({})];
+    expect(norms(rows, ...rows)).toEqual([lt(2, 2), lt(2, 2), lt(2, 2), lt(2, 2), lt(0, 1), lt(1, 1)]);
+    // The row is found among the others as the object it is. A copy is not one of them.
+    expect(lifetime(rows, { ...rows[5] })).toEqual(lt(0, 0));
+  });
+
+  it("of a skill without references is of its flag, though both give one text, and never of two payloads", () => {
+    // The skill got its references later. Its row from before fits either setting, and the rows since then do not mix.
+    const since = [...times(5, { ...REFS, outcome: false }), ...times(9, ALONE)];
+    const [on, off] = [true, false].map((skill_refs) => row({ skill_refs, skill_ref_files: 0 }));
+    expect(norms([...since, on, off], on, off, since[0], since[5])).toEqual([lt(2, 7), lt(11, 11), lt(2, 7), lt(11, 11)]);
+    expect(norms([...since, on], on)).toEqual([lt(1, 6)]);
+    expect(norms([...since, off], off)).toEqual([lt(10, 10)]);
+    // With no references at any time there is nothing to keep apart.
+    expect(norms([on, off], on, off)).toEqual([lt(2, 2), lt(2, 2)]);
+  });
+
+  it("of a row that proves no payload holds the rows that fit either setting, and is a norm like any other", () => {
+    const rows = [...times(10, { skill_refs: false, skill_ref_files: 0 }), row({ outcome: false }), row({})];
+    expect(norms(rows, rows[10], rows[11])).toEqual([lt(10, 11), lt(11, 11)]);
+    expect(classifyFlip(false, lifetime(rows, rows[10]))).toBe("regressed");
+  });
+
+  it("takes a value that is no value of the field for none", () => {
+    const [flags, numbers] = [[null, "true", 1], [null, "0", -1, 0.5]] as unknown as [boolean[], number[]];
+    // Each beside its equal, which is not known either, and beside one row of either payload.
+    for (const over of [...flags.map((skill_refs) => ({ skill_refs })), ...flags.map((skill_refs) => ({ ...REFS, skill_refs }))]) {
+      const rows = [row(over), row(over), row(REFS), row(ALONE)];
+      expect(norms(rows, ...rows)).toEqual(times(4, {}).map(() => lt(1, 1)));
+    }
+    for (const skill_ref_files of numbers) {
+      const rows = [row({ skill_refs: true, skill_ref_files }), row(REFS), row(ALONE)];
+      expect(norms(rows, ...rows)).toEqual([lt(2, 2), lt(2, 2), lt(1, 1)]);
+    }
+  });
+
+  it("does not ask for the payload of a baseline or of another tier", () => {
+    const listed = { skill_source: "project", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } as const;
+    for (const over of [{ config: "baseline" }, { ...listed, nodeid: "f > retrieval:x > c" }] as Partial<EvalRecord>[]) {
+      const rows = [row({ ...REFS, ...over, outcome: false }), row({ ...ALONE, ...over }), row(over)];
+      expect(norms(rows, ...rows)).toEqual([lt(2, 3), lt(2, 3), lt(2, 3)]);
+    }
   });
 });
 

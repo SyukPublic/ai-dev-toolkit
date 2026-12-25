@@ -1,12 +1,13 @@
 /**
  * What the tiers send to the SDK, without a session. The agent tier gives candidate and baseline the same
  * plugins the same way, each from the revision EVAL_PLUGINS_DIR names, and loads no settings in either.
+ * And what the row of a run says of the references of the skill it was given.
  */
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query }));
@@ -126,4 +127,111 @@ test.each(["skill", "agent", "retrieval", "workflow"])("eval:benchmark takes the
   const differs = (await sent("candidate")) !== (await sent("baseline"));
   const { refusal } = await import("./records/benchmark.js");
   expect(refusal([{ name: `${tier}:x > case`, file: "x.eval.ts" }]) === undefined).toBe(differs);
+});
+
+describe("skill_ref_files on the row of a run", () => {
+  /** One run under this environment: what the session was given, and the row in records.jsonl. */
+  async function written(plugins: string, env: Record<string, string>, tier: "skill" | "agent" | "workflow" = "skill", name = "fastify-best-practices") {
+    vi.resetModules();
+    const results = mkdtempSync(join(root, "results-"));
+    for (const [k, v] of Object.entries({ EVAL_QUIET: "1", EVAL_CONFIG: "candidate", EVAL_PLUGINS_DIR: plugins, EVAL_RESULTS_DIR: results, ...env })) vi.stubEnv(k, v);
+    const { skillTask, agentTask, workflowTask } = await import("./tasks.js");
+    const { record } = await import("./records/record.js");
+    query.mockClear();
+    const result = tier === "skill" ? await skillTask("prompt", name) : tier === "agent" ? await agentTask("prompt", "helper") : await workflowTask("prompt");
+    record("case", { result });
+    const rows = readFileSync(join(results, "records.jsonl"), "utf8").trim().split("\n");
+    expect(rows).toHaveLength(1);
+    return { prompt: query.mock.calls[0][0].options.systemPrompt as string | undefined, row: JSON.parse(rows[0]) };
+  }
+  /** The skill of a revision with these files. In this repository, at any commit, it has many more references. */
+  const withFiles = (name: string, ...files: string[]) => {
+    const plugins = revision(name, ["fastify-best-practices"]);
+    for (const f of files) {
+      const path = join(plugins, "demo", "skills", "fastify-best-practices", f);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `Text of ${f}.\n`);
+    }
+    return plugins;
+  };
+
+  test.each<[string, number, string[]]>([
+    ["no folder", 0, []],
+    ["nothing that the flag adds", 0, ["references/deep/a.md", "references/archive.md/a.md", "references/a.txt", "scripts/a.md"]],
+    ["some that it does", 2, ["references/a.md", "references/b.md", "references/deep/c.md", "references/archive.md/e.md", "references/d.txt"]],
+    ["a name that is the ending alone", 1, ["references/.md"]],
+  ])("is the number in the plugins under test, with either value of the flag: %s", async (name, files, list) => {
+    const plugins = withFiles(name.replaceAll(" ", "-"), ...list);
+    const [on, off] = [await written(plugins, { EVAL_SKILL_REFS: "1" }), await written(plugins, { EVAL_SKILL_REFS: "0" })];
+    expect([on.row, off.row]).toMatchObject([{ skill_refs: true, skill_ref_files: files }, { skill_refs: false, skill_ref_files: files }]);
+    // The number is of what the session got with the flag, and would have got without it.
+    expect(on.prompt!.match(/^## Reference: /gm) ?? []).toHaveLength(files);
+    expect(off.prompt).toContain("# fastify-best-practices");
+    expect(off.prompt).not.toContain("## Reference: ");
+  });
+
+  test("follows the files, not the commit", async () => {
+    const plugins = withFiles("edited", "references/a.md");
+    const before = await written(plugins, { EVAL_SKILL_REFS: "0" });
+    writeFileSync(join(plugins, "demo", "skills", "fastify-best-practices", "references", "b.md"), "More.\n");
+    const after = await written(plugins, { EVAL_SKILL_REFS: "0" });
+    expect([before.row.skill_ref_files, after.row.skill_ref_files]).toEqual([1, 2]);
+    expect(after.row.git_sha).toBe(before.row.git_sha);
+  });
+
+  test("is absent when the folder cannot be read, and not 0", async () => {
+    const plugins = withFiles("unreadable", "references"); // a file of that name
+    const { row, prompt } = await written(plugins, { EVAL_SKILL_REFS: "0" });
+    expect(row).toMatchObject({ skill_refs: false });
+    expect(row).not.toHaveProperty("skill_ref_files");
+    expect(prompt).toContain("# fastify-best-practices");
+    // With the flag that is a run without its material, which has always been an error.
+    await expect(written(plugins, { EVAL_SKILL_REFS: "1" })).rejects.toThrow(/ENOTDIR/);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  test("looks behind a link: a folder is not counted, and what is not there is not known", async () => {
+    const plugins = withFiles("linked", "references/a.md", "elsewhere/b.md");
+    const at = (name: string) => join(plugins, "demo", "skills", "fastify-best-practices", name);
+    symlinkSync(at("elsewhere"), at("references/linked.md"), "junction"); // the one kind that Windows lets everybody make
+    for (const EVAL_SKILL_REFS of ["0", "1"]) expect((await written(plugins, { EVAL_SKILL_REFS })).row.skill_ref_files).toBe(1);
+    rmSync(at("elsewhere"), { recursive: true });
+    const { row } = await written(plugins, { EVAL_SKILL_REFS: "0" });
+    expect(row).toMatchObject({ skill_refs: false });
+    expect(row).not.toHaveProperty("skill_ref_files");
+    await expect(written(plugins, { EVAL_SKILL_REFS: "1" })).rejects.toThrow(/ENOENT/);
+  });
+
+  test("tells no folder and an empty one, which are 0, from a link that leads nowhere", async () => {
+    const plugins = withFiles("folder", "elsewhere/a.md");
+    const at = (name: string) => join(plugins, "demo", "skills", "fastify-best-practices", name);
+    const both = async () => [await written(plugins, { EVAL_SKILL_REFS: "0" }), await written(plugins, { EVAL_SKILL_REFS: "1" })].map((r) => r.row.skill_ref_files);
+    expect(await both()).toEqual([0, 0]);
+    mkdirSync(at("references"));
+    expect(await both()).toEqual([0, 0]);
+    rmSync(at("references"), { recursive: true });
+
+    symlinkSync(at("elsewhere"), at("references"), "junction");
+    expect(await both()).toEqual([1, 1]); // through a link that leads somewhere, as ever
+    expect((await written(plugins, { EVAL_SKILL_REFS: "1" })).prompt).toContain("Text of elsewhere/a.md.");
+    rmSync(at("elsewhere"), { recursive: true });
+    const { row, prompt } = await written(plugins, { EVAL_SKILL_REFS: "0" });
+    expect(row).toMatchObject({ skill_refs: false });
+    expect(row).not.toHaveProperty("skill_ref_files");
+    expect(prompt).toContain("# fastify-best-practices");
+    await expect(written(plugins, { EVAL_SKILL_REFS: "1" })).rejects.toThrow(/ENOENT/);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  test("is absent where no skill was injected", async () => {
+    const plugins = withFiles("injected-nowhere", "references/a.md");
+    for (const EVAL_SKILL_REFS of ["0", "1"]) {
+      const baseline = await written(plugins, { EVAL_SKILL_REFS, EVAL_CONFIG: "baseline" });
+      expect(baseline.prompt).not.toContain("fastify-best-practices");
+      for (const { row } of [baseline, await written(plugins, { EVAL_SKILL_REFS }, "agent"), await written(plugins, { EVAL_SKILL_REFS }, "workflow")]) {
+        expect(row.skill_refs).toBe(EVAL_SKILL_REFS === "1");
+        expect(row).not.toHaveProperty("skill_ref_files");
+      }
+    }
+  });
 });

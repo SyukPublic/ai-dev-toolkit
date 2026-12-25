@@ -13,10 +13,10 @@
  */
 
 import { EVAL_AGENT_RUN, IS_BASELINE, MUTATING_TOOLS, SPAWN_TOOLS, WORKFLOW_ALLOWED_TOOLS, WORKFLOW_DISALLOWED_TOOLS } from "./config.js";
-import { runClaude, type RunOptions } from "./runtime/run-claude.js";
+import { runClaude, type Result, type RunOptions } from "./runtime/run-claude.js";
 import { runSubagent } from "./runtime/run-subagent.js";
 import { runContent } from "./runtime/dispatch.js";
-import { skillContent, agentContent, agentTools } from "./artifacts/load.js";
+import { skillPayload, agentContent, agentTools } from "./artifacts/load.js";
 import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
 
 /**
@@ -24,9 +24,10 @@ import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
  * EVAL_CONFIG=baseline the artifact is NOT injected — that is the benchmark's without-skill
  * baseline, i.e. the raw model, used to measure the skill's lift.
  */
-export function skillTask(prompt: string, skillName: string, opts: RunOptions = {}) {
-  const systemPrompt = IS_BASELINE ? undefined : skillContent(skillName);
-  return runContent(prompt, { ...opts, systemPrompt });
+export async function skillTask(prompt: string, skillName: string, opts: RunOptions = {}): Promise<Result> {
+  if (IS_BASELINE) return runContent(prompt, { ...opts, systemPrompt: undefined });
+  const { text, referenceFiles } = skillPayload(skillName);
+  return { ...(await runContent(prompt, { ...opts, systemPrompt: text })), skillRefFiles: referenceFiles };
 }
 
 /**

@@ -58,6 +58,8 @@ export interface Result extends SkillUse {
    */
   skillSource?: SkillSource;
   skillListing?: ListingCheck & { mode: SkillListingMode };
+  /** Set by the skill tier when it injected a skill: how many reference files that skill has (SkillPayload). */
+  skillRefFiles?: number;
   /** The CLI's id of the session, which names its transcript. */
   sessionId?: string;
   cliVersion?: string;

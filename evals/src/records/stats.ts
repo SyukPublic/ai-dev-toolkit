@@ -68,11 +68,12 @@ export interface EvalRecord {
   declared_effort?: string;
   skills_preloaded?: string[];
   /**
-   * Whether the skill tier injected `references/*.md` alongside `SKILL.md` for this row. Absent on
-   * rows written before it was recorded — see `skillRefsUsed`, which reports those as "unknown"
-   * rather than assuming a value they cannot prove.
+   * EVAL_SKILL_REFS of the run, on every tier. Whether it changed what the session was given is another question, and
+   * absent is neither value: see payload.ts.
    */
   skill_refs?: boolean;
+  /** How many `references/*.md` the injected skill had, whatever the flag. Absent: no skill was injected, or not known. */
+  skill_ref_files?: number;
   /** Hash of the plugins under test. */
   plugins_digest?: string;
   /** Absent: the session was given no skills, or the row is older than the field. */
