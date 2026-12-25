@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { caseOf, classifyFlip, lifetime, loadRuns, reportUnscored } from "./compare.js";
+import { classifyFlip, lifetime, loadRuns, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -63,23 +63,53 @@ describe("lifetime", () => {
     const row = (over: Partial<EvalRecord>) => ({ nodeid: "a", model: "m", outcome: true, ...over }) as EvalRecord;
     const now = { skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } as const;
     const rows = [row({}), row({ outcome: false }), row(now), row({ ...now, model: "other" })];
-    expect(lifetime(rows, "a", "m", "plugins/complete#1")).toEqual(lt(1, 1));
+    expect(lifetime(rows, rows[2])).toEqual(lt(1, 1));
+  });
+
+  it("asks the row, so a result with the artifact and one without it have norms of their own", () => {
+    const row = (config: string, outcome: boolean) => ({ run_id: "r", nodeid: "f > skill:x > c", label: "c", model: "m", config, outcome }) as EvalRecord;
+    const rows = [...Array.from({ length: 9 }, () => row("candidate", true)), row("candidate", false), row("baseline", false), row("baseline", false), row("baseline", true)];
+    for (const order of [rows, [...rows].reverse()]) {
+      expect(lifetime(order, rows[0])).toEqual(lt(9, 10));
+      expect(lifetime(order, rows[10])).toEqual(lt(1, 3));
+    }
+  });
+
+  // Each row is asked in turn, so every pair of values is seen from both sides.
+  const row = (over: Partial<EvalRecord>) =>
+    ({ run_id: "r", nodeid: "f > skill:x > c", label: "c", model: "m", config: "candidate", outcome: true, ...over }) as EvalRecord;
+  it.each([
+    ["model", "m", "n"],
+    ["config", "candidate", "baseline"],
+    ["effort", "high", "medium"],
+  ] as const)("pools rows with the same %s, and those that name none only with each other", (field, one, other) => {
+    const rows = [one, one, other, other, undefined, undefined].map((v, i) => row({ [field]: v, outcome: i % 2 === 0 || v === other }));
+    for (const order of [rows, [...rows].reverse()]) {
+      expect(rows.map((r) => lifetime(order, r))).toEqual([lt(1, 2), lt(1, 2), lt(2, 2), lt(2, 2), lt(1, 2), lt(1, 2)]);
+    }
+  });
+
+  it("keeps apart the runs of a real agent that asked for one effort and got two", () => {
+    const agent = (effort_used: string, over: Partial<EvalRecord> = {}) =>
+      row({ nodeid: "f > agent:x > c", effort: "xhigh", effort_used, model_used: "m", cli_version: "1", agent_run: "subagent", session_id: "s", ...over });
+    const rows = [agent("xhigh"), agent("xhigh", { outcome: false }), agent("high"), agent("high", { cli_version: "2" })];
+    expect(rows.map((r) => lifetime(rows, r))).toEqual([lt(1, 2), lt(1, 2), lt(1, 1), lt(1, 1)]);
   });
 
   it("gives no norm to a run nobody can vouch for, and the skill tier keeps the one it has", () => {
     const row = (nodeid: string, outcome: boolean) => ({ run_id: "r", nodeid, label: "l", model: "m", outcome }) as EvalRecord;
     const [agent, content] = ["f > agent:x > c", "f > skill:x > c"].map((id) => [row(id, true), row(id, false)]);
     expect(skillEnvironment(agent[0])).toBe(UNRECORDED);
-    expect(lifetime(agent, agent[0].nodeid, "m", UNRECORDED)).toEqual(lt(0, 0));
-    expect(lifetime(content, content[0].nodeid, "m", skillEnvironment(content[0]))).toEqual(lt(1, 2));
+    expect(lifetime(agent, agent[0])).toEqual(lt(0, 0));
+    expect(lifetime(content, content[0])).toEqual(lt(1, 2));
   });
 
   it("takes an old row whose list was found, but not confirmed, for no norm either", () => {
     const old = { run_id: "r", nodeid: "f > workflow:x > c", label: "c", model: "m", outcome: true } as EvalRecord;
     const laid = (visibility: "unknown" | "partial") =>
       withEvidence(old, { [evidenceKey(old)]: { session: "s", id: "aaa", facts: { visibility, described: ["a"], gaps: [] } } });
-    expect(lifetime([laid("unknown")], old.nodeid, "m", skillEnvironment(laid("unknown")))).toEqual(lt(0, 0));
-    expect(lifetime([laid("partial")], old.nodeid, "m", skillEnvironment(laid("partial")))).toEqual(lt(1, 1));
+    expect(lifetime([laid("unknown")], laid("unknown"))).toEqual(lt(0, 0));
+    expect(lifetime([laid("partial")], laid("partial"))).toEqual(lt(1, 1));
   });
 
   it("is that of the test, whichever drive letter a row has, but still of one model and one environment", () => {
@@ -87,9 +117,10 @@ describe("lifetime", () => {
     const listed = { skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } as const;
     const rows = [row({}), row({ nodeid: UPPER, outcome: false }), row({ nodeid: UPPER }), row({ model: "other" }), row(listed), row({ judge_error: "no JSON" })];
     for (const order of [rows, [...rows].reverse()]) {
-      expect(lifetime(order, caseOf(rows[0]), "m", skillEnvironment(rows[0]))).toEqual(lt(2, 3));
-      expect(lifetime(order, caseOf(rows[1]), "other", skillEnvironment(rows[0]))).toEqual(lt(1, 1));
-      expect(lifetime(order, caseOf(rows[1]), "m", "plugins/complete#1")).toEqual(lt(1, 1));
+      expect(lifetime(order, rows[0])).toEqual(lt(2, 3));
+      expect(lifetime(order, rows[1])).toEqual(lt(2, 3));
+      expect(lifetime(order, rows[3])).toEqual(lt(1, 1));
+      expect(lifetime(order, rows[4])).toEqual(lt(1, 1));
     }
   });
 
@@ -104,9 +135,9 @@ describe("lifetime", () => {
       row({ skill_listing_visibility: "unknown" }),
       row({ skill_listing_visibility: "unknown", skill_listing_mode: "unknown", skill_listing_id: "5" }),
     ];
-    expect(lifetime(rows, "a", "m", "project/complete#2")).toEqual(lt(1, 2));
-    expect(lifetime(rows, "a", "m", "project/full/partial#3")).toEqual(lt(1, 1));
-    expect(lifetime(rows, "a", "m", "project/full/unknown")).toEqual(lt(0, 0));
+    expect(lifetime(rows, rows[1])).toEqual(lt(1, 2));
+    expect(lifetime(rows, rows[2])).toEqual(lt(1, 1));
+    expect(lifetime(rows, rows[4])).toEqual(lt(0, 0));
   });
 });
 
@@ -155,7 +186,9 @@ describe("loadRuns", () => {
     expect([...loadRuns(arms).get("r")!.outcomes]).toEqual([[`${UPPER} [treatment]`, true], [`${UPPER} [control]`, false]]);
     const run = loadRuns([row({ label: "a [treatment]" }), row({ label: "a [control]", outcome: false })]).get("r")!;
     expect([...run.outcomes]).toEqual([["a [treatment]", true], ["a [control]", false]]);
-    expect(lifetime(run.rows, "a [control]", undefined, UNRECORDED).total).toBe(0);
+    expect(lifetime(run.rows, run.rows[1])).toEqual(lt(0, 0)); // nobody can vouch for the environment
+    const content = [row({ nodeid: "f > skill:x > a", label: "a [treatment]" }), row({ nodeid: "f > skill:x > a", label: "a [control]", outcome: false })];
+    expect(content.map((r) => lifetime(content, r))).toEqual([lt(1, 1), lt(0, 1)]);
     expect(run.repeated.size).toBe(0);
   });
 });
