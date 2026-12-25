@@ -312,6 +312,53 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
 `src/run-vitest.test.ts` checks that no series starts without a count, and no benchmark with a test that has no baseline. No
 model in either.
 
+### When a benchmark is complete
+
+`eval:benchmark` announces tests × runs × 2 configurations, and says at the end, before any number, whether it got them:
+
+| Status | Exit code | When |
+|---|---|---|
+| `COMPLETE` | 0 | every selected test has a verdict in every run of both configurations, and all of them are in the lift |
+| `INCOMPLETE` | 2 | there is a lift, but something is missing from it, a test took part that was not selected, or a record contradicts its process |
+| `NO RESULT` | 1 | there is no lift, which is not a lift of zero. The reason stands beside it |
+
+PASS, FAIL and the sign of the lift do not matter: a benchmark in which everything failed is complete. If nothing was
+started, the exit code is 0 for a pattern that matches nothing and 1 for everything else: a list that failed, a test
+without a baseline, a wrong `-n` (it takes a whole number, 1 or more).
+
+- **It goes by the full name of each test in each vitest process**, held against the list made before the first run. A
+  second row of one test (`--retry`) makes up for no other test and no other run. So two selected tests with one full
+  name are refused before the start. A test that appeared after the list was made is named, is in no number, and leaves
+  the benchmark `INCOMPLETE`.
+- **One rule says which rows count**, for the stop, the status and the lift: those of the series' own processes, of a
+  selected test (`testId`, so `e:/…` and `E:/…` are one), and of the configuration that the process was started in. A
+  row that says another configuration than its process counts for neither, is named with its run, and the benchmark is
+  not complete.
+- **A missing record is not a FAIL.** Why it is missing is not known for certain. The console shows how vitest ended and
+  the error it gave for that very test, or for the suite or the file around it, and says which. Error attribution relies
+  on Vitest's console output. Test and suite names should be single-line: a line break in a name can cause an error to be
+  attributed to another test with the same first line. This affects only the quoted diagnostic. It does not affect the
+  benchmark status, missing-record counts or lift. All of vitest's output of that run is kept as
+  `vitest-<configuration>-<run>.log` beside the report. Vitest's own exit code decides nothing: it is 1 for an ordinary
+  FAIL as well.
+- **A run that cannot be started is a run without records**, and its reason is in the report (`error` in
+  `completion.runs`). The other runs count. It is not started again.
+- **The baseline is not started if no lift is possible any more**: after all candidate runs there is no verdict, or none
+  in a skill environment that can be compared. The message says which. Nothing is run again by itself.
+- **The report is written in every case once the series began**, in `results/benchmarks/<time>/`. `completion` in
+  `benchmark.json` has the status, the tests selected, recorded and compared, the verdicts expected and received, what
+  is missing and in which run, and how each vitest process ended. A report without this field is older than the rule,
+  and does not say whether it is complete.
+- **Known limit: `COMPLETE` is as good as the rows.** When the API refuses a session (measured for HTTP 400, 401, 403,
+  404 and 413, and in the ledger for 529), the harness records the text of the error as a reply, and the row is an
+  ordinary FAIL. Such a benchmark counts as complete, and its lift can be 0 because no model ever answered. Before a
+  decision rests on a lift, look for such rows. Those of today have `error_subtype: "error"`. That does not find all the
+  old ones: the field is from 2026-08-04, and three of the five refusals known in our ledger are older. They show only
+  in the saved reply, which is the text of the error ("API Error: 529 …").
+
+`src/records/completion.test.ts` holds the rules, `src/run-vitest.test.ts` the exit codes with a stand-in for vitest,
+and `src/ledgers.test.ts` one benchmark with the real vitest in which a test dies. No model in any.
+
 ### Environment variables
 
 | Var | Default | Meaning |

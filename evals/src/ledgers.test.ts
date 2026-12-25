@@ -47,7 +47,7 @@ function allPassed({ code, text }: Ended): boolean {
 const run = [VITEST, "run", ...CONFIG];
 const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src/ledger-fixture/two.eval.ts", ...CONFIG, ...args];
 
-const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "" };
+const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "" };
 const out: Record<string, string> = {};
 const codes: Record<string, number | null> = {};
 const read = <T,>(dir: string, file: string): T[] =>
@@ -59,7 +59,7 @@ const name = (nodeid: string) => nodeid.split(" > ").pop();
 
 beforeAll(async () => {
   // Here and not above: `vitest list` loads this file and runs no afterAll.
-  for (const key of ["plain", "manual", "series", "temp", "refused", "lost"] as const) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
+  for (const key of ["plain", "manual", "series", "temp", "refused", "lost", "gap"] as const) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
   // Every process of these two finds a folder in its way, under the name that only its pid tells apart, with a file in it.
   const inTheWay = join(dirs.temp, "in-the-way.mjs");
   writeFileSync(inTheWay, `
@@ -83,6 +83,7 @@ beforeAll(async () => {
     noLift: start(dirs.refused, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_AGENT_RUN: "subagent" }),
     noBaseline: start(dirs.refused, run, { EVAL_AGENT_RUN: "subagent", EVAL_CONFIG: "baseline" }),
     lift: start(dirs.series, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_RUN_ID: "mine" }),
+    gap: start(dirs.gap, ["--import", "tsx", "src/records/benchmark.ts", FILE, ...CONFIG, "-t", "^skill:one (same name|dies)", "-n", "1"]),
   };
   for (const [key, job] of Object.entries(jobs)) ({ code: codes[key], text: out[key] } = await job);
 }, 120_000);
@@ -232,4 +233,17 @@ test("two series and a benchmark at the same time, under one inherited EVAL_RUN_
   const [report] = readdirSync(join(dirs.series, "benchmarks"));
   const { run_summary: sides } = JSON.parse(readFileSync(join(dirs.series, "benchmarks", report, "benchmark.json"), "utf8"));
   expect([sides.candidate.n, sides.baseline.n]).toEqual([1, 1]);
+  expect([codes.lift, out.lift.match(/^ *COMPLETE: /m)?.length], out.lift).toEqual([0, 1]);
+});
+
+test("a benchmark in which one of two tests always dies: a lift over the other one, and nobody takes it for the whole", () => {
+  expect(codes.gap, out.gap).toBe(2);
+  expect(out.gap).toMatch(/INCOMPLETE: [^]*tests: 2 selected, 1 with a record, 1 compared[^]*lift: 0% pass rate \(over 1 of 2 selected tests\)/);
+  expect(out.gap).toContain("skill:one > dies: Error: the session died");
+  const [report] = readdirSync(join(dirs.gap, "benchmarks"));
+  const file = (name: string) => readFileSync(join(dirs.gap, "benchmarks", report, name), "utf8");
+  const { gaps } = JSON.parse(file("benchmark.json")).completion;
+  expect(gaps).toMatchObject([{ what: "no_record", candidate: [1], baseline: [1] }]);
+  expect(name(gaps[0].test)).toBe("dies");
+  for (const config of ["candidate", "baseline"]) expect(file(`vitest-${config}-1.log`)).toMatch(/FAIL .*skill:one > dies\nError: the session died/);
 });
