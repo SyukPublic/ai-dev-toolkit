@@ -151,16 +151,17 @@ export function record(label: string, data: RecordData): void {
     declared_effort: agentRun?.declared.effort,
     // In the context from the start and confirmed against `plugins_digest`; such a skill needs no Skill call.
     skills_preloaded: agentRun?.preloaded,
-    // WHAT was injected for a skill-tier row: SKILL.md alone, or SKILL.md plus its references/.
-    // Recorded for the same reason `model` is — those are two different measurements for the 5 skills
-    // that ship a references/ directory (fastify injects 177,440 chars against SKILL.md's 4,574), and
-    // without this field a probe run with EVAL_SKILL_REFS=0 would pool silently into the default
-    // series and quietly move every lifetime rate it touched. Always written, including on the 7
-    // skills and the agent/workflow tiers where it makes no difference, because a field that is
-    // sometimes absent cannot be grouped on. Rows predating it read as `undefined` — which is
-    // accurate, not a gap: they were all taken with references injected, but the ledger cannot prove
-    // that per row, so `skillRefsUsed` reports them as "unknown" rather than assuming.
+    // EVAL_SKILL_REFS as it stood: whether the skill tier was to inject a skill's references/ beside its SKILL.md.
+    // Recorded for the same reason `model` is — those are two different measurements for the skills
+    // that ship a references/ directory (fastify injects 177,440 chars against SKILL.md's 4,574). It is written on
+    // every row, also where it changes nothing: on a baseline, in the other tiers, for a skill without references. What it
+    // meant for a row is for the reader to say (payload.ts). Rows from before the field have none, and that stands
+    // for neither value: the references went in by default then, but not in one arm of the first A/B.
     skill_refs: EVAL_SKILL_REFS,
+    // How many reference files the injected skill had, by the files the session was given and with either value of the
+    // flag. 0: the flag could change nothing. Absent where no skill was injected, where they could not be counted, and
+    // on rows from before the field.
+    skill_ref_files: result.skillRefFiles,
     // Which revision of the plugins: `git_sha` names the harness, and EVAL_PLUGINS_DIR can point elsewhere.
     plugins_digest: pluginsDigest(),
     // How the plugins' skills reached the session, how much room their list was to get, and whether every
