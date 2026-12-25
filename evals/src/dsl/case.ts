@@ -5,9 +5,6 @@
  * marked spot below, in this one file).
  */
 
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test, expect } from "vitest";
 import {
   DEFAULT_THRESHOLD,
@@ -23,6 +20,7 @@ import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js"
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
 import { logTrace, logVerdict, skillReport } from "../logging/log.js";
 import { ownRecords, record } from "../records/record.js";
+import { tempFolder } from "../temp-root.js";
 import { evalWorkspace } from "../workspace.js";
 
 declare module "vitest" {
@@ -357,7 +355,7 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
         // contrast: treatment (real harness) vs control (empty tmpdir, no on-disk config).
         const tools = c.tools ?? ["Read", "Grep", "Glob"];
         const treatment = await workflowTask(c.prompt, { allowedTools: tools, maxTurns: c.maxTurns });
-        const emptyCwd = mkdtempSync(join(tmpdir(), "eval-control-"));
+        const emptyCwd = tempFolder("eval-control-");
         const control = await runClaude(c.prompt, {
           allowedTools: tools,
           maxTurns: c.maxTurns,

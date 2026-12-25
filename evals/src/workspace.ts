@@ -6,7 +6,7 @@
  * on-disk project config from `<cwd>/.claude/` — so instead of installing plugins for every eval
  * run, we assemble a THROWAWAY project directory once per process:
  *
- *   <tmp>/marketplace-eval-ws-XXXX/
+ *   <the run's temp folder>/marketplace-eval-ws-XXXX/
  *   ├── CLAUDE.md + docs/ + src/     ← copied from evals/workspace-template/ (a small, neutral
  *   │                                   host project with a "Read when" routing table and
  *   │                                   documented layer contracts the suites assert against)
@@ -23,22 +23,22 @@
  * shared template should not carry, e.g. decision records: adding those to the template would change
  * what every other suite reads. It replaces the template, the plugins' payload stays the same.
  *
- * The workspace is read-mostly (workflowTask hard-blocks Write/Edit/Bash) and lives in the OS
- * temp dir — deleting it is always safe; it is rebuilt on the next run.
+ * The workspace is read-mostly (workflowTask hard-blocks Write/Edit/Bash) and is rebuilt on the next
+ * run. The run removes it when it ends, unless something in it has changed (temp-root.ts).
  *
  * The agent tier loads no project settings, so nothing in that `.claude/` is a skill to it: the Skill tool
  * answered `Unknown skill` to every plugin skill an agent asked for. `evalPlugins()` gives it the plugins the
  * way an installation does, from a throwaway copy and under their real names (`engineering-paved-path:security`).
  */
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import type { SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
 import { QUIET } from "./config.js";
 import { PLUGINS_DIR, WORKSPACE_TEMPLATE, agentFile, listAgents, listSkills, pluginNames } from "./artifacts/paths.js";
 import { expectedSkills, type ExpectedSkill } from "./runtime/skill-listing.js";
+import { tempFolder } from "./temp-root.js";
 
 const workspaces = new Map<string, string>();
 
@@ -50,18 +50,17 @@ export function evalWorkspace(hostProject: string = WORKSPACE_TEMPLATE): string 
     throw new Error(`host project missing: ${hostProject}`);
   }
 
-  const dir = mkdtempSync(join(tmpdir(), "marketplace-eval-ws-"));
-  cpSync(hostProject, dir, { recursive: true });
-
-  const skillsDir = join(dir, ".claude", "skills");
-  const agentsDir = join(dir, ".claude", "agents");
-  mkdirSync(skillsDir, { recursive: true });
-  mkdirSync(agentsDir, { recursive: true });
-
   const skills = listSkills();
   const agents = listAgents();
-  for (const s of skills) cpSync(s.dir, join(skillsDir, s.name), { recursive: true });
-  for (const a of agents) cpSync(a.file, join(agentsDir, `${a.name}.md`));
+  const dir = tempFolder("marketplace-eval-ws-", (dir) => {
+    cpSync(hostProject, dir, { recursive: true });
+    const skillsDir = join(dir, ".claude", "skills");
+    const agentsDir = join(dir, ".claude", "agents");
+    mkdirSync(skillsDir, { recursive: true });
+    mkdirSync(agentsDir, { recursive: true });
+    for (const s of skills) cpSync(s.dir, join(skillsDir, s.name), { recursive: true });
+    for (const a of agents) cpSync(a.file, join(agentsDir, `${a.name}.md`));
+  });
 
   if (!QUIET) {
     console.log(
@@ -90,12 +89,13 @@ let loadedPlugins: EvalPlugins | undefined;
 /** Copy the plugins under test (once per process) for sessions that load them as plugins. */
 export function evalPlugins(): EvalPlugins {
   if (loadedPlugins) return loadedPlugins;
-  const root = mkdtempSync(join(tmpdir(), "marketplace-eval-plugins-"));
-  cpSync(PLUGINS_DIR, root, { recursive: true });
   const names = pluginNames();
   if (names.length === 0) throw new Error(`no plugins in ${PLUGINS_DIR}`);
-  // The digest on the records is of the plugins under test; what the sessions load is this copy of them.
-  if (digestOf(root) !== pluginsDigest()) throw new Error(`${PLUGINS_DIR} changed while it was copied; run again`);
+  const root = tempFolder("marketplace-eval-plugins-", (root) => {
+    cpSync(PLUGINS_DIR, root, { recursive: true });
+    // The digest on the records is of the plugins under test; what the sessions load is this copy of them.
+    if (digestOf(root) !== pluginsDigest()) throw new Error(`${PLUGINS_DIR} changed while it was copied; run again`);
+  });
   const manifestName = (n: string): string =>
     JSON.parse(readFileSync(join(root, n, ".claude-plugin", "plugin.json"), "utf8")).name;
   loadedPlugins = {

@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import { agentContent, declaredAgent, stripFrontmatter } from "../artifacts/load.js";
 import { EVALS_DIR, PLUGINS_DIR, listAgents } from "../artifacts/paths.js";
 import { MUTATING_TOOLS, SPAWN_TOOLS } from "../config.js";
+import { endTempRoot, startTempRoot } from "../temp-root.js";
 import type { Result } from "./run-claude.js";
 import { LISTING_BUDGET_ENV } from "./skill-listing.js";
 import { startStubApi, strings, type StubApi, type Turn } from "./stub-api.js";
@@ -63,6 +64,7 @@ async function allTasks(): Promise<string> {
 const loads = (...skills: string[]) => skills.map((skill) => ({ name: "Skill", input: { skill } }));
 
 let temp = "";
+let root = "";
 let everything = "";
 let api: StubApi;
 let tasks: typeof import("../tasks.js");
@@ -100,6 +102,8 @@ local("a real agent", () => {
     const configDir = join(temp, "config");
     everything = await allTasks();
     for (const k of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(k, temp); // everything the runs make goes in here
+    for (const k of ["EVAL_TEMP_ROOT", "EVAL_KEEP_TEMP"]) vi.stubEnv(k, undefined);
+    root = startTempRoot();
     const forEver: Turn[] = Array.from({ length: 1000 }, (_, i) => ({
       tools: [{ name: "Glob", input: { pattern: `*.none${i}` } }],
       afterMs: 50,
@@ -365,9 +369,14 @@ local("a real agent", () => {
     expect(api.waiting()).toBe(0); // the process is gone, and its connections with it
   });
 
-  test("the plugin that starts the agent is removed after every run", () => {
-    const left = readdirSync(temp).map((f) => f.replace(/-[^-]+$/, ""));
-    expect(left, "INCONCLUSIVE: the runs made their folders somewhere else").toContain("marketplace-eval-plugins");
-    expect(left).not.toContain("marketplace-eval-agent");
+  // The CLI leaves the plugin that starts an agent as it is, so the end of a run can tell that a session wrote into it.
+  test("no session changed anything in its folders; what this test changed is found", () => {
+    const starters = readdirSync(root).filter((f) => /^marketplace-eval-agent-\w{6}$/.test(f));
+    expect(starters).toHaveLength(Object.values(run).filter((r) => r.agentRun).length);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    endTempRoot(root);
+    const [[said]] = warn.mock.calls;
+    warn.mockRestore();
+    expect(said).toMatch(/^  eval temp folder kept: .*\n    marketplace-eval-plugins-\w{6} is not as it was made: changed demo\/skills\/there\/SKILL\.md$/);
   });
 });
