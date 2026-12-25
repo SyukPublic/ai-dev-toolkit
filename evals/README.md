@@ -416,7 +416,8 @@ a record** means exactly that: the test had announced a record, vitest saw it fa
 (`invocation_id`) saved none. At which step is not known from the ledgers: the session may have died, or a finished
 verdict may not have been written. Everything else has its own name: the judge gave no verdict, skipped on purpose, no result
 in vitest, several records of one case. A run with older rows, or without a history (`eval:repeat` and
-`eval:benchmark` pass `--reporter=dot`, which replaces the configured reporters), is reported as not known. A bespoke
+`eval:benchmark` pass `--reporter=dot`, which replaces the configured reporters), is reported as not known, and so is a
+process whose two ledgers do not name the files alike, for example because vitest ran from `evals/plugins`. A bespoke
 test that calls `record()` is registered with `recordedTest`, or its failure stays unexplained.
 
 ### Optional: cheap models via the LiteLLM proxy
