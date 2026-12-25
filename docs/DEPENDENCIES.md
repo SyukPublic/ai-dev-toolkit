@@ -56,8 +56,8 @@ disconnected in the same way. `cpp-style` and `python-style` point to it for dep
 environment tasks when it is installed, and four `sdd-engineering` agents load it for such tasks;
 see the runtime graph.
 `verification-engineering` (scripts, run-books and CI steps that judge something else) is disconnected
-too. No other plugin names its skill, so it is not in the runtime graph: Claude loads it when a task
-is about such a procedure.
+too. The same four `sdd-engineering` agents load its skill for tasks about such a procedure when it is
+installed, and `python-style` and `dpdk-dataplane-engineering` point to it; see the runtime graph.
 
 Claude Code resolves and installs these dependencies automatically, listing what
 it added at the end of the install output. Installing the top of the graph is
@@ -136,6 +136,10 @@ flowchart LR
     BDEP["build-dependencies<br/><i>skill - optional, installed separately</i>"]
   end
 
+  subgraph VERP["verification-engineering"]
+    CHK["check-procedures<br/><i>skill - optional, installed separately</i>"]
+  end
+
   SI -->|"reference spec"| IP
   SI -.->|"source without criteria"| SC
   SI -->|"Skill tool"| IMS
@@ -194,6 +198,11 @@ flowchart LR
   TW -.->|"dependencies, environments, if installed"| BDEP
   PV -.->|"dependencies, environments, if installed"| BDEP
 
+  IP -.->|"check procedures, if installed"| CHK
+  IMPL -.->|"check procedures, if installed"| CHK
+  TW -.->|"check procedures, if installed"| CHK
+  PV -.->|"check procedures, if installed"| CHK
+
   BRS -.->|"Skill tool, nothing preloaded"| CORE
   BRS -.->|"Skill tool, nothing preloaded"| SURF
 
@@ -207,10 +216,12 @@ flowchart LR
   classDef cpp fill:#dff3f7,stroke:#2b8ea3,color:#0f3640,stroke-width:1.5px;
   classDef py  fill:#f5f0d6,stroke:#a8902b,color:#3a3208,stroke-width:1.5px;
   classDef bld fill:#ececec,stroke:#6b6b6b,color:#202020,stroke-width:1.5px;
+  classDef ver fill:#f7dff0,stroke:#a8437f,color:#3d1230,stroke-width:1.5px;
   class DPDK,DPR dpe
   class CSTYLE cpp
   class PSTYLE py
   class BDEP bld
+  class CHK ver
   class RUNPLAN,SI,SC,IP,IMPL,TW,PV,RETRO,IMS,AW,INS,MMD sdd
   class RES,BRS rt
   class ARV ar
@@ -255,12 +266,13 @@ Reading the graph:
   only when an agent touches that surface. This keeps agent contexts lean.
   The core tier is written for TypeScript services: on C/C++ and Python code the
   agents keep `security` and follow the project's own architecture and coding rules.
-- **The edges to `python-style`, `cpp-style`, `dpdk-dataplane-engineering` and
-  `build-dependencies` are best-effort.** `sdd-engineering` does not declare their plugins,
-  so most users never download them. The planner, the implementer and the test-writer name
-  the first three for Python, C++ and DPDK code; those three and `plan-verifier` name
-  `build-dependencies` when the task is about a dependency or a build environment, not
-  because a build file is in the project. One rule covers all of them: a skill that does
+- **The edges to `python-style`, `cpp-style`, `dpdk-dataplane-engineering`,
+  `build-dependencies` and `check-procedures` are best-effort.** `sdd-engineering` does not
+  declare their plugins, so most users never download them. The planner, the implementer and
+  the test-writer name the first three for Python, C++ and DPDK code; those three and
+  `plan-verifier` name `build-dependencies` when the task is about a dependency or a build
+  environment, and `check-procedures` when it is about a script, a run-book or a CI step that
+  judges something else, not because such a file is in the project. One rule covers all of them: a skill that does
   not apply is neither loaded nor mentioned, one that applies but is missing costs one line
   in the agent's report and the work goes on, and only a project policy that makes it
   mandatory blocks the work that depends on it. Where the C++ and the DPDK skill both

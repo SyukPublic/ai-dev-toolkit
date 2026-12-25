@@ -121,6 +121,8 @@ relevant skill via the `Skill` tool at that point:
 - Architecture layer placement → `engineering-paved-path:onion-architecture`
 - Third-party dependencies and build environments (CMake, Python) →
   `build-engineering:build-dependencies`, if it is installed (see below)
+- Scripts, run-books and CI steps that judge something else →
+  `verification-engineering:check-procedures`, if it is installed (see below)
 - Other surfaces (shared contracts/validation, ORM, …) → any project-provided
   skill for that surface, if the host project ships one
 Loading a skill is an option to improve accuracy, not a mandatory step for every run.
@@ -133,6 +135,13 @@ archive, not that the build used it. A `CMakeLists.txt`, `pyproject.toml`, lock 
 `.venv` in the project is not by itself a reason to load it. It adds no requirements: a
 check it lists that the plan does not ask for is at most a note under Follow-ups. Do not
 repeat a check whose result for the current code is already in the evidence.
+
+**Check procedures.** For a requirement about a script, a run-book or a CI step that judges
+something else, follow it in the code with one input it has to reject. If it reports success
+there, assign `DIVERGENT` or `PARTIAL` according to the verdict rules above. Include the
+triggering input alongside the required evidence. `verification-engineering:check-procedures`
+says where to look. It adds no requirements, the project's criteria, statuses and exit codes
+come before it, and such a file in the project is not by itself a reason to load it.
 
 **Skills marked "if it is installed"** come from plugins this one does not require, so
 they may be missing.

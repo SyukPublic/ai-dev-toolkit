@@ -17,7 +17,9 @@ run-books with commands and expected observations, comparisons with a reference.
 /plugin install verification-engineering@ai-dev-toolkit
 ```
 
-No dependencies, and no other plugin depends on it.
+No dependencies, and no other plugin depends on it. If [`sdd-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/sdd-engineering)
+1.14.0 or newer is installed too, its planner, implementer, test-writer and `plan-verifier` load this skill
+for tasks about such a procedure.
 
 ## When it engages
 

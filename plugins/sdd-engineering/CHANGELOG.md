@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.14.0 - 2026-12-24
+
+Check procedures through `verification-engineering`, if it is installed: scripts, run-books and CI steps
+that judge something else.
+
+- **Four agents name `verification-engineering:check-procedures`**: `implementation-planner`,
+  `implementer` and `test-writer` in their skill tables, `plan-verifier` in its list, for a task whose
+  subject is an acceptance or check script, a run-book or a CI step that gives a verdict. One that is
+  only in the project is not a reason, and ordinary tests in a framework are not such a procedure.
+  Nothing is preloaded, no dependency is declared, and `run-plan`, `agent-work` and the statuses are
+  unchanged.
+- **The project comes first.** Its criteria, status names and exit codes outrank those of the skill. The
+  agents' own rules on evidence (1.13.0) stay where they are and hold without the plugin.
+- **The implementer** provokes the faults that a check has to notice only in a temporary directory, with
+  the skill or without it.
+- **The test-writer** looks for the skill in its working loop, not only in the table (see 1.7.0), when the
+  code under test is a script, a run-book or a CI step that judges something else.
+- **`plan-verifier`** follows such a procedure in the code with one input it has to reject. If it reports
+  success there, the verdict is `DIVERGENT` or `PARTIAL` by the agent's general rules, and the triggering
+  input is given alongside the evidence they require. The skill adds no requirements, and the agent's
+  tools and powers are the same.
+- The README and the dependency graph follow: four dotted edges to `check-procedures`.
+
+Checked: claude plugin validate . --strict, eval tsc, skill-quality 19/0, site index, tag dry-run.
+
+Twelve real sessions, 2026-12-24, one agent each on Claude Code 2.1.358 (a check of single agents, not a
+run of `run-plan`), with the declared models, effort and preloaded skills, in a synthetic offline Python
+project whose release check could print `PASS` for the file of an earlier run. One run per cell, so
+they show that the mechanism works, not how often:
+
+| Task | Plugin | Result in all four agents |
+|---|---|---|
+| about the release check | installed | skill loaded (Skill tool events) and applied, project's exit code 3 kept |
+| about the release check | absent | one line, "not available", and the work went on |
+| a new option, with the check script and its CI job in the project | installed | skill neither loaded nor mentioned |
+
+With the skill and without it, all four agents found the same two planted faults: an old file that passes,
+and a CI step that loses the exit code. These sessions do not show that the skill makes the work better.
+
+After them two sentences were made more precise: the CI step in the working loop of `test-writer`, and the
+evidence in `plan-verifier`, which was not run again. One more session, `test-writer` on the final text,
+had a CI step as its only subject, in a project without a check script or a run-book. It loaded and applied
+the skill: the tests take the commands from the workflow file, run them with the shell options GitHub uses,
+and show that the step ends with `PASS` and 0 for an export that differs or was not made.
+
+Evals: 14 existing cases of the four agents, once each on the declared models, effort and preloaded
+skills: 14/14. Nothing was red, so the 1.13.0 text was not run for comparison.
+
 ## 1.13.0 - 2026-12-24
 
 Where a result comes from, and what a failed step leaves behind. A comparison can be right about a file

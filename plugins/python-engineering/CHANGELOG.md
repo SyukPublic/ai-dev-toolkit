@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 - 2026-12-24
+
+- "Exit codes of a check" in `errors-and-resources.md` points to `verification-engineering:check-procedures`,
+  if it is installed, for the procedure around the program: a script, a run-book, a CI step, and what its
+  PASS rests on. No requirement, no dependency; the rules on exit codes are unchanged.
+
 ## 1.2.0 - 2026-12-24
 
 Programs that check something and publish what they found. New sections in `errors-and-resources.md`,
