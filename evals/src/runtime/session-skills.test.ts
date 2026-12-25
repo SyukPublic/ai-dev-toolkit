@@ -40,11 +40,16 @@ const run: Record<string, Result> = {};
 
 local("the skills of a real session", () => {
   // The names are taken from the plugins under test, whatever they are.
-  const [full, other, third] = evalPlugins().skills.map((s) => s.name);
-  const bare = other.split(":")[1];
-  const readable = `${evalWorkspace()}/.claude/skills/${third.split(":")[1]}/SKILL.md`;
+  let full = "";
+  let bare = "";
+  let readable = "";
 
   beforeAll(async () => {
+    // Here and not in the body of the suite, which also runs when the file is only loaded, as `vitest list` does.
+    const [first, other, third] = evalPlugins().skills.map((s) => s.name);
+    full = first;
+    bare = other.split(":")[1];
+    readable = `${evalWorkspace()}/.claude/skills/${third.split(":")[1]}/SKILL.md`;
     configDir = mkdtempSync(join(tmpdir(), "eval-config-"));
     writeFileSync(join(configDir, "CLAUDE.md"), `${USER_CANARY}\n`);
     mkdirSync(join(configDir, "skills", "planted-user-skill"), { recursive: true });

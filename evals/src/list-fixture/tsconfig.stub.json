@@ -1,0 +1,6 @@
+{
+  // For collect.ts (TSX_TSCONFIG_PATH): `import … from "vitest"` gives the stand-in. tsx does this on every Node version
+  // it supports, module.registerHooks would need 22.15.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "baseUrl": ".", "paths": { "vitest": ["./vitest-stub.ts"] } }
+}
