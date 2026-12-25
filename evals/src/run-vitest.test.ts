@@ -1,6 +1,6 @@
 /**
  * No series without a count: eval:repeat and eval:benchmark start nothing when nobody can say how many tests they are about to
- * run. Both are run as they are, with list-fixture/fake-vitest.mjs in the place of Vitest, and three times with the real one. No model.
+ * run. And no benchmark of a test that has no baseline. Both are run as they are, with list-fixture/fake-vitest.mjs in the place of Vitest, and three times with the real one. No model.
  */
 
 import { spawn } from "node:child_process";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { EVALS_DIR } from "./artifacts/paths.js";
+import type { ListedTest } from "./run-vitest.js";
 
 const FAKE = pathToFileURL(join(EVALS_DIR, "src/list-fixture/fake-vitest.mjs")).href;
 /** Matches no suite: if the real Vitest were started after all, it would find nothing to run. */
@@ -45,14 +46,17 @@ async function series(tool: string, args: string[], more: Record<string, string>
   };
 }
 
-const tests = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ name: `test ${i}`, file: "x.eval.ts" })));
+/** What Vitest answers: tests of an eval by their names alone, or any others. */
+const listed = (tests: (string | ListedTest)[]) =>
+  JSON.stringify(tests.map((t) => (typeof t === "string" ? { name: t, file: "C:/x/x.eval.ts" } : t)));
+const tests = (n: number) => listed(Array.from({ length: n }, (_, i) => `skill:x > test ${i}`));
 interface Answer {
   out?: string;
   err?: string;
   code?: number;
 }
-const withFake = (tool: string, list: Answer) =>
-  series(tool, [PATTERN], { LIST: JSON.stringify(list) }, [FAKE]);
+const withFake = (tool: string, list: Answer, pattern = PATTERN) =>
+  series(tool, [pattern], { LIST: JSON.stringify(list) }, [FAKE]);
 
 // As Vitest 2.1.9 prints them; that it still does is checked below with a file that really rejects.
 const HEADING = "There were unhandled errors during test collection";
@@ -121,5 +125,58 @@ describe.each(Object.entries(TOOLS))("%s", (name, tool) => {
     expect(said).toMatch(reason);
     expect(said).not.toMatch(/run 1\/2|candidate 1\/2/);
     expect({ code, results, temp }).toEqual({ code: 1, results: [], temp: [] });
+  });
+});
+
+describe("the tiers a series may hold", () => {
+  const [SKILL, AGENT, RETRIEVAL, WORKFLOW] = ["skill", "agent", "retrieval", "workflow"].map((tier) => `${tier}:x > case`);
+  const benchmark = TOOLS["eval:benchmark"];
+  const unitTest = (name: string): ListedTest => ({ name, file: "C:/x/src/a.test.ts" });
+
+  test.concurrent.each<[string, (string | ListedTest)[], RegExp]>([
+    ["retrieval only", [RETRIEVAL], /1 of 1 test[^]*retrieval +1  x\.eval\.ts/],
+    ["workflow only", [WORKFLOW, WORKFLOW], /2 of 2 test[^]*workflow +2 /],
+    ["skill and retrieval", [SKILL, RETRIEVAL], /1 of 2 test[^]*retrieval +1 /],
+    ["30 of the skill tier and one of the workflow tier", [...Array(30).fill(SKILL), WORKFLOW], /1 of 31 test[^]*workflow +1 /],
+    ["agent and one without a suite", [AGENT, "no session sees the memory"], /1 of 2 test[^]*no known tier +1 /],
+    ["a tier that is not known", ["other:x > case"], /1 of 1 test[^]*no known tier +1 /],
+    [
+      "a good tier anywhere but in front of the outermost suite",
+      ["workflow:skill:x > case", "retrieval:x > skill:example", "other > agent:example > case", "other > skill:x", "skill:example"],
+      /5 of 5 test[^]*workflow +1 [^]*retrieval +1 [^]*no known tier +3 /,
+    ],
+    ["a good tier of nothing", ["skill: > case", "agent: > case", "skill: > x > case"], /3 of 3 test[^]*no known tier +3 /],
+    ["a unit test in a suite like the skill tier", [unitTest("skill:x > y")], /1 of 1 test[^]*not an eval +1  a\.test\.ts/],
+    ["a unit test in a suite like the agent tier", [unitTest("agent:x > y")], /1 of 1 test[^]*not an eval +1  a\.test\.ts/],
+    ["skill and such a unit test", ["skill:x > y", unitTest("skill:x > y")], /1 of 2 test[^]*not an eval +1 /],
+  ])("eval:benchmark, %s: refused as a whole, before the first run", async (_, names, reason) => {
+    const { code, said, started, results } = await withFake(benchmark, { out: listed(names) });
+    expect(said).toContain("Nothing was started");
+    expect(said).toMatch(reason);
+    expect(said).toContain('-t "^skill:"');
+    expect({ code, started, results }).toEqual({ code: 1, started: ["list"], results: [] });
+  });
+
+  test.concurrent.each<[string, string[]]>([
+    ["skill", [SKILL]],
+    ["agent", [AGENT]],
+    ["skill and agent", [SKILL, AGENT]],
+    ["an eval with the names of those unit tests", ["skill:x > y", "agent:x > y"]],
+    ["the names of other tiers in suite and title", ["skill:workflow-retro > retrieval: of a workflow:x > case"]],
+  ])("eval:benchmark, %s: both configurations run", async (_, names) => {
+    const { started } = await withFake(benchmark, { out: listed(names) }, "no-such-workflow");
+    expect(started).toEqual(["list", "run", "run", "run", "run"]);
+  });
+
+  test.concurrent("eval:benchmark, a pattern with the word workflow that matches nothing: an empty selection like any other", async () => {
+    const { code, said, started, results } = await withFake(benchmark, { out: "[]\n" }, "no-such-workflow");
+    expect(said).toContain("No test matches these arguments");
+    expect({ code, started, results }).toEqual({ code: 0, started: ["list"], results: [] });
+  });
+
+  test.concurrent("eval:repeat takes every tier, and counts it", async () => {
+    const { said, started } = await withFake(TOOLS["eval:repeat"], { out: listed([SKILL, AGENT, RETRIEVAL, WORKFLOW, "a unit test"]) });
+    expect(said).toContain("5 test(s) × 2 runs");
+    expect(started).toEqual(["list", "run", "run"]);
   });
 });

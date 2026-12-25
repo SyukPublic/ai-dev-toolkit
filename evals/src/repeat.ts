@@ -133,7 +133,7 @@ async function main(): Promise<void> {
 
   const ids: string[] = [];
   console.log(`\nRepeat: ${vitestArgs.map((a) => (a.includes(" ") ? JSON.stringify(a) : a)).join(" ")}`);
-  const nCases = testsToRun(vitestArgs);
+  const nCases = testsToRun(vitestArgs)?.length;
   if (nCases === undefined) return;
   console.log(`  ${nCases} test(s) × ${times} runs  (full traces in results/outputs/)\n`);
   // Cost tripwire. A case is a real model session, and a pattern that matches more than intended

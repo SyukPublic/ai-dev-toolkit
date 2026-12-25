@@ -250,7 +250,7 @@ pnpm eval:clean       # list what killed runs left in the temp folder (--delete 
 
 pnpm eval:repeat <pattern> -n 2 --label before    # stability across N runs
 pnpm eval:delta before after                      # per-practice diff of two labeled series
-pnpm eval:benchmark <pattern> -n 5                # lift: with vs without the artifact
+pnpm eval:benchmark skills/cpp-style -t "^skill:" -n 5   # lift: with vs without the artifact (skill and agent tier only)
 pnpm eval:compare                                 # pass/fail flips between the last two runs
 pnpm eval:listing-evidence                        # what old rows' transcripts say about their skill list
 
@@ -298,9 +298,19 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
   because a file does not load, the command prints the reason, starts nothing and ends with exit code 1. If nothing matches, it
   says so and starts nothing. The number is one of tests. How many sessions they open shows only when they run: a unit
   test opens none, a judged case more than one.
+- **`eval:benchmark` takes tests of the skill and the agent tier only.** They alone leave the artifact out under
+  `EVAL_CONFIG=baseline`. For any other test both configurations would be the same runs, and the lift chance. The command goes by
+  the outermost suite of each selected test in an `*.eval.ts` file, `skill:<name>` or `agent:<name>`. If the selection holds
+  anything else (retrieval, workflow, a test without a known tier, a unit test), it starts nothing, says what it found and ends
+  with exit code 1. It never leaves tests out by itself. The suites of a skill hold several tiers, so a path alone is not enough
+  there: add `-t "^skill:"`. `-t "^agent:"` and `-t "^(skill|agent):"` work the same way, and so does any other filter that
+  selects nothing else. Measured on Windows with pnpm 11.7.0: all three arrive unchanged from Git Bash, and from PowerShell
+  through `pnpm.ps1`. Where PowerShell starts `pnpm.cmd`, `-t "^(skill|agent):"` ends with an error of cmd at the `|`, and
+  nothing starts.
 
 `src/vitest-list.test.ts` compares the list of everything with what the files register when they are loaded without Vitest,
-`src/run-vitest.test.ts` checks that no series starts without a count. No model in either.
+`src/run-vitest.test.ts` checks that no series starts without a count, and no benchmark with a test that has no baseline. No
+model in either.
 
 ### Environment variables
 
@@ -310,7 +320,7 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
 | `EVAL_ACTIVATION_MODEL` | `claude-sonnet-5` | model for activation cases only (see below); an explicit `EVAL_MODEL` overrides it |
 | `EVAL_JUDGE_MODEL` | `claude-sonnet-5` | judge (stronger family to soften self-preference) |
 | `EVAL_MAX_TURNS` | `8` | default turn cap per session |
-| `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark) |
+| `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark). Only the skill and the agent tier read it |
 | `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases |
 | `EVAL_SKILL_LISTING` | `full` | room for the list of skills: `full` fits every description, `cli` leaves the CLI's own limit (see *The skill list of a session*) |
 | `EVAL_PLUGINS_DIR` | `../plugins` | another revision of the plugins to put under test |

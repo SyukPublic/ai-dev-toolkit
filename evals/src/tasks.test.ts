@@ -40,6 +40,9 @@ async function agentOptions(env: Record<string, string>, agent = "helper") {
 }
 
 beforeEach(() => {
+  // The defaults, whatever the shell exports: every test here is about them, and the mock above stands in for this backend only.
+  vi.stubEnv("EVAL_AGENT_RUN", "injected");
+  vi.stubEnv("EVAL_BACKEND", "subscription");
   root = mkdtempSync(join(tmpdir(), "revisions-"));
   query.mockImplementation(async function* () {
     yield { type: "result", subtype: "success", result: "ok", num_turns: 1 };
@@ -103,4 +106,24 @@ test("EVAL_SKILL_LISTING=cli leaves the limit to the CLI, whatever the shell exp
   expect(cli.result.skillListing?.mode).toBe("cli");
   const full = await agentOptions({ ...inherited, EVAL_SKILL_LISTING: "full" });
   expect(full.options.env.SLASH_COMMAND_TOOL_CHAR_BUDGET).toBe("60000");
+});
+
+test.each(["skill", "agent", "retrieval", "workflow"])("eval:benchmark takes the %s tier exactly if EVAL_CONFIG changes its session", async (tier) => {
+  const plugins = revision("new", ["one"]);
+  const sent = async (config: string) => {
+    vi.resetModules();
+    for (const [k, v] of Object.entries({ EVAL_QUIET: "1", EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG: config })) vi.stubEnv(k, v);
+    const { skillTask, agentTask, workflowTask } = await import("./tasks.js");
+    const { retrievalToolOptions } = await import("./config.js");
+    query.mockClear();
+    if (tier === "skill") await skillTask("prompt", "one");
+    else if (tier === "agent") await agentTask("prompt", "helper");
+    else await workflowTask("prompt", tier === "retrieval" ? retrievalToolOptions() : {});
+    // Left out: paths, which are per process, and the hook, a function of each run.
+    const { cwd: _c, plugins: _p, env: _e, hooks: _h, ...rest } = query.mock.calls[0][0].options;
+    return JSON.stringify(rest);
+  };
+  const differs = (await sent("candidate")) !== (await sent("baseline"));
+  const { refusal } = await import("./records/benchmark.js");
+  expect(refusal([{ name: `${tier}:x > case`, file: "x.eval.ts" }]) === undefined).toBe(differs);
 });
