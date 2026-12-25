@@ -15,13 +15,13 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { query, type HookInput, type Options, type SDKResultMessage, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { declaredAgent, stripFrontmatter } from "../artifacts/load.js";
 import { PLUGINS_DIR } from "../artifacts/paths.js";
 import { AGENT_TIME_LIMIT_MS, EVAL_SKILL_LISTING, agentSettings } from "../config.js";
+import { tempFolder } from "../temp-root.js";
 import { agentType, evalPlugins } from "../workspace.js";
 import { MeasurementError, readAgentTranscript, type AgentTranscript, type LoadedSkill } from "./agent-transcript.js";
 import { memoryIsolation, type AgentRun, type Result, type RunOptions } from "./run-claude.js";
@@ -36,7 +36,7 @@ const STARTER = { plugin: "eval-run", skill: "agent" };
  */
 const NOT_VERBATIM = /!`|```!|\$ARGUMENTS|\$\{CLAUDE_/;
 
-function writeStarter(root: string, type: string, prompt: string): string {
+function writeStarter(root: string, type: string, prompt: string): void {
   const dir = join(root, "skills", STARTER.skill);
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(root, ".claude-plugin"));
@@ -49,7 +49,6 @@ function writeStarter(root: string, type: string, prompt: string): string {
     `---\nname: ${STARTER.skill}\ndescription: Starts the agent under test.\ncontext: fork\nagent: ${type}\n` +
       `disable-model-invocation: true\n---\n\n${prompt}\n`,
   );
-  return dir;
 }
 
 /**
@@ -148,8 +147,8 @@ export async function runSubagent(
 
   const changed = prompt.match(NOT_VERBATIM);
   if (changed) throw new Error(`the CLI would not pass "${changed[0]}" of this task on as it is; word it differently`);
-  const starter = mkdtempSync(join(tmpdir(), "marketplace-eval-agent-"));
-  const task = `Base directory for this skill: ${writeStarter(starter, type, prompt)}\n\n${prompt}`;
+  const starter = tempFolder("marketplace-eval-agent-", (dir) => writeStarter(dir, type, prompt));
+  const task = `Base directory for this skill: ${join(starter, "skills", STARTER.skill)}\n\n${prompt}`;
 
   let child: ChildProcess | undefined;
   let exited: Promise<unknown> = Promise.resolve();
@@ -237,8 +236,8 @@ export async function runSubagent(
     ending = thrown = String(e instanceof Error ? e.message : e);
   } finally {
     clearTimeout(timer);
+    // Nothing of it may still work in the run's folders. The starter stays with them until the end of the run (temp-root.ts).
     await Promise.race([exited, wait(10_000)]);
-    rmSync(starter, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   result.metrics.durationMs = Date.now() - startedAt;
   Object.assign(result, { sessionId: [...sessions][0], cliVersion });

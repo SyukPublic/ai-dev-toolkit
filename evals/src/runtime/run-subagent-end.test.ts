@@ -5,7 +5,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Result } from "./run-claude.js";
@@ -25,6 +25,8 @@ interface Script {
   results?: Row[];
   throws?: string;
   stream?: (string | undefined)[];
+  /** The session writes into the folder it was started from. */
+  writes?: boolean;
   /** Changes the transcript, or gives the text of the file. */
   file?: (rows: Row[]) => Row[] | string;
 }
@@ -114,12 +116,27 @@ const GOOD: Record<string, Script> = {
   "a run whose agent started another one": { starts: [OWN, child], stops: [child, {}] },
   "an agent that it started and stopped with": { starts: [OWN, child] },
   "a message of the stream without a session, among others with it": { stream: [S, undefined] },
+  "a run that wrote into its starter": { writes: true },
+  "a run whose starter is held by another program": {},
 };
 const FAULT = "a fault of the harness";
 const scripts: Record<string, Script> = { ...GOOD, ...Object.fromEntries(Object.entries(BAD).map(([k, [s]]) => [k, s])), [FAULT]: {}, "a fault, and the SDK failed too": { throws: "late" } };
 
 let temp = "";
 let files = 0;
+
+vi.mock("node:fs", async (original) => {
+  const real = await original<typeof import("node:fs")>();
+  const held = (path: string) => {
+    const skill = join(path, "skills", "agent", "SKILL.md");
+    return real.existsSync(skill) && real.readFileSync(skill, "utf8").includes("held by another program");
+  };
+  const remove: typeof real.rmSync = (path, options) => {
+    if (held(String(path))) throw Object.assign(new Error(`EBUSY: resource busy or locked, rm '${path}'`), { code: "EBUSY" });
+    real.rmSync(path, options);
+  };
+  return { ...real, rmSync: remove };
+});
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (original) => ({
   ...(await original<object>()),
@@ -139,6 +156,7 @@ async function* play(options: Row) {
   const folder = join(options.plugins.at(-1).path, "skills", "agent");
   const name = readFileSync(join(folder, "SKILL.md"), "utf8").split("---\n").at(-1)!.trim();
   const script = scripts[name];
+  if (script.writes) writeFileSync(join(options.plugins.at(-1).path, "by-a-session.txt"), "x");
   const line = (n: number, type: string, message: Row) => ({
     type, message, uuid: `u${n}`, parentUuid: n ? `u${n - 1}` : null, sessionId: S, agentId: "a1", isSidechain: true, version: "9.9.9",
     timestamp: `2026-12-24T00:00:0${n}.000Z`,
@@ -167,6 +185,8 @@ async function* play(options: Row) {
 
 describe("the end of a real agent's run", () => {
   const run: Record<string, Result | Error> = {};
+  let harness: typeof import("../temp-root.js") & typeof import("../tasks.js");
+  let root = "";
 
   beforeAll(async () => {
     temp = mkdtempSync(join(tmpdir(), "eval-agent-end-"));
@@ -178,15 +198,16 @@ describe("the end of a real agent's run", () => {
     write("agents/worker.md", "---\nname: worker\ndescription: d\nmodel: opus\neffort: high\ntools: Read, Skill\n---\n\nDefinition.\n");
     write("skills/x/SKILL.md", "---\nname: x\ndescription: What it is for.\n---\n\nBody.\n");
     for (const k of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(k, temp);
-    for (const k of ["EVAL_MODEL", "EVAL_EFFORT", "EVAL_BACKEND", "EVAL_CONFIG"]) vi.stubEnv(k, undefined);
+    for (const k of ["EVAL_TEMP_ROOT", "EVAL_KEEP_TEMP", "EVAL_MODEL", "EVAL_EFFORT", "EVAL_BACKEND", "EVAL_CONFIG"]) vi.stubEnv(k, undefined);
     vi.stubEnv("EVAL_AGENT_RUN", "subagent");
     vi.stubEnv("EVAL_PLUGINS_DIR", join(temp, "plugins"));
     vi.resetModules();
-    const { agentTask } = await import("../tasks.js");
+    harness = { ...(await import("../temp-root.js")), ...(await import("../tasks.js")) };
+    root = harness.startTempRoot();
     // All at once: a transcript that does not get better is read again for five seconds.
     await Promise.all(
       Object.keys(scripts).map(async (name) => {
-        run[name] = await Promise.resolve().then(() => agentTask(name, "worker")).catch((e: Error) => e);
+        run[name] = await Promise.resolve().then(() => harness.agentTask(name, "worker")).catch((e: Error) => e);
       }),
     );
   }, 60_000);
@@ -214,5 +235,28 @@ describe("the end of a real agent's run", () => {
 
   test.each([FAULT, "a fault, and the SDK failed too"])("%s is thrown and not taken for a run that could not be measured", (name) => {
     expect(run[name]).toBeInstanceOf(TypeError);
+  });
+
+  test("the folder an agent is started from stays until the run ends, and goes or stays by the rules for all of them", async () => {
+    const starters = (dir: string) => readdirSync(dir).filter((f) => /^marketplace-eval-agent-\w{6}$/.test(f));
+    expect(starters(root)).toHaveLength(Object.keys(scripts).length);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const said = () => warn.mock.calls.splice(0).flat().join("\n");
+
+    vi.stubEnv("EVAL_KEEP_TEMP", "1");
+    const kept = harness.startTempRoot();
+    expect(await harness.agentTask("a run that ends well", "worker")).toMatchObject({ text: "Done.", isError: false });
+    harness.endTempRoot(kept);
+    expect(said()).toMatch(/^  eval temp folder kept: .*\n    kept on purpose/);
+    expect(starters(kept)).toHaveLength(1);
+
+    harness.endTempRoot(root);
+    expect(said()).toMatch(/^  eval temp folder kept: .*\n    marketplace-eval-agent-\w{6} is not as it was made: added by-a-session\.txt$/);
+    const written = starters(root).map((f) => join(root, f, "by-a-session.txt")).filter((f) => existsSync(f));
+    expect(written).toHaveLength(1);
+
+    rmSync(written[0]);
+    harness.endTempRoot(root);
+    expect(said()).toMatch(/^  eval temp folder not removed: .*EBUSY/);
   });
 });

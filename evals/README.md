@@ -58,6 +58,39 @@ without a `claude plugin install` step per run. (`skillEngaged` in `src/runtime/
 both the bare and the `plugin:skill` form, so cases stay valid either way.) In the agent tier they have
 their real names, and the bare one works as well.
 
+### Temporary folders
+
+Everything above goes into one folder per run, `<temp>/marketplace-eval-run-XXXXXX/`. The main process of the run
+removes it at the end, also after a red case, a timeout or a worker that died, and never touches another run's
+(`src/temp-root.ts`). It stays, with a line that says why, when
+
+- something in a copy has **changed** since it was made. Sessions cannot write there, so look at it: this is how an
+  unblocked tool shows;
+- something else is in its place, or in the one it is moved to before the removal (`….deleting`), or its records do not
+  show that this run made it. A link is never followed;
+- a process still uses it (noticed on Windows only);
+- you set `EVAL_KEEP_TEMP=1`.
+
+None of this changes the result of the run. A script outside vitest that makes such folders gets one of its own and removes it
+in the same way, also when a run started it. A run that was killed leaves its folder. `pnpm eval:clean` lists what is left and
+changes nothing; `pnpm eval:clean --delete` removes what belongs to a run that is known to be over: its records are
+complete, no process of it runs, it is older than 24 hours, and no copy has changed. Everything else is skipped with
+the reason: changed copies, folders kept with `EVAL_KEEP_TEMP=1`, damaged or missing records, and all folders from
+before runs had a folder of their own (`marketplace-eval-ws-*`, `marketplace-eval-plugins-*` directly in the temp folder),
+because a name and an age do not prove whose they are.
+
+**An experiment that has to be repeatable.** The check for changes compares a copy with what it was at the start. It does
+not save a version of a plugin that was never committed, and the copy may be the only one there is: a row has its
+`plugins_digest`, not the text. So commit the version before you measure it, or
+
+1. run with `EVAL_KEEP_TEMP=1`, which prints the folder;
+2. copy `marketplace-eval-plugins-*` and `marketplace-eval-ws-*` with their `.json` files from it to a place outside the
+   temp folder, together with the `run_id` of the rows. Do it soon, some systems empty the temp folder by themselves;
+3. remove the folder by hand.
+
+`plugins_digest` is taken from the files as they are on disk, line endings included, so a checkout of the same commit on
+another machine can have another one.
+
 ### Another revision of the plugins
 
 `EVAL_PLUGINS_DIR=<path to a plugins/ directory>` puts another revision under test, e.g. that of a second
@@ -212,6 +245,7 @@ pnpm vitest run plugins/engineering-paved-path/skills/security   # one suite
 
 pnpm eval:quality     # static SKILL.md checks for all plugins/*/skills — no model
 pnpm eval:scaffold    # list artifacts + scaffold an eval trio for one
+pnpm eval:clean       # list what killed runs left in the temp folder (--delete removes it)
 
 pnpm eval:repeat <pattern> -n 2 --label before    # stability across N runs
 pnpm eval:delta before after                      # per-practice diff of two labeled series
@@ -263,6 +297,7 @@ no `invocation_id`; parallel jobs could share a `run_id` then, and a series save
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api` | point at `http://localhost:4000` for the LiteLLM proxy |
 | `EVAL_RUN_ID` | generated | the name of the run (`run_id`), for several processes at once if you like. Which process wrote a row is `invocation_id` (see *Whose row is it*) |
 | `EVAL_RESULTS_DIR` | `results` | another folder for everything a run writes and the tools read, for example a copy of the ledgers |
+| `EVAL_KEEP_TEMP` | — | `1` = the run leaves its temporary folder and prints where it is (see *Temporary folders*) |
 | `EVAL_QUIET` | — | suppress per-run trace/verdict output |
 | `EVAL_REPEAT_MAX` | `5` | ceiling `eval:repeat -n` is capped to |
 | `EVAL_ACTIVATION_FLOOR_N` | `2` | shortest series a zero is reported on |

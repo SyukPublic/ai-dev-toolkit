@@ -305,7 +305,8 @@ Two adaptations worth knowing before debugging a surprising result:
   the plugins as plugins, from a throwaway copy (`evalPlugins()`), so their real names work there. It is still
   not a real agent run: no declared model, effort or preloaded `skills:` unless `EVAL_AGENT_RUN=subagent`, and no
   `CLAUDE.md` in either mode (table in `evals/README.md`). `skillEngaged` accepts both the bare and `plugin:skill` forms. Only a skill the tool
-  **loaded** counts: a refused call goes to `trace.skills_failed`.
+  **loaded** counts: a refused call goes to `trace.skills_failed`. The run removes these folders when it ends, except one in
+  which a copy has changed (a sign that a tool was not blocked) or with `EVAL_KEEP_TEMP=1` (`src/temp-root.ts`).
 
 **What a session was shown of the skills is measured, not assumed.** The CLI cuts the skill list to 1% of the
 context window, which leaves most of our skills their bare names on haiku. The harness sets the limit
