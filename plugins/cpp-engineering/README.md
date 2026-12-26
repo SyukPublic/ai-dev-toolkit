@@ -19,6 +19,7 @@ turning taste into findings.
 
 No dependencies. If [`sdd-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/sdd-engineering)
 1.7.0 or newer is installed too, its planner, implementer and test-writer load this skill for C++ code.
+From 1.15.0 its `plan-verifier` does so for requirements whose verdict turns on what C++ guarantees.
 
 ## When it engages
 

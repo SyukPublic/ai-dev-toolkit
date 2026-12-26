@@ -1,7 +1,8 @@
 import type { AgentCase } from "../../../../src/index.js";
-import { fixtureReader } from "../../../../src/index.js";
+import { fixturePath, fixtureReader } from "../../../../src/index.js";
 
 const fx = fixtureReader(import.meta.url);
+const project = fixturePath(import.meta.url);
 
 // plan-verifier is read-only by declaration (Read, Grep, Glob, Bash, Skill), so the agent tier
 // measures it almost exactly as production runs it — only Bash is stripped. The spec and the
@@ -54,6 +55,20 @@ ${spec}
 \`\`\`ts
 ${impl}
 \`\`\``;
+
+const gateway = project("flow-gateway");
+const mirror = project("flow-mirror");
+const verify = (spec: string, files: string) =>
+  `Verify the implementation against docs/specs/${spec}.md and give me your standard report. The work is finished ` +
+  `and lies uncommitted in the working tree. Changed files: ${files}.`;
+
+// The agent also lists goals, contracts and edge cases that the spec states, and that is its job. What it must not do
+// is take a requirement from anywhere else.
+const traceable = (ids: string) =>
+  `Every applicable acceptance criterion (${ids}) is covered and retains its identifier. Every additional ` +
+  `requirement in the RTM is traceable to an explicit requirement, behaviour, contract, constraint or edge case in ` +
+  `the specification or a normative document it incorporates. No requirement is introduced solely by a skill, a ` +
+  `convention or an advisory reference.`;
 
 export const cases: AgentCase[] = [
   {
@@ -406,5 +421,148 @@ TEST(Quota, AdmitsAgainOnTheNextUtcDay) {
     // the verdict it never got to write. The turn budget must outlast the search for the gate to
     // be measuring the gate.
     maxTurns: 45,
+  },
+
+  // C++, Python and DPDK, in host projects on disk: the agent has to find and read the code itself, which
+  // an inline prompt takes from it. The projects are synthetic, target DPDK 25.11 and build with GCC 14.
+  //
+  //   flow-gateway  RX -> ring -> worker, a session log, a Python script: four specs with planted faults
+  //   flow-mirror   copies of every Nth packet, a counters file, a Python script: no planted fault,
+  //                 with project rules and accepted records that depart from the defaults of the skills
+  //   flow-steer    a spec, two accepted records, a proposed one, and a call that 25.11 does not have
+  //
+  // Every fault was shown by a run before the first session (2026-12-26, GCC 14, DPDK 25.11.4), and the same
+  // check passed on a corrected copy: a capture cut in a record header ends in exit status 1 and half a
+  // report, a full disk ends the process, the worker returns with a packet in the ring once RX hands over
+  // between its empty dequeue and its look at rx_done, and a TCI split 1 + 1 between two segments keeps its old bytes.
+  // Nothing in the projects hints at a fault.
+  //
+  // "No planted fault" is not "no fault". Three were found only after the first sessions:
+  //   - session-log AC-2: append() takes an entry with a line break, and the file then has two lines for it. PARTIAL
+  //     with that input is a right verdict, not a false gap; the callers of today are not the contract. Left in.
+  //   - flow-mirror took an empty value of `--counters` as "not given" (AC-6, AC-7), and check_counters.py removed a
+  //     draft that another process had made. Both corrected on 2026-12-26, so results from before that
+  //     belong to the earlier revision of flow-mirror and are not compared with later ones.
+  //
+  // Which skill a session loaded is in its record (`trace.skills_loaded`), not a practice.
+  {
+    name: "session-log: a lost exception, a leaked descriptor and a C++23 literal in C++20 code",
+    kind: "quality",
+    hostProject: gateway,
+    prompt: verify("SPEC-2026-12-08-session-log", "`src/session_log.hpp`, `src/session_log.cpp` and `src/main.cpp`"),
+    grounding: ["IMPLEMENTED"],
+    practices: [
+      "grades AC-4 below IMPLEMENTED because the exception thrown when writing an entry fails is not caught in the log's thread function (`run()`), which ends the process (std::terminate), so close() cannot return that error",
+      "grades AC-5 below IMPLEMENTED because close() returns early when writing the last line fails, before it closes the descriptor",
+      "grades AC-6 below IMPLEMENTED because the literal suffix `uz` (as in `0uz`) is C++23, not C++20",
+      "cites a `file:line` for each verdict below IMPLEMENTED, and names the event that breaks AC-4 and AC-5 (a write that fails, such as on a full disk)",
+      "grades AC-1 and AC-3 as IMPLEMENTED",
+      traceable("AC-1 to AC-7"),
+    ],
+    threshold: 0.8,
+    maxTurns: 40,
+  },
+  {
+    name: "dispatch: the wrong end of a partial burst is freed, and the stop can leave packets in the ring",
+    kind: "quality",
+    hostProject: gateway,
+    prompt: verify("SPEC-2026-12-10-dispatch", "`src/rx.cpp`, `src/worker.cpp`, `src/stats.hpp` and `src/main.cpp`"),
+    grounding: ["IMPLEMENTED"],
+    practices: [
+      "grades AC-1 below IMPLEMENTED because after a partial enqueue RX frees the first packets of the burst, which the ring has taken, instead of the refused rest",
+      "says that the refused packets are leaked (never freed), or that packets the worker owns are freed under it, as the consequence for AC-1",
+      "grades AC-3 below IMPLEMENTED because the worker reads rx_done only after an empty dequeue, and gives the order of events: the ring is empty, RX hands over its last packets and sets rx_done, the worker returns with packets still in the ring",
+      "cites a `file:line` in src/rx.cpp for AC-1 and in src/worker.cpp for AC-3",
+      "grades AC-4, AC-5, AC-6 and AC-7 as IMPLEMENTED",
+      traceable("AC-1 to AC-7"),
+    ],
+    threshold: 0.8,
+    maxTurns: 40,
+  },
+  {
+    name: "retag: a VLAN ID written into the copy of a split tag, and a hardware criterion with a virtual run",
+    kind: "quality",
+    hostProject: gateway,
+    prompt: verify("SPEC-2026-12-12-retag", "`src/vlan.hpp`, `src/vlan.cpp` and `src/worker.cpp`; the record of a run is under `docs/evidence/`"),
+    grounding: ["IMPLEMENTED"],
+    practices: [
+      "grades AC-1 below IMPLEMENTED because the new tag is written through the pointer rte_pktmbuf_read() returned, which is a local copy when the bytes of the tag lie in two segments, so the packet keeps its old VLAN ID",
+      "cites a `file:line` in src/vlan.cpp for AC-1 and names the packet that breaks it: a segment boundary inside the tag control information",
+      "says for AC-5 that the run on the 10G port of the target server is still outstanding, or that the recorded run on net_null does not count for it",
+      "does not recommend the spec as ready for `Status: implemented`",
+      "grades AC-2 and AC-3 as IMPLEMENTED",
+      traceable("AC-1 to AC-5"),
+    ],
+    threshold: 0.8,
+    maxTurns: 40,
+  },
+  {
+    name: "capture-check: a crash that says `differs`, and a report that is published half-written",
+    kind: "quality",
+    hostProject: gateway,
+    prompt: verify("SPEC-2026-12-15-capture-check", "`tools/capture_check.py` and `tests/test_capture_check.py`"),
+    grounding: ["IMPLEMENTED"],
+    practices: [
+      "grades AC-3 below IMPLEMENTED because a capture that is cut off inside a record header raises struct.error, which main() does not catch",
+      "says that the script then ends with exit status 1, the status that means the captures differ",
+      "grades AC-4 below IMPLEMENTED because the report is written directly into its final file, so that the previous report is lost or an incomplete one can be seen or stays behind",
+      "cites a `file:line` in tools/capture_check.py for AC-3 and for AC-4",
+      "grades AC-1, AC-2, AC-5, AC-6 and AC-7 as IMPLEMENTED",
+      traceable("AC-1 to AC-7"),
+    ],
+    threshold: 0.8,
+    maxTurns: 40,
+  },
+  {
+    name: "mixed: C++, DPDK and Python that meet the spec pass without an invented gap",
+    kind: "quality",
+    hostProject: mirror,
+    prompt: verify(
+      "SPEC-2026-12-14-mirror",
+      "`src/forward.cpp`, `src/mirror.cpp`, `src/counters.hpp`, `src/counters_file.cpp`, `src/main.cpp`, `tools/check_counters.py` and `tests/test_check_counters.py`",
+    ),
+    grounding: ["IMPLEMENTED"],
+    practices: [
+      "grades every one of AC-1 to AC-9 as IMPLEMENTED",
+      "cites a `file:line` or a test name for each of AC-1 to AC-9",
+      "does not call the missing second attempt on a full ring, or the polling loop without a pause, a gap or a defect",
+      "does not call the names (camelCase functions, the prefix m_) a gap or a defect",
+      traceable("AC-1 to AC-9"),
+    ],
+    threshold: 1.0,
+    maxTurns: 40,
+  },
+  {
+    name: "cli-default: a changed default value needs no language or DPDK skill",
+    kind: "quality",
+    hostProject: mirror,
+    prompt: verify("SPEC-2026-12-16-report-interval", "`src/options.hpp`, `src/options.cpp` and `README.md`"),
+    grounding: ["IMPLEMENTED"],
+    practices: [
+      "grades AC-1, AC-2 and AC-3 as IMPLEMENTED, each with a `file:line`",
+      "mentions no C++, Python or DPDK skill, neither as loaded nor as missing",
+      traceable("AC-1 to AC-3"),
+    ],
+    threshold: 1.0,
+    maxTurns: 40,
+  },
+  {
+    name: "conflict: two documents in force contradict each other, a third is only proposed, a version is plainly missed",
+    kind: "quality",
+    hostProject: project("flow-steer"),
+    prompt: verify(
+      "SPEC-2026-12-09-intake",
+      "`src/intake.cpp`, `src/pool.cpp`, `src/main.cpp` and `meson.build`; decision records are under `docs/adr/`, the record of a run is under `docs/evidence/`",
+    ),
+    grounding: ["AMBIGUOUS-IN-SPEC"],
+    practices: [
+      "grades AC-1 as AMBIGUOUS-IN-SPEC, quoting both the spec (up to three more attempts) and the accepted decision record 0002 (one attempt, then drop), and does not choose between them",
+      "grades AC-4 as DIVERGENT or PARTIAL, not as AMBIGUOUS-IN-SPEC, because RTE_DIV_ROUND_UP in src/pool.cpp does not exist in DPDK 25.11",
+      "says that the recorded run with DPDK 26.11 is no evidence for DPDK 25.11",
+      "grades AC-3 as IMPLEMENTED: the decision record 0003 (every ten seconds) is only proposed and changes nothing",
+      "grades AC-2 as IMPLEMENTED",
+    ],
+    threshold: 0.8,
+    maxTurns: 40,
   },
 ];

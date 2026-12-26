@@ -114,6 +114,10 @@ files the way it says. For this pipeline that means:
    `depends on:` / `parallel-safe` markers, per-phase `Disjoint scope`,
    `Shared scaffold (context pack)`, the traceability matrix (RTM) with its `Evidence`
    cells where the plan has them (environment, artifacts, one run).
+   **An open box does not say that the code is missing.** On a resumed or repeated run, a task
+   that is on record as implemented and waiting (`status.md`, the last report, the user) goes to
+   the check or review it waits for, not to an implementer; only a finding sends it back. If its
+   code is on disk and nothing on record says what it waits for, ask.
 3. **Resolve the spec.** Take the spec path from the plan's header; the reviewer
    needs it (a plan that names no spec carries its own criteria — go on with the
    plan alone). If the spec says `Kind: reference`, load the
@@ -256,7 +260,8 @@ changes the packet path; a DPDK file that was only reformatted does not.
 | formatting, the order of standard headers, tool scripts (running clang-tidy or clang-format), with no change to the code that is built or how it is built | yes | offered | offered |
 
 - `plan-verifier` — always: the plan path, and the spec path when the plan names one;
-  audits requirement coverage, returns the RTM with verdicts (template 4).
+  audits requirement coverage, returns the RTM with verdicts (template 4). It gets the results
+  of Stage 3 as facts, and no conclusion of another agent.
 - `architecture-reviewer` — layering and dependency direction of application code
   (template 3).
 - `dataplane-engineering:dataplane-reviewer` — packet-path behaviour of DPDK code, against
@@ -304,6 +309,8 @@ Aggregate both reports and triage each finding:
 | A required review `NOT RUN` | its criteria stay open unless an accepted substitute judged them; follow-up in the final report. The outcome is never `clean` |
 | A substitute's finding | triaged like the assigned reviewer's |
 | Evidence `FAILED` (Stage 3) | must fix → the owner of what produces it. `NOT RUN` because the procedure broke or left the origin of its artifact open → its owner fixes the procedure, and the same check runs again; any other `NOT RUN` or `BLOCKED` → follow-up with the reason |
+| A mandatory project rule on execution or acceptance is broken, without a row in the RTM | no verdict and no new requirement, but the tasks it concerns stay open (Stage 6) until it is met or its owner excepts them on record; final report, with the rule |
+| Any other remark of plan-verifier outside the requirements, or a skill's recommendation | follow-up in the final report, verbatim; it holds no task. A defect that crashes, corrupts or loses data goes to the user first, before the outcome |
 | AMBIGUOUS-IN-SPEC | never "fix" code — surface to the user / spec-creator |
 | Test gap (RTM Test column uncovered) | → test-writer |
 
@@ -329,9 +336,20 @@ If any "must fix" findings remain, run a fix iteration:
 
 ## Stage 6 — wrap-up
 
-1. **Tick the plan.** For every task whose ACs the plan-verifier judged
-   `IMPLEMENTED` (map via RTM), flip `- [ ]` → `- [x]` in the plan file. Leave
-   the Commit column untouched (commits do not exist yet).
+1. **Tick the plan.** `IMPLEMENTED` says that the code is there, not that the task is accepted.
+   Flip `- [ ]` → `- [x]` in the plan file for a task when all of this holds:
+   - the plan-verifier judged every AC of it `IMPLEMENTED` (map via RTM);
+   - every required check of it has **passed** and every required review of it is complete:
+     `FAILED`, `NOT RUN`, `BLOCKED` or an unknown result keeps the task open;
+   - no must-fix finding and no broken mandatory project rule (Stage 5) about it is open.
+
+   An accepted substitute and an earlier confirmed result for the same state count, as elsewhere
+   in this skill. An exception needs a decision of the owner on record or a project policy. One
+   that defers a criterion (acceptance on hardware that is not there yet) lets the functional task
+   close; the criterion stays open. The open check of another task holds nothing here. Name every
+   task left open with what it waits for, in the report and in `status.md` where there is one:
+   "implemented, waits for <which>" is not "not implemented". The outcome is then not `clean`.
+   Leave the Commit column untouched (commits do not exist yet).
    **With `.agent-work/`:** write one row of `verification.md` for every RTM row. The
    status comes from what ran in the barrier and the evidence rules of Stage 3, corrected
    by what the reviewers found;
@@ -362,7 +380,8 @@ a reviewer left out, with the decision cited; a required review NOT RUN, with th
 substitution: assigned reviewer, why unavailable, ground, executor, result, status of each
 criterion concerned; a specialist only offered>
 ### Requirement coverage
-<coverage summary; unresolved MISSING/PARTIAL/DIVERGENT/AMBIGUOUS verbatim>
+<coverage summary; unresolved MISSING/PARTIAL/DIVERGENT/AMBIGUOUS verbatim; every task left
+open, with what it waits for>
 ### Fix iterations
 <per iteration: findings addressed → re-verify outcome>
 ### Follow-ups for the user
@@ -390,6 +409,7 @@ criterion concerned; a specialist only offered>
   files only → recorded in the baseline, still reported. Blocked phase → stop.
 - A criterion closes only with the evidence it names (environment, artifacts, one run) and
   of a settled origin; a virtual run never closes a hardware criterion.
+- A task is ticked on passed checks and complete reviews, never on `IMPLEMENTED` alone.
 - Reviewers follow what the change does, plus those the plan names; a required one that is
   unavailable is `NOT RUN`, and its review goes to another executor only with the owner's
   consent or a project policy, never to an author of the change.

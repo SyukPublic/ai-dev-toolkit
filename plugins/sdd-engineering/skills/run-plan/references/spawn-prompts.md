@@ -125,6 +125,11 @@ The plan was just executed; the changes are uncommitted in the working tree
 the code as it is on disk. Context pack from the plan (verbatim fragments of
 the shared seams — consult these before re-reading their source files):
 {{context_pack_verbatim}}
+{{#if target_dpdk}}Target DPDK version, as settled for this plan: {{target_dpdk}}.{{/if}}
+Checks that ran (command, environment, result, status), and the required ones that did not pass
+or have no result:
+{{checks_run}}
+Reviews run beside you; their results are not known yet.
 Report prose in {{user_language}}.
 ```
 
