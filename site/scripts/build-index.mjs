@@ -6,14 +6,15 @@
  * Usage: node scripts/build-index.mjs [--root <repoRoot>] [--out <file>]
  *
  * Exits non-zero when the catalog violates quality rules (missing
- * descriptions or versions, duplicate ids), so CI fails before deploying
- * a degraded catalog.
+ * descriptions or versions, duplicate ids, links without a target), so CI
+ * fails before deploying a degraded catalog.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import matter from 'gray-matter';
+import { createRenderer, gitEnv } from '../src/lib/markdown.js';
 
 const REPO = 'SyukPublic/ai-dev-toolkit';
 const SCHEMA_VERSION = 1;
@@ -39,6 +40,7 @@ function gitDate(rel) {
   try {
     const out = execFileSync('git', ['log', '-1', '--format=%cs', '--', rel], {
       cwd: repoRoot,
+      env: gitEnv(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
@@ -253,6 +255,9 @@ for (const a of artifacts) {
   if (seen.has(a.id)) errors.push(`duplicate artifact id: ${a.id}`);
   seen.add(a.id);
 }
+
+const { docs, render } = createRenderer({ root: repoRoot, repo: REPO, base: '', artifacts });
+for (const file of docs) errors.push(...(render(file)?.problems ?? []));
 
 if (errors.length) {
   console.error('Catalog quality errors:');

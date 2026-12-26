@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import index from '../data/index.json';
+import { createRenderer } from './markdown.js';
 
 // Repo root — overridable for fixture-based builds in tests/verification.
 // Resolved by locating the marketplace manifest instead of a fixed number of
@@ -22,9 +24,16 @@ function findRoot() {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 }
 
-export const repoRoot = findRoot();
+const { render } = createRenderer({
+  root: findRoot(),
+  repo: index.marketplace.repo,
+  base: import.meta.env.BASE_URL.replace(/\/$/, ''),
+  artifacts: index.artifacts,
+});
 
-export function readRepoFile(rel) {
-  const abs = path.join(repoRoot, rel);
-  return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
+/** The HTML of a Markdown file of the catalog, or null if there is no such file. */
+export function renderRepoFile(rel) {
+  const doc = render(rel);
+  if (doc?.problems.length) throw new Error(doc.problems.join('\n'));
+  return doc?.html ?? null;
 }

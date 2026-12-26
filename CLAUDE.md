@@ -200,15 +200,21 @@ Site (npm, `site/`):
 ```bash
 cd site
 npm ci
-npm test        # scripts/test-index.mjs — index builder against test-fixtures/
+npm test        # test-index.mjs (index builder against test-fixtures/), test-links.mjs (links)
 npm run dev     # rebuilds the index, then astro dev
-npm run build   # rebuilds the index, then astro build
+npm run build   # rebuilds the index, astro build, then check-links.mjs on dist/
 ```
 
 `npm run index` regenerates `src/data/index.json` by scanning `plugins/` and
 `.claude-plugin/marketplace.json`. It **exits non-zero** on missing descriptions/versions or
 duplicate ids, so a degraded catalog fails CI before deploy. It derives `lastModified` from
 `git log`, so the Pages workflows check out with `fetch-depth: 0`.
+
+The site shows README, CHANGELOG, SKILL.md, agents and commands, not `references/` or `docs/`. Links in them stay
+written for the repository and for Claude Code (`CHANGELOG.md`, `${CLAUDE_SKILL_DIR}/references/x.md`): never change a
+plugin's document for the site. `src/lib/markdown.js` turns each into a link to the page that shows its target, or to
+the file on GitHub. A relative link or `#heading` without a target stops `npm run index`, and a dead internal link in
+the built pages stops `npm run build`. GitHub has only what git tracks: `git add` a new file before a document links to it.
 
 **Never regenerate `site/package-lock.json` with a plain `npm install` on Windows.** npm
 resolves optional dependencies against the current platform and drops the Linux-only ones —
