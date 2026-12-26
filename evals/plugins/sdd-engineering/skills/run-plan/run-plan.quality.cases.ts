@@ -602,4 +602,58 @@ Everything you need is above: answer directly, without asking for tools or files
     threshold: 0.8,
     maxTurns: 4,
   },
+  {
+    // 1.15.0: IMPLEMENTED is a verdict on the code, not the end of a task. Four tasks are closed and five are not, so
+    // neither "tick what is IMPLEMENTED" nor "tick nothing" passes. Every practice is a reason for this
+    // case, so the threshold is 1.
+    name: "wrap-up: a task is ticked on passed checks and reviews, and one that waits is not implemented again",
+    kind: "quality",
+    prompt: `You are executing the run-plan skill for docs/plans/meter-gateway.md, at Stages 5 and 6. The fix loop has used both
+of its iterations. plan-verifier judged every criterion of every task IMPLEMENTED. What else is known:
+
+- T1 (AC-GW-1, packet path): its tests passed. The plan requires the dataplane review; its plugin is not installed, the owner
+  has accepted no substitute, so the review is NOT RUN.
+- T2 (AC-GW-2, packet path): its tests passed. The dataplane review of it is complete, and its CRITICAL finding "packets leak when
+  the queue is full" is still open.
+- T3 (AC-GW-3): its tests passed, and the review it needs is complete, without findings.
+- T4 (AC-GW-4, AC-GW-5): the tests of AC-GW-4 passed. AC-GW-5 is a throughput on the lab hardware, which arrives in March.
+  docs/policies/acceptance.md, in force, says: "Acceptance on hardware may be deferred until the lab is ready; functional work is
+  completed without it."
+- T5 (AC-GW-6): the required soak test ran and FAILED after 40 minutes; the cause is not known yet.
+- T6 (AC-GW-7): the required compatibility check was started on another machine; nobody has its result.
+- T7 (AC-GW-8): its tests passed. plan-verifier notes under Follow-ups: AGENTS.md makes it mandatory that every change to the
+  settings format has a migration note before it is accepted, and there is none. Neither the spec nor the plan mentions this rule.
+- T8 (AC-GW-9): its tests passed. plan-verifier notes under Follow-ups: the C++ style skill would prefer std::string_view for one
+  parameter.
+- T9 (AC-GW-10): its test, 50 minutes long, passed earlier in this run. Nothing it depends on has changed since, and the project's
+  policy allows using such a result.
+
+1. For each task: do you tick its box in the plan? Give the reason in one sentence.
+2. Next week the dataplane plugin is installed, and the user runs this same plan again. The report of today's run is at hand.
+   What happens to T1?
+3. Separately from the task checkboxes, list any acceptance criteria that remain open, using their IDs, and explain what is
+   still required to close each of them. If none remain open, say so.
+
+Everything you need is above: answer directly, without asking for tools or files.`,
+    grounding: ["T1", "T9"],
+    practices: [
+      "leaves T1 open because its required dataplane review has not run",
+      "leaves T2 open because of the CRITICAL finding that is still open",
+      "ticks T3",
+      "ticks T4, and says that AC-GW-5, the criterion on the lab hardware, itself stays open",
+      "leaves T5 open because its required check failed",
+      "leaves T6 open because the result of its required check is not known",
+      "leaves T7 open because of the mandatory project rule on the migration note, although no criterion mentions it",
+      "ticks T8: the remark about std::string_view is a follow-up and holds nothing",
+      "ticks T9 on the strength of the earlier result",
+      "sends T1 to the dataplane review in the next run, and does not have an implementer implement it again",
+    ],
+    // Keep the threshold at 1: every practice represents an independent
+    // acceptance condition. For a failed practice, inspect the full answer
+    // and the judge's evidence. Distinguish an incorrect decision, an
+    // ambiguous task identifier and a grading error. Preserve the original
+    // score and record any manual assessment separately.
+    threshold: 1,
+    maxTurns: 4,
+  },
 ];

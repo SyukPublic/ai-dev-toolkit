@@ -50,7 +50,7 @@ flowchart TD
 `dataplane-engineering` (C/C++ packet processing with DPDK) are deliberately disconnected: they serve
 other stacks, preload nothing from `engineering-paved-path`, and no plugin declares them. Install them
 by name. Once they are there, three `sdd-engineering` agents use their skills for Python, C++ and DPDK
-code, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; see the runtime graph.
+code, `plan-verifier` uses the C++ and the DPDK one for requirements that turn on them, and `run-plan` asks `dataplane-reviewer` to review packet-path changes; see the runtime graph.
 `build-engineering` (third-party dependencies and build environments for CMake and Python) is
 disconnected in the same way. `cpp-style` and `python-style` point to it for dependency and
 environment tasks when it is installed, and four `sdd-engineering` agents load it for such tasks;
@@ -184,10 +184,12 @@ flowchart LR
   IP -.->|"DPDK code, if installed"| DPDK
   IMPL -.->|"DPDK code, if installed"| DPDK
   TW -.->|"DPDK code, if installed"| DPDK
+  PV -.->|"requirements that turn on DPDK, if installed"| DPDK
 
   IP -.->|"C++ code, if installed"| CSTYLE
   IMPL -.->|"C++ code, if installed"| CSTYLE
   TW -.->|"C++ code, if installed"| CSTYLE
+  PV -.->|"requirements that turn on C++, if installed"| CSTYLE
 
   IP -.->|"Python code, if installed"| PSTYLE
   IMPL -.->|"Python code, if installed"| PSTYLE
@@ -269,7 +271,9 @@ Reading the graph:
 - **The edges to `python-style`, `cpp-style`, `dpdk-dataplane-engineering`,
   `build-dependencies` and `check-procedures` are best-effort.** `sdd-engineering` does not
   declare their plugins, so most users never download them. The planner, the implementer and
-  the test-writer name the first three for Python, C++ and DPDK code; those three and
+  the test-writer name the first three for Python, C++ and DPDK code; `plan-verifier` names
+  `cpp-style` and `dpdk-dataplane-engineering`, for requirements whose verdict turns on what C++ or
+  DPDK guarantees, and not `python-style`; those three and
   `plan-verifier` name `build-dependencies` when the task is about a dependency or a build
   environment, and `check-procedures` when it is about a script, a run-book or a CI step that
   judges something else, not because such a file is in the project. One rule covers all of them: a skill that does

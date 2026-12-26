@@ -30,6 +30,10 @@ No dependencies on other plugins. It is a leaf: nothing in the marketplace depen
 it preloads nothing from `engineering-paved-path`, which targets a different stack
 (TypeScript).
 
+If [`sdd-engineering`](https://github.com/SyukPublic/ai-dev-toolkit/tree/main/plugins/sdd-engineering) 1.15.0 or
+newer is installed too, its `plan-verifier` loads the skill for requirements whose verdict turns on what DPDK
+guarantees. That is an audit of requirements and does not replace the packet-path review by `dataplane-reviewer`.
+
 ## When it engages
 
 Claude loads the skill when the task matches its description: code, build files or tools that

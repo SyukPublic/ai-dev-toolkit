@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.15.0 - 2026-12-26
+
+The audit of C++ and DPDK code, and the difference between "implemented" and "done".
+
+- **`plan-verifier` names two more skills**, if their plugins are installed:
+  `dataplane-engineering:dpdk-dataplane-engineering` and `cpp-engineering:cpp-style`, for a requirement whose
+  verdict turns on what DPDK or the language guarantees. Code in C++ is not by itself a reason. It loads them
+  after its checklist is finished, so a skill adds no row to the matrix; it takes no build, linter, scanner or
+  review format from them, and leaves out their defaults, style and performance. Nothing is preloaded and no
+  dependency is declared. `python-style` is not named.
+- **A gap in behaviour is shown by an input or an interleaving** that the requirement covers. Other gaps keep
+  their own evidence, and the five verdicts are the same.
+- **Which document decides** is written down: the spec and what it refers to, then accepted decision records
+  and the project's rules, then the plan, and a skill's defaults last. Two documents in force that contradict
+  each other are `AMBIGUOUS-IN-SPEC`, not a gap in the code. A build or a run on another version or environment
+  than the required one is no evidence.
+- **The audit is no packet-path review.** Where requirements concern the packet path, the report names those
+  that still need the specialist review, with the skill or without it.
+- **"Ready" needs passed checks, and a known problem comes first.** The recommendation on the spec's status is
+  "not ready" when an applicable criterion is not `IMPLEMENTED`, a required check is known to have failed, a
+  blocking finding is open or a mandatory acceptance rule is broken. Only when a missing result is the sole
+  obstacle is it "ready once ... has passed"; a result that the agent was not given is not called "not run".
+  It is unconditional when every required check and review is known to have passed.
+- **A serious defect seen on the way is always reported**, also one that belongs to another specification: one
+  that can cause a crash, data corruption or data loss gets one line outside the matrix, with `file:line` and
+  the consequence. The audit does not go looking for them.
+- **`run-plan` ticks a task when it is done, not when it is `IMPLEMENTED`**: its required checks have passed, its
+  required reviews are complete, and no must-fix finding and no broken mandatory project rule about it is open. A
+  failed, missing or unknown result keeps it open, and the report says what it waits for. Exceptions on
+  record, accepted substitutes, reused results and officially deferred hardware acceptance count as before.
+- **An open box does not mean missing code.** On a resumed or repeated run, a task that waits for a check or a
+  review goes to that check, not back to an implementer.
+- **`plan-verifier` gets the results of the green barrier** as facts, and the target DPDK version, but no
+  conclusion of another agent. Its remarks outside the requirements have a place in the triage: a broken
+  mandatory project rule holds the tasks it concerns, everything else is a follow-up.
+- The README and the dependency graph follow: two dotted edges from `plan-verifier`.
+
+Checked on 2026-12-26 with synthetic projects only, whose targets are C++20, DPDK 25.11 and Python 3.12, `plan-verifier`
+started by the CLI with its declared model and effort. One or two sessions per case, so they show that the mechanism
+works, not how often:
+
+| `plan-verifier` | 1.14.0 | 1.15.0 |
+|---|---|---|
+| The same eight planted faults, found with cause and evidence | 16 of 16 (twice each) | 8 of 8 (once each) |
+| Two documents in force that contradict each other: `AMBIGUOUS-IN-SPEC` | 0 of 2, a gap in the code instead | 2 of 2 |
+| Packet-path requirements: still need the specialist review | 0 of 7 | 6 of 6 |
+| No unconditional "ready" while a review is open | 0 of 1 | 2 of 2 |
+
+The order of the recommendations and the rule on serious defects came after that table. With them: the six older cases
+of the agent, 6 of 6; three real sessions with `Bash` on Claude Code 2.1.358, in which it said "not ready" first and the
+missing results beside it, started no build and no linter, and left the files of the project and the plugins unchanged.
+In one of them it ran the script under audit, in memory and on Python 3.13.3, not on the project's target 3.12. That is
+what these three did, not a guarantee that an audit has no side effects. A serious defect of a neighbouring feature, in
+code it had read, was named in three of four cases, too few to compare.
+
+The `run-plan` skill was evaluated on `claude-haiku-4-5` using
+a synthetic nine-task scenario, without executing the full workflow.
+The first three responses described hardware acceptance as deferred.
+After the prompt explicitly requested outstanding acceptance criteria,
+all three responses identified the hardware criterion as open.
+
+One of the three revised runs passed all ten automated checks.
+Manual review found one clear grading error and one response with
+a conflicting task label, despite the intended decisions being
+apparent from the associated criteria. The acceptance threshold
+remains unchanged. All three existing regression cases passed.
+
+These sessions are few and do not show that the agent finds more defects in general: the same planted faults were
+found before and after. One case with two of them, `dispatch`, was also run without `dataplane-engineering`, and
+both were found there too; the other cases were not run without it.
+
 ## 1.14.0 - 2026-12-24
 
 Check procedures through `verification-engineering`, if it is installed: scripts, run-books and CI steps

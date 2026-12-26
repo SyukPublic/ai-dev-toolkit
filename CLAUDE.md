@@ -66,7 +66,8 @@ more than was done; it imports the ID parser of `imported-spec`.
 standalone leaf for a different stack — C/C++ packet processing with DPDK. Nothing declares a
 dependency on it and it depends on nothing; `implementation-planner`, `implementer` and
 `test-writer` load its skill by name for DPDK code **if it is installed**, and go on without it
-otherwise. `run-plan` spawns its read-only `dataplane-reviewer` (which preloads only that skill) for
+otherwise; `plan-verifier` does so for requirements whose verdict turns on what DPDK guarantees, after its
+checklist is finished, and its audit never replaces the packet-path review. `run-plan` spawns its read-only `dataplane-reviewer` (which preloads only that skill) for
 changes to packet-path behaviour the same way (what the change does decides, not the file's path), and
 reports the review as not run when the plugin is missing; another executor takes it over only with the
 owner's consent or a project policy. It ships four read-only
@@ -82,7 +83,8 @@ in `~/dpdk/25.11` and `~/dpdk/26.11`. A third install, `~/dpdk/25.11-stdatomic` 
 `enable_stdatomic=true`), must pass too; there C++ that fails only on `rte_stdatomic.h` is reported
 N/A behind a checked fact, never as passed.
 `cpp-engineering` (`cpp-style` skill) is the other standalone leaf: general C++ style, targeting C++20,
-used by the same three agents in the same optional way. The name carries no standard on purpose: moving
+used by the same three agents in the same optional way, and by `plan-verifier` for requirements whose verdict
+turns on what C++ guarantees. The name carries no standard on purpose: moving
 to C++23 must not rename the skill. The host project's rules outrank its defaults, and on a packet path
 the DPDK skill outranks it. Every `cpp` block in its `references/` must compile with
 `-std=c++20 -Wall -Wextra -Wpedantic -pedantic-errors` (GCC and Clang, all blocks of one file as one
@@ -92,7 +94,8 @@ read-only helper, `skills/cpp-style/scripts/tidy_check.py` (clang-tidy on the pr
 units; exit 0 passed, 1 violations, 2 not run, never a pass): change it only together with its
 `--self-test`, and run `--self-test --e2e --clang-tidy clang-tidy-18` in WSL after any change.
 `python-engineering` (`python-style` skill) is the third standalone leaf: general Python style for
-Python 3.12 and newer, used by the same three agents in the same optional way. Its defaults are the
+Python 3.12 and newer, used by the same three agents in the same optional way. `plan-verifier` does not name
+it: that waits for the first real `run-plan` on a DPDK project (decided 2026-12-26). Its defaults are the
 user's choices, partly against the sources (88 columns, not PEP 8's 79; name imports allowed, unlike
 Google's guide). Every `python` block in its `references/`, saved as a file of its own under `tests/`
 (where `tooling.md`'s per-file entry turns off `D` and `S101`), must run on 3.12 and 3.15 with
