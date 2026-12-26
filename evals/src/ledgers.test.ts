@@ -334,6 +334,12 @@ const notMeasured = () => ({ outcome: false, measurement_error: expect.any(Strin
 const REFUSED = { outcome: false, error_subtype: "refusal", measurement_error: undefined, api_error: undefined, score: undefined, judge_calls: undefined, trace: { tools: [] } };
 test.each<[string, (label: string) => object, (test: string) => string]>([
   ["the API refuses", () => ({ ...notMeasured(), api_error: { status: 529, kind: "server_error" }, metrics: { durationMs: 205_000 } }), () => "fail"],
+  // The row is that of any run that measured nothing, and what it cost stays. No status, because nothing says it.
+  ["an agent is lost", () => ({
+    ...notMeasured(), is_error: true, error_subtype: "error", measurement_error: "1 of 1 nested agents ended without a result: general-purpose (server_error)",
+    api_error: { kind: "server_error" }, practices: [], grounded: undefined, judge_error: undefined,
+    num_turns: 3, metrics: { durationMs: 7_000, inputTokens: 11, outputTokens: 13, toolCallCount: 1 },
+  }), () => "fail"],
   ["an unknown end", () => ({ ...notMeasured(), api_error: undefined }), () => "fail"],
   ["the model refuses", () => ({ ...REFUSED, activated: undefined }), () => "fail"],
   ["the model refuses after the skill", (label) => ({ ...REFUSED, activated: /tive$/.test(label) ? true : undefined }), () => "fail"],
@@ -348,6 +354,7 @@ test.each<[string, (label: string) => object, (test: string) => string]>([
   expect(rows.map((r) => r.label).sort(), out.ends).toEqual(["bespoke", "contrast [control]", "contrast [treatment]", "dispatch", "judged", "negative", "positive", "trace"]);
   for (const r of rows) {
     const fields = Object.entries(expected(r.label));
+    expect(r.api_error, r.label).toEqual(Object.fromEntries(fields).api_error); // all of it, so that a status too many is found
     expect(r, r.label).toMatchObject(Object.fromEntries(fields.filter(([, value]) => value !== undefined)));
     for (const [field, value] of fields) if (value === undefined) expect(r, r.label).not.toHaveProperty(field);
   }
@@ -359,7 +366,7 @@ test.each<[string, (label: string) => object, (test: string) => string]>([
 test("the end of the summary says how many activation runs have no result, and none of them is a miss", () => {
   expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) not measured/);
   expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) refused by the model/);
-  expect(out.ends).toContain("2/4 activation outcome(s) as intended this run (positives engaging, negatives staying out), 6 run(s) without a result");
+  expect(out.ends).toContain("2/4 activation outcome(s) as intended this run (positives engaging, negatives staying out), 8 run(s) without a result");
   // The one session that did end, at the turn cap, is the only one said to have done without the skill.
   expect(out.ends.match(/"positive" did not activate security/g), out.ends).toHaveLength(1);
 });

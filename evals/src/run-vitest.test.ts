@@ -328,6 +328,7 @@ describe("eval:benchmark says whether it measured what it announced", () => {
     ["no record of the baseline", ["P"], ["-"]],
     ["no verdict of the baseline", ["P"], ["J"]],
     ["each side has the other test", ["P -"], ["- P"]],
+    ["each side has a verdict of the other test only, and the rest was not measured", ["P M"], ["M P"]],
     ["verdicts on both sides, and nothing compares", ["P"], ["O"], "agent"],
     ["every record of the baseline says candidate", ["P"], ["X"]],
     ["no run of the baseline can be started", ["P"], ["P"], "skill", { BREAK: '{"3":"ENOENT","4":"ENOENT"}' }],

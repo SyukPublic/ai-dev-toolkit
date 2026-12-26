@@ -17,6 +17,10 @@ const refused = {
 };
 export const ENDS: Record<string, Partial<Result>> = {
   "the API refuses": refused,
+  "an agent is lost": {
+    isError: true, errorSubtype: "error", measurementError: "1 of 1 nested agents ended without a result: general-purpose (server_error)",
+    apiError: { kind: "server_error" }, subagents: ["general-purpose"], numTurns: 3, metrics: { durationMs: 7_000, inputTokens: 11, outputTokens: 13, toolCallCount: 1 },
+  },
   "an unknown end": { isError: true, errorSubtype: "error", measurementError: "the session ended in a way the harness does not know" },
   "the model refuses": { isError: true, errorSubtype: "refusal" },
   "the model refuses after the skill": { isError: true, errorSubtype: "refusal", skillsAttempted: ["security"], skillsLoaded: ["security"] },

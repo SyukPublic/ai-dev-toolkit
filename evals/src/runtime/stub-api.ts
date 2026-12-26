@@ -17,8 +17,8 @@ export type Turn = (
   | { tools: { name: string; input: Record<string, unknown> }[] }
   /** One message of several blocks, in this order. */
   | { blocks: ({ text: string } | { thinking: string } | { name: string; input: Record<string, unknown> })[] }
-  /** Refused with this HTTP status. */
-  | { status: number }
+  /** Refused with this HTTP status, and with this text where the CLI goes by it ("prompt is too long"). */
+  | { status: number; error?: string }
   /** Never answered. */
   | { hang: true }
   /** The connection is closed without an answer. */
@@ -67,6 +67,8 @@ export const strings = (value: unknown): string[] =>
 export async function startStubApi(scripts: Record<string, Turn[]>, otherwise: (request: Request) => Turn = () => ({ text: "ok" })): Promise<StubApi> {
   const requests = new Map<string, Request[]>();
   const waiting = new Set<object>();
+  /** Of all prompts together: a call of an agent and one that this agent makes must not have the same id. */
+  let answers = 0;
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
@@ -88,18 +90,19 @@ export async function startStubApi(scripts: Record<string, Turn[]>, otherwise: (
       if ("hang" in turn) return;
       if ("reset" in turn) return void res.socket?.destroy();
       if ("status" in turn) {
-        const error = { type: "invalid_request_error", message: "refused by the stub" };
+        const error = { type: "invalid_request_error", message: turn.error ?? "refused by the stub" };
         res.writeHead(turn.status, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error }));
         return;
       }
       if (turn.afterMs) await sleep(turn.afterMs);
+      const answer = answers++;
       const blocks = "cut" in turn ? (body.stream ? [{ text: turn.cut }] : []) : "text" in turn ? [turn] : "tools" in turn ? turn.tools : turn.blocks;
       const content = blocks.map((b, i) =>
         "text" in b
           ? { type: "text", text: b.text }
           : "thinking" in b
             ? { type: "thinking", thinking: b.thinking, signature: "stub" }
-            : { type: "tool_use", id: `toolu_${seen.length}_${i}`, ...b },
+            : { type: "tool_use", id: `toolu_${answer}_${i}`, ...b },
       );
       const stop_reason = content.some((b) => b.type === "tool_use") ? "tool_use" : (("stop" in turn && turn.stop) || "end_turn");
       const usage = { input_tokens: 1, output_tokens: 1 };

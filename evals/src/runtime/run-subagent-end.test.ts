@@ -25,6 +25,8 @@ interface Script {
   results?: Row[];
   throws?: string;
   stream?: (string | undefined)[];
+  /** What the stream and the hook say of agents that end: their id, type, status and the name of the error. */
+  tasks?: Row[];
   /** The session writes into the folder it was started from. */
   writes?: boolean;
   /** Changes the transcript, or gives the text of the file. */
@@ -32,6 +34,8 @@ interface Script {
 }
 const success = { type: "result", subtype: "success", is_error: false, result: "Done.", session_id: S };
 const child = { session_id: S, agent_id: "a2", agent_type: "demo:other" };
+/** Our agent started another one, which was lost; the run goes on. */
+const lostOne = { starts: [OWN, child], stops: [child, {}], tasks: [{ ...child, status: "failed", error: "server_error" }] };
 const last = (rows: Row[], content: Row[]) => rows.map((r, i) => (i === rows.length - 1 ? { ...r, message: { ...r.message, content } } : r));
 
 const skillSaid = (rows: Row[], block: Row) =>
@@ -109,18 +113,43 @@ const BAD: Record<string, [Script, RegExp]> = {
   "no file": [{ stops: [{ agent_transcript_path: join(tmpdir(), "no-such-folder", "none.jsonl") }] }, /left no transcript/],
   "a folder in the place of the file": [{ stops: [{ agent_transcript_path: tmpdir() }] }, /cannot be opened \(EISDIR/],
   "a line that is null": [{ file: (rows) => `${rows.map((r) => JSON.stringify(r)).join("\n")}\nnull\n` }, /line 6 is not an object/],
+  // A lost agent beside an end that is not confirmed: the reason is that of the run, and nothing of the transcript is told.
+  "a lost agent, and an error of the SDK": [{ ...lostOne, throws: "late" }, /^the SDK ended with an error: late$/],
+  "a lost agent, and no end": [{ ...lostOne, stops: [child] }, /^the agent did not finish/],
+  "a lost agent, and a transcript of another session": [{ ...lostOne, file: (rows) => rows.map((r) => ({ ...r, sessionId: "session-2" })) }, /another agent or session/],
   "a message without `message`": [{ file: (rows) => rows.map((r, i) => (i === 2 ? { ...r, message: undefined } : r)) }, /line 3 is of the type assistant and holds no message/],
+};
+/** The run is confirmed and an agent that it started was lost: [the script, the reason, `apiError`]. */
+const LOST: Record<string, [Script, string, object?]> = {
+  "an agent that it started": [lostOne, "1 of 1 nested agents ended without a result: demo:other (server_error)", { kind: "server_error" }],
+  "an agent that perhaps the model refused": [
+    { ...lostOne, tasks: [{ ...child, status: "failed", error: "invalid_request" }] },
+    "1 of 1 nested agents ended without a result: demo:other (cause not confirmed: invalid_request)",
+  ],
+  "one of two, and it is not the one that is ours": [
+    { ...lostOne, tasks: [{ ...OWN, status: "failed", error: "rate_limit" }, { ...child, agent_id: "a3", status: "completed" }, ...lostOne.tasks] },
+    "1 of 2 nested agents ended without a result: demo:other (server_error)", { kind: "server_error" },
+  ],
 };
 const GOOD: Record<string, Script> = {
   "a run that ends well": {},
   "a run whose agent started another one": { starts: [OWN, child], stops: [child, {}] },
   "an agent that it started and stopped with": { starts: [OWN, child] },
+  "a run whose agent started one that answered at the second attempt": { ...lostOne, tasks: [{ ...child, status: "completed", error: "server_error" }] },
+  "a run whose stream tells of our agent as of one that it started": { tasks: [{ ...OWN, status: "failed", error: "server_error" }] },
   "a message of the stream without a session, among others with it": { stream: [S, undefined] },
   "a run that wrote into its starter": { writes: true },
   "a run whose starter is held by another program": {},
 };
 const FAULT = "a fault of the harness";
-const scripts: Record<string, Script> = { ...GOOD, ...Object.fromEntries(Object.entries(BAD).map(([k, [s]]) => [k, s])), [FAULT]: {}, "a fault, and the SDK failed too": { throws: "late" } };
+const FAULTS: Record<string, Script> = {
+  [FAULT]: {},
+  "a fault, and the SDK failed too": { throws: "late" },
+  "a fault, and a lost agent": lostOne,
+  // It is met where the run is judged, and not in the loop over the stream, where it would pass for an error of the SDK.
+  "a message of a lost agent that cannot be read": { ...lostOne, tasks: [{ ...lostOne.tasks[0], unreadable: true }] },
+};
+const scripts: Record<string, Script> = { ...GOOD, ...FAULTS, ...Object.fromEntries([...Object.entries(BAD), ...Object.entries(LOST)].map(([k, [s]]) => [k, s])) };
 
 let temp = "";
 let files = 0;
@@ -162,12 +191,13 @@ async function* play(options: Row) {
     timestamp: `2026-12-24T00:00:0${n}.000Z`,
   });
   const model = options.model;
+  const usage = { input_tokens: 3, output_tokens: 5 };
   const rows = [
     line(0, "user", { content: `Base directory for this skill: ${folder}\n\n${name}` }),
     { ...line(1, "attachment", {}), message: undefined, attachment: { type: "skill_listing", content: "- demo:x: What it is for." } },
-    line(2, "assistant", { id: "m1", model, content: [{ type: "tool_use", id: "t1", name: "Skill", input: { skill: "demo:x" } }] }),
+    line(2, "assistant", { id: "m1", model, usage, content: [{ type: "tool_use", id: "t1", name: "Skill", input: { skill: "demo:x" } }] }),
     line(3, "user", { content: [{ type: "tool_result", tool_use_id: "t1", content: "Launching skill: demo:x" }] }),
-    line(4, "assistant", { id: "m2", model, content: [{ type: "text", text: "Done." }] }),
+    line(4, "assistant", { id: "m2", model, usage, content: [{ type: "text", text: "Done." }] }),
   ];
   const text = script.file?.(rows) ?? rows;
   const file = join(temp, `${files++}.jsonl`);
@@ -178,10 +208,27 @@ async function* play(options: Row) {
   const starts = async () => { for (const s of script.starts ?? [OWN]) await hook("SubagentStart", s); };
   const stops = async () => { for (const s of script.stops ?? [{}]) await hook("SubagentStop", { ...end, ...s }); };
   for (const session_id of script.stream ?? [S]) yield { type: "system", subtype: "init", claude_code_version: "9.9.9", session_id };
-  for (const step of script.stopFirst ? [stops, starts] : [starts, stops]) await step();
+  const [first, second] = script.stopFirst ? [stops, starts] : [starts, stops];
+  await first();
+  for (const { agent_id, agent_type, status, error, unreadable } of script.tasks ?? []) {
+    const call = { type: "system", session_id: S, task_id: agent_id, tool_use_id: `t-${agent_id}` };
+    yield { ...call, subtype: "task_started", task_type: "local_agent", subagent_type: agent_type };
+    if (unreadable) yield { type: "assistant", session_id: S, parent_tool_use_id: call.tool_use_id };
+    if (error) await hook("StopFailure", { session_id: S, agent_id, agent_type, error });
+    yield { ...call, subtype: "task_notification", status };
+  }
+  await second();
   yield* script.results ?? (script.throws ? [] : [success]);
   if (script.throws) throw new Error(script.throws);
 }
+
+/** What the transcript of a confirmed run says. */
+const CONFIRMED = {
+  text: "Done.", sessionId: S, toolsUsed: ["Skill"], skillsLoaded: ["demo:x"], numTurns: 2,
+  modelUsed: "claude-opus-5-6", effortUsed: "high", agentRun: { id: "a1", type: "demo:worker", preloaded: [] },
+  skillSource: "plugins", skillListing: { visibility: "complete", described: ["demo:x"] }, // it has the Skill tool, so a list
+  metrics: { inputTokens: 6, outputTokens: 10, toolCallCount: 1 },
+};
 
 describe("the end of a real agent's run", () => {
   const run: Record<string, Result | Error> = {};
@@ -220,20 +267,27 @@ describe("the end of a real agent's run", () => {
   test.each(Object.keys(GOOD))("measured: %s", (name) => {
     expect((run[name] as Result).measurementError).toBeUndefined();
     expect(run[name]).toMatchObject({
-      text: "Done.", isError: false, sessionId: S, toolsUsed: ["Skill"], skillsLoaded: ["demo:x"], numTurns: 2,
-      modelUsed: "claude-opus-5-6", effortUsed: "high", agentRun: { id: "a1", type: "demo:worker" },
-      skillSource: "plugins", skillListing: { visibility: "complete", described: ["demo:x"] }, // it has the Skill tool, so a list
+      ...CONFIRMED, isError: false, errorSubtype: undefined, apiError: undefined,
     });
+  });
+
+  test.each(Object.entries(LOST).map(([name, [, why, api]]) => [name, why, api] as const))("not measured, and what is confirmed stays: %s was lost", (name, why, api) => {
+    expect(run[name]).toMatchObject({ ...CONFIRMED, isError: true, errorSubtype: "error", measurementError: why });
+    expect((run[name] as Result).apiError).toEqual(api);
   });
 
   test.each(Object.entries(BAD).map(([name, [, why]]) => [name, why] as const))("not measured: %s", (name, why) => {
     expect(run[name]).not.toBeInstanceOf(Error);
     expect((run[name] as Result).measurementError).toMatch(why);
     // Nothing the agent did is told, so nobody can read "it used no skill" out of it.
-    expect(run[name]).toMatchObject({ isError: true, text: "", toolsUsed: [], skillsAttempted: [], skillsLoaded: [], filesRead: [] });
+    expect(run[name]).toMatchObject({
+      isError: true, text: "", toolsUsed: [], skillsAttempted: [], skillsLoaded: [], filesRead: [], numTurns: 0,
+      metrics: { inputTokens: 0, outputTokens: 0, toolCallCount: 0 },
+    });
+    expect((run[name] as Result).apiError).toBeUndefined();
   });
 
-  test.each([FAULT, "a fault, and the SDK failed too"])("%s is thrown and not taken for a run that could not be measured", (name) => {
+  test.each(Object.keys(FAULTS))("%s is thrown and not taken for a run that could not be measured", (name) => {
     expect(run[name]).toBeInstanceOf(TypeError);
   });
 

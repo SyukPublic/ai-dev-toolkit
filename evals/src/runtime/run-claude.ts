@@ -3,7 +3,7 @@
  * extracts what the session ACTUALLY did (tools, subagents, skills, reads) — not its prose.
  */
 
-import { query, type Options, type SDKMessage, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type SDKMessage, type SdkPluginConfig, type StopFailureHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { EVAL_EFFORT, EVAL_MODEL, EVAL_SKILL_LISTING, MAX_TURNS } from "../config.js";
 import { REPO_ROOT } from "../artifacts/paths.js";
 import { subscriptionEnv } from "./env.js";
@@ -14,6 +14,7 @@ import {
   type ListingCheck,
   type SkillListingMode,
 } from "./skill-listing.js";
+import { NestedAgents } from "./nested-agents.js";
 import { endingOf, type ApiError, type SessionEnd } from "./session-end.js";
 import { SessionTrace } from "./session-trace.js";
 import type { SkillUse } from "./skill-trace.js";
@@ -74,9 +75,9 @@ export interface Result extends SkillUse {
   /** Set when a real agent was run (run-subagent.ts), not its definition injected into a session. */
   agentRun?: AgentRun;
   /**
-   * Why this run measured nothing: the API gave no answer, the session broke off or ended in a way nobody knows. For a real
-   * agent also: its transcript is missing or not surely its own, the configuration could not be confirmed, or the time was
-   * up. The empty lists above then mean "not known" and never "did not".
+   * Why this run measured nothing: the API gave no answer, the session broke off or ended in a way nobody knows, or an agent
+   * that it started was lost (nested-agents.ts). For a real agent also: its transcript is missing or not surely its own, the
+   * configuration could not be confirmed, or the time was up. Empty lists above then mean "not known" and never "did not".
    */
   measurementError?: string;
   /** Beside `measurementError`, where a field names the API as the cause. */
@@ -222,6 +223,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   let effortUsed: string | undefined;
   let cliVersion: string | undefined;
   const modelsUsed = new Set<string>();
+  const nested = new NestedAgents();
   const options: Options = {
     model,
     // Omitted entirely when unset, so every pre-existing row's conditions stay reproducible —
@@ -240,8 +242,11 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     ...(opts.plugins ? { plugins: opts.plugins } : {}),
     settings,
     env: withListingBudget(env as Record<string, string>, listingMode, opts.skillListing?.budget),
-    // Only reads what the CLI says about the turn; the model sees nothing of it.
-    hooks: { Stop: [{ hooks: [async (input) => ((effortUsed = input.effort?.level ?? effortUsed), {})] }] },
+    // They only read what the CLI says; the model sees nothing of it.
+    hooks: {
+      Stop: [{ hooks: [async (input) => ((effortUsed = input.effort?.level ?? effortUsed), {})] }],
+      StopFailure: [{ hooks: [async (input) => (nested.stopFailure(input as StopFailureHookInput), {})] }],
+    },
   };
 
   const trace = new SessionTrace();
@@ -275,6 +280,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   try {
     loop: for await (const msg of messagesOf({ prompt, options })) {
       began = true;
+      nested.message(msg);
       sessionId ??= (msg as { session_id?: string }).session_id;
       if (msg.type === "system" && msg.subtype === "init") cliVersion = msg.claude_code_version;
       if (msg.type === "assistant") {
@@ -323,7 +329,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     end.thrown = err.message;
   }
   // Stopped because the evidence was in: whatever came of tearing the session down, that is a normal end.
-  const ending = stoppedEarly ? {} : endingOf(end);
+  const ending = stoppedEarly ? {} : nested.endOf(endingOf(end));
 
   // Without a result message nobody says how long it took, so fall back to the wall-clock duration.
   if (!end.result) durationMs = Date.now() - startedAt;
