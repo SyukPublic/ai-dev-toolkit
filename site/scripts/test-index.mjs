@@ -61,11 +61,12 @@ assert.equal(command.invocation, '/fixture-plugin:sample-command');
 const mcp = byId.get('mcp-server:fixture-plugin/sample-server');
 assert.ok(mcp, 'mcp-server artifact missing');
 
-// 2. Bad fixture: missing description/version must fail the build.
+// 2. Bad fixture: missing description/version and a link without a target must fail the build.
 const bad = runIndexer('test-fixtures/repo-bad', path.join(outDir, 'bad.json'));
 assert.notEqual(bad.status, 0, 'indexer must fail on missing description/version');
 assert.match(bad.stderr, /missing description/);
 assert.match(bad.stderr, /missing version/);
+assert.match(bad.stderr, /plugins\/bad-plugin\/README\.md: link "docs\/gone\.md": there is no plugins\/bad-plugin\/docs\/gone\.md/);
 
 // 3. Real repo: must always build (empty catalog is valid).
 const realOut = path.join(outDir, 'real.json');
