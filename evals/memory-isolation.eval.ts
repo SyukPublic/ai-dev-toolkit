@@ -27,7 +27,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { runClaude, logTrace } from "./src/index.js";
+import { assertAnswered, runClaude, logTrace } from "./src/index.js";
 import { subscriptionEnv } from "./src/runtime/env.js";
 import { EVAL_MODEL } from "./src/config.js";
 
@@ -88,4 +88,5 @@ test("no session sees the auto-memory of whoever runs the evals", async () => {
   const harness = await runClaude(PROMPT, { cwd: project, maxTurns: 1 });
   logTrace("memory isolation probe", harness);
   expect(harness.text, `the harness session quoted the planted memory:\n${harness.text}`).not.toContain(canary);
+  assertAnswered(harness); // a session without an answer quotes nothing either
 });

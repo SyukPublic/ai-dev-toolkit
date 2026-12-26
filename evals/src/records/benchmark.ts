@@ -182,14 +182,16 @@ const mean = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a
 /** One configuration over the shared runs. The rate is the mean of the cases' rates, so a case with runs left out on
  *  one side weighs the same on both; with equal numbers of runs that is the plain pooled rate. */
 function summarize(all: EvalRecord[], shared: EvalRecord[], cases: NodeAggregate[]) {
+  // As in `aggregate`: what a run cost that measured nothing is on its row and in no mean; a run whose judge failed counts.
+  const measured = shared.filter((r) => r.measurement_error === undefined);
   return {
     n: shared.filter((r) => !isUnscored(r)).length,
     unscored: shared.filter(isUnscored).length,
     left_out: all.length - shared.length,
     pass_rate: mean(cases.map((c) => c.pass.rate)),
-    outputTokens: calcStats(shared.map((r) => r.metrics?.outputTokens ?? 0)),
-    durationMs: calcStats(shared.map((r) => r.metrics?.durationMs ?? 0)),
-    numTurns: calcStats(shared.map((r) => r.num_turns ?? 0)),
+    outputTokens: calcStats(measured.map((r) => r.metrics?.outputTokens ?? 0)),
+    durationMs: calcStats(measured.map((r) => r.metrics?.durationMs ?? 0)),
+    numTurns: calcStats(measured.map((r) => r.num_turns ?? 0)),
   };
 }
 

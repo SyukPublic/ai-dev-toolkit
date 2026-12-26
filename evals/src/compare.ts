@@ -60,7 +60,8 @@ export function classifyFlip(
   passedInB: boolean,
   lt: { passed: number; total: number; rate: number },
   /**
-   * B's session ended in a genuine failure (`error_subtype: "error"` — an API error, a crash) rather
+   * B's session ended in a genuine failure (`error_subtype: "error"` — an API error, a crash; on a row from before
+   * 2026-12-26, since then such a row has a `measurement_error` and no outcome to compare) rather
    * than by producing a bad answer. Such a row is not a regression at any lifetime rate: measured, an
    * `API Error: 529 Overloaded` cost a whole run of five and its rows carry `outputTokens: 0` with an
    * empty `practices`, which reads as a failing case. A turn-cap end is NOT this — it is the normal,

@@ -285,7 +285,9 @@ needs a turn cap sized for `Skill` + `Read` (10, not the content tier's 4).
 
 Scoring is two-stage: a deterministic **grounding gate** (`patternMatch`, substring slots)
 runs first; the **LLM judge** (binary PASS/FAIL per practice, verbatim-evidence rule) runs
-only if the gate passes. Cheap failures stay cheap.
+only if the gate passes. Cheap failures stay cheap. A session that ended without an answer (refused by the API, broken off,
+or in a way the harness does not know) leaves a `measurement_error` and no verdict, while a refusal by the model itself is a
+FAIL without a judge (`src/runtime/session-end.ts`, table in `evals/README.md`).
 
 A suite is a trio colocated with the plugin that ships the artifact:
 `<name>.eval.ts` (registration) + `<name>.cases.ts` (prompts and practices) + `fixtures/`.

@@ -7,6 +7,7 @@
 
 import { EVAL_JUDGE_MODEL } from "../config.js";
 import { runContent } from "../runtime/dispatch.js";
+import { REFUSAL } from "../runtime/session-end.js";
 
 const JUDGE_RUBRIC =
   "You are a strict, blind evaluator. Given an OUTPUT and a list of PRACTICES, judge each " +
@@ -47,11 +48,13 @@ interface JudgeRow {
   evidence?: unknown;
 }
 
+/** The beginning and the end of a reply, for the message of an error. */
+const shown = (text: string): string => (text.length > 400 ? `${text.slice(0, 200)} [...] ${text.slice(-200)}` : text);
+
 function parseVerdict(text: string): JudgeRow[] {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
-  const shown = text.length > 400 ? `${text.slice(0, 200)} [...] ${text.slice(-200)}` : text;
-  const fail = (why: string) => new JudgeError(`${why}: ${shown}`);
+  const fail = (why: string) => new JudgeError(`${why}: ${shown(text)}`);
   if (start === -1 || end === -1 || end < start) throw fail("judge returned no JSON");
   let obj: { results?: unknown };
   try {
@@ -117,9 +120,18 @@ export async function llmJudge(output: string, practices: string[], model = EVAL
   // (see evals/INSIGHTS.md 2026-07-09/11). Extra turns only ever run in exactly those cases, and
   // an in-session continuation is cheaper than an external retry (the prompt embeds the whole
   // OUTPUT under judgement). allowedTools stays [], which gives the session no tools at all.
-  const ask = async () => parseVerdict((await runContent(prompt, { allowedTools: [], maxTurns: 3, model })).text);
-  // Only an UNREADABLE reply is asked again, never an unwelcome one: a retry that could see the verdict
-  // would pick the better of two.
+  const ask = async () => {
+    const { text, errorSubtype, measurementError } = await runContent(prompt, { allowedTools: [], maxTurns: 3, model });
+    if (measurementError !== undefined) {
+      const why = `the judge gave no answer: ${measurementError}`;
+      throw text ? new JudgeError(why) : new Error(why); // one that broke off without a word is not asked again
+    }
+    // Before the text is read: what a judge wrote before it refused can look like a whole verdict, and is none.
+    if (errorSubtype === REFUSAL) throw new JudgeError(`the judge refused: ${shown(text) || "without a word"}`);
+    return parseVerdict(text);
+  };
+  // Only a reply WITHOUT a verdict is asked again (unreadable, refused, broken off half-way), never an unwelcome one: a retry that
+  // could see the verdict would pick the better of two.
   let rows: JudgeRow[] | undefined;
   let calls = 0;
   while (rows === undefined) {

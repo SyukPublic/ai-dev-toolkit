@@ -1,6 +1,6 @@
 /**
  * The two ledgers and the reply files, as real vitest processes leave them when they run at the same time and share one
- * results folder. No model: the suites are in ledger-fixture/, everything else is the harness itself. About 15 seconds.
+ * results folder. No model: the suites are in ledger-fixture/, everything else is the harness itself. About 40 seconds.
  */
 
 import { spawn } from "node:child_process";
@@ -44,10 +44,13 @@ function allPassed({ code, text }: Ended): boolean {
   const summaries = text.match(/^\s*Tests\b.*$/gm) ?? [];
   return code === 0 && summaries.length === 1 && /^\s*Tests +([1-9]\d*) passed \(\1\)$/.test(summaries[0]);
 }
-const run = [VITEST, "run", ...CONFIG];
+const run = [VITEST, "run", ...CONFIG, FILE, "src/ledger-fixture/two.eval.ts"];
+const ENDS = "src/ledger-fixture/ends.eval.ts";
 const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src/ledger-fixture/two.eval.ts", ...CONFIG, ...args];
 
-const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "" };
+const bench = (tests: string) => ["--import", "tsx", "src/records/benchmark.ts", ENDS, ...CONFIG, "-t", tests, "-n", "1"];
+
+const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "", ends: "", noCandidate: "", noBase: "", someRefused: "" };
 const out: Record<string, string> = {};
 const codes: Record<string, number | null> = {};
 const read = <T,>(dir: string, file: string): T[] =>
@@ -59,7 +62,7 @@ const name = (nodeid: string) => nodeid.split(" > ").pop();
 
 beforeAll(async () => {
   // Here and not above: `vitest list` loads this file and runs no afterAll.
-  for (const key of ["plain", "manual", "series", "temp", "refused", "lost", "gap"] as const) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
+  for (const key of Object.keys(dirs) as (keyof typeof dirs)[]) dirs[key] = mkdtempSync(join(tmpdir(), "eval-ledgers-"));
   // Every process of these two finds a folder in its way, under the name that only its pid tells apart, with a file in it.
   const inTheWay = join(dirs.temp, "in-the-way.mjs");
   writeFileSync(inTheWay, `
@@ -84,6 +87,10 @@ beforeAll(async () => {
     noBaseline: start(dirs.refused, run, { EVAL_AGENT_RUN: "subagent", EVAL_CONFIG: "baseline" }),
     lift: start(dirs.series, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_RUN_ID: "mine" }),
     gap: start(dirs.gap, ["--import", "tsx", "src/records/benchmark.ts", FILE, ...CONFIG, "-t", "^skill:one (same name|dies)", "-n", "1"]),
+    ends: start(dirs.ends, [VITEST, "run", ...CONFIG, ENDS]),
+    noCandidate: start(dirs.noCandidate, bench("^skill:bench refused candidate")),
+    noBase: start(dirs.noBase, bench("^skill:bench refused baseline")),
+    someRefused: start(dirs.someRefused, bench("^skill:bench (always fails|refused candidate)")),
   };
   for (const [key, job] of Object.entries(jobs)) ({ code: codes[key], text: out[key] } = await job);
 }, 120_000);
@@ -246,4 +253,53 @@ test("a benchmark in which one of two tests always dies: a lift over the other o
   expect(gaps).toMatchObject([{ what: "no_record", candidate: [1], baseline: [1] }]);
   expect(name(gaps[0].test)).toBe("dies");
   for (const config of ["candidate", "baseline"]) expect(file(`vitest-${config}-1.log`)).toMatch(/FAIL .*skill:one > dies\nError: the session died/);
+});
+
+/** What a case of each kind leaves for a session that ended so: [row, test in vitest]. `undefined`: the field is not there. */
+const notMeasured = () => ({ outcome: false, measurement_error: expect.any(String), trace: false, score: undefined, judge_calls: undefined, activated: undefined });
+const REFUSED = { outcome: false, error_subtype: "refusal", measurement_error: undefined, api_error: undefined, score: undefined, judge_calls: undefined, trace: { tools: [] } };
+test.each<[string, (label: string) => object, (test: string) => string]>([
+  ["the API refuses", () => ({ ...notMeasured(), api_error: { status: 529, kind: "server_error" }, metrics: { durationMs: 205_000 } }), () => "fail"],
+  ["an unknown end", () => ({ ...notMeasured(), api_error: undefined }), () => "fail"],
+  ["the model refuses", () => ({ ...REFUSED, activated: undefined }), () => "fail"],
+  ["the model refuses after the skill", (label) => ({ ...REFUSED, activated: /tive$/.test(label) ? true : undefined }), () => "fail"],
+  // The control: an end that is known and leaves something to judge changes nothing.
+  ["the turn cap", (label) => ({
+    outcome: /judged|negative|control|bespoke/.test(label), error_subtype: "error_max_turns", measurement_error: undefined,
+    activated: /tive$/.test(label) ? false : undefined, score: label === "judged" ? 1 : undefined,
+  }), (test) => (/judged|tive$|bespoke/.test(test) ? "pass" : "fail")],
+])("%s: what each kind of case leaves in the ledgers", (end, expected, state) => {
+  const of = <T extends { nodeid: string }>(rows: T[]) => rows.filter((r) => r.nodeid.includes(` > ends:${end} > `));
+  const rows = of(records(dirs.ends));
+  expect(rows.map((r) => r.label).sort(), out.ends).toEqual(["bespoke", "contrast [control]", "contrast [treatment]", "dispatch", "judged", "negative", "positive", "trace"]);
+  for (const r of rows) {
+    const fields = Object.entries(expected(r.label));
+    expect(r, r.label).toMatchObject(Object.fromEntries(fields.filter(([, value]) => value !== undefined)));
+    for (const [field, value] of fields) if (value === undefined) expect(r, r.label).not.toHaveProperty(field);
+  }
+  expect(of(history(dirs.ends)).map((h) => [name(h.nodeid), h.outcome]).sort()).toEqual(
+    ["bespoke", "contrast", "dispatch", "judged", "negative", "positive", "trace"].map((t) => [t, state(t)]),
+  );
+});
+
+test("the end of the summary says how many activation runs have no result, and none of them is a miss", () => {
+  expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) not measured/);
+  expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) refused by the model/);
+  expect(out.ends).toContain("2/4 activation outcome(s) as intended this run (positives engaging, negatives staying out), 6 run(s) without a result");
+  // The one session that did end, at the turn cap, is the only one said to have done without the skill.
+  expect(out.ends.match(/"positive" did not activate security/g), out.ends).toHaveLength(1);
+});
+
+test.each<[keyof typeof dirs, number, RegExp, object, string[]]>([
+  ["noCandidate", 1, /NO RESULT: /, { candidate: { verdicts: 0, without_verdict: 1 } }, ["candidate"]],
+  ["noBase", 1, /NO RESULT: /, { candidate: { verdicts: 1, without_verdict: 0 }, baseline: { verdicts: 0, without_verdict: 1 } }, ["baseline", "candidate"]],
+  ["someRefused", 2, /INCOMPLETE: [^]*lift: 0% pass rate \(over 1 of 2 selected tests\)/, { candidate: { verdicts: 1, without_verdict: 1 }, baseline: { verdicts: 2, without_verdict: 0 } }, ["baseline", "candidate"]],
+])("a benchmark whose sessions the API refused: %s", (key, code, says, counts, ran) => {
+  expect(codes[key], out[key]).toBe(code);
+  expect(out[key]).toMatch(says);
+  const [report] = readdirSync(join(dirs[key], "benchmarks"));
+  const { completion, delta } = JSON.parse(readFileSync(join(dirs[key], "benchmarks", report, "benchmark.json"), "utf8"));
+  expect(completion).toMatchObject(counts);
+  expect(delta.pass_rate).toBe(code === 1 ? null : 0);
+  expect([...new Set(records(dirs[key]).map((r) => r.config))].sort()).toEqual(ran); // no baseline where no lift is possible
 });

@@ -61,12 +61,18 @@ export default class ActivationReporter {
       const want = a.shouldActivate
         ? `positive${a.indicative ? ", indicative" : ""}`
         : "negative — non-engagement is the pass";
-      const c = engagedColor(a);
-      console.log(
-        `\n  ${c}${a.engaged.passed}/${a.engaged.total} ${pct(a.engaged.rate).padStart(4)}${RESET} engaged  ` +
-          `${a.skill}  ${DIM}(${want})${RESET}`,
-      );
+      const rate = a.engaged.total
+        ? `${engagedColor(a)}${a.engaged.passed}/${a.engaged.total} ${pct(a.engaged.rate).padStart(4)}${RESET} engaged`
+        : `${RED}no result${RESET}`;
+      console.log(`\n  ${rate}  ${a.skill}  ${DIM}(${want})${RESET}`);
       console.log(`      ${DIM}${a.nodeid.split(" > ").slice(-1)[0]}${RESET}`);
+      if (a.unmeasured) {
+        console.log(`      ${RED}${a.unmeasured} run(s) not measured${RESET} ${DIM}— in no rate; see measurement_error in results/records.jsonl${RESET}`);
+      }
+      if (a.refused) {
+        console.log(`      ${RED}${a.refused} run(s) refused by the model${RESET} ${DIM}— a FAIL, and not known whether the skill would have engaged${RESET}`);
+      }
+      if (!a.engaged.total) continue; // nothing to hold against a history or a floor
       const confirmed = isConfirmed(a.environment);
       if (!confirmed) {
         const target = a.environment.endsWith("-target")
@@ -111,9 +117,11 @@ export default class ActivationReporter {
       a.shouldActivate ? a.engaged.passed : a.engaged.total - a.engaged.passed;
     const asIntended = nodeids.reduce((n, id) => n + correct(fresh[id]), 0);
     const rows = nodeids.reduce((n, id) => n + fresh[id].engaged.total, 0);
+    const lost = nodeids.reduce((n, id) => n + fresh[id].unmeasured + fresh[id].refused, 0);
     console.log(
-      `\n${asIntended === rows ? GREEN : RED}${asIntended}/${rows}${RESET} activation outcome(s) ` +
-        `as intended this run ${DIM}(positives engaging, negatives staying out)${RESET}\n`,
+      `\n${asIntended === rows && !lost ? GREEN : RED}${asIntended}/${rows}${RESET} activation outcome(s) ` +
+        `as intended this run ${DIM}(positives engaging, negatives staying out)${RESET}` +
+        `${lost ? `, ${RED}${lost} run(s) without a result${RESET}` : ""}\n`,
     );
   }
 }

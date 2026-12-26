@@ -3,7 +3,7 @@
  * extracts what the session ACTUALLY did (tools, subagents, skills, reads) — not its prose.
  */
 
-import { query, type Options, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type SDKMessage, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
 import { EVAL_EFFORT, EVAL_MODEL, EVAL_SKILL_LISTING, MAX_TURNS } from "../config.js";
 import { REPO_ROOT } from "../artifacts/paths.js";
 import { subscriptionEnv } from "./env.js";
@@ -14,6 +14,7 @@ import {
   type ListingCheck,
   type SkillListingMode,
 } from "./skill-listing.js";
+import { endingOf, type ApiError, type SessionEnd } from "./session-end.js";
 import { SessionTrace } from "./session-trace.js";
 import type { SkillUse } from "./skill-trace.js";
 
@@ -37,7 +38,10 @@ export interface Result extends SkillUse {
   filesRead: string[];
   numTurns: number;
   isError: boolean;
-  /** SDK result subtype when not success (e.g. "error_max_turns"); "error" for thrown SDK failures. */
+  /**
+   * How it ended when not normally (session-end.ts): `error_max_turns`, `max_output_tokens` and `refusal` leave something to
+   * judge. Any other comes with `measurementError`.
+   */
   errorSubtype?: string;
   /**
    * The model this run ACTUALLY used — the resolved `opts.model ?? EVAL_MODEL`, not the config
@@ -70,10 +74,13 @@ export interface Result extends SkillUse {
   /** Set when a real agent was run (run-subagent.ts), not its definition injected into a session. */
   agentRun?: AgentRun;
   /**
-   * Why this run measured nothing: the agent's transcript is missing or not surely its own, the configuration could not
-   * be confirmed, or the time was up. The empty lists above then mean "not known" and never "did not".
+   * Why this run measured nothing: the API gave no answer, the session broke off or ended in a way nobody knows. For a real
+   * agent also: its transcript is missing or not surely its own, the configuration could not be confirmed, or the time was
+   * up. The empty lists above then mean "not known" and never "did not".
    */
   measurementError?: string;
+  /** Beside `measurementError`, where a field names the API as the cause. */
+  apiError?: ApiError;
   metrics: Metrics;
 }
 
@@ -183,6 +190,16 @@ export const memoryIsolation = (): Pick<Options, "settings" | "env"> => ({
 /** The model name on a message the CLI wrote itself, such as an API error. */
 export const SYNTHETIC = "<synthetic>";
 
+/** Something the SDK threw, and no fault of our own in the loop over its messages. */
+class SdkThrew extends Error {}
+async function* messagesOf(params: Parameters<typeof query>[0]): AsyncGenerator<SDKMessage, void> {
+  try {
+    yield* query(params);
+  } catch (cause) {
+    throw new SdkThrew(String(cause), { cause });
+  }
+}
+
 /** Run one headless Claude turn-loop and extract what it ACTUALLY did (not its prose). */
 export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<Result> {
   const allowedTools = opts.allowedTools ?? [];
@@ -231,8 +248,8 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   const { textParts, tools, subagents, skills, reads } = trace;
   let sessionId: string | undefined;
   let resultText = "";
-  let isError = false;
-  let errorSubtype: string | undefined;
+  const end: SessionEnd = {};
+  let began = false;
   let numTurns = 0;
   // Resource metrics, read defensively off the result message (field names verified against the
   // installed SDK's types). On the subscription path total_cost_usd is meaningless, so we ignore
@@ -254,14 +271,16 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     }) ?? false;
 
   // The SDK throws on an error result (e.g. max-turns). We still want the partial output
-  // and the tool/subagent trace we collected, so catch and fall through with isError=true.
+  // and the tool/subagent trace we collected, so catch and let the end speak for itself (session-end.ts).
   try {
-    loop: for await (const msg of query({ prompt, options })) {
+    loop: for await (const msg of messagesOf({ prompt, options })) {
+      began = true;
       sessionId ??= (msg as { session_id?: string }).session_id;
       if (msg.type === "system" && msg.subtype === "init") cliVersion = msg.claude_code_version;
       if (msg.type === "assistant") {
         numTurns++;
         if (!msg.parent_tool_use_id && msg.message.model !== SYNTHETIC) modelsUsed.add(msg.message.model);
+        if (!msg.parent_tool_use_id) end.error = msg.error;
         outputTokens += (msg.message as any).usage?.output_tokens ?? 0;
         for (const block of msg.message.content as any[]) {
           // Evidence is in — break the loop before a heavy nested subagent runs to completion.
@@ -283,8 +302,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
           }
         }
       } else if (msg.type === "result") {
-        isError = msg.subtype !== "success";
-        if (isError) errorSubtype = msg.subtype;
+        end.result = msg;
         const m = msg as any;
         numTurns = m.num_turns ?? 0;
         durationMs = m.duration_ms ?? 0;
@@ -294,24 +312,21 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
       }
     }
   } catch (err) {
-    isError = true;
-    // The SDK surfaces max-turns as a thrown error (not a result message) on this path — classify
-    // it so callers can tell an EXPECTED turn-cap end (negative activation case) from a real crash.
-    errorSubtype = /maximum number of turns/i.test(String(err)) ? "error_max_turns" : "error";
-    // A turn-cap end is never a crash, even when the session produced no prose at all — for a
-    // trace-asserted case the TRACE is the measurement, and an activation negative is designed to
-    // run to the cap. Re-throwing here was the cause of the long-unexplained shrinking denominator:
-    // the throw escapes `await task(...)`, which sits OUTSIDE the try/finally that calls record(), so
-    // the case vanished from the ledger entirely and the series silently averaged over fewer runs
-    // than it printed. It also failed the case, which for a negative is the opposite of the truth.
-    // A genuine error with nothing collected still surfaces.
-    if (!resultText && textParts.length === 0 && errorSubtype !== "error_max_turns") {
-      throw err; // nothing usable collected and not a turn-cap end — surface the failure
-    }
+    if (!(err instanceof SdkThrew)) throw err; // a fault of the harness is not one of the session
+    // Without a single message there was no session: the CLI could not be started. Anything else leaves a row. A turn-cap
+    // end is never a crash, even when the session produced no prose at all — for a trace-asserted case the TRACE is the
+    // measurement, and an activation negative is designed to run to the cap. And a session that broke off cost what it
+    // cost. Re-throwing here was the cause of the long-unexplained shrinking denominator: the throw escapes
+    // `await task(...)`, which sits OUTSIDE the try/finally that calls record(), so the case vanished from the ledger
+    // entirely and the series silently averaged over fewer runs than it printed.
+    if (!began) throw err.cause;
+    end.thrown = err.message;
   }
+  // Stopped because the evidence was in: whatever came of tearing the session down, that is a normal end.
+  const ending = stoppedEarly ? {} : endingOf(end);
 
-  // Early stop never reached the result message, so fall back to the wall-clock duration.
-  if (stoppedEarly && durationMs === 0) durationMs = Date.now() - startedAt;
+  // Without a result message nobody says how long it took, so fall back to the wall-clock duration.
+  if (!end.result) durationMs = Date.now() - startedAt;
 
   const given = opts.skills;
   const listing = given && { mode: listingMode, ...(await confirmListing(sessionId, cwd, given.expected)) };
@@ -325,8 +340,10 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     ...(given ? { skillSource: given.source, skillListing: listing } : {}),
     sessionId,
     numTurns,
-    isError,
-    errorSubtype,
+    isError: ending.subtype !== undefined,
+    errorSubtype: ending.subtype,
+    measurementError: ending.failure,
+    apiError: ending.api,
     model,
     effort,
     cliVersion,

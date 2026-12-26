@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { FLAKY_LOW, FLAKY_HIGH, COST_REGRESSION_RATIO } from "../config.js";
+import { REFUSAL } from "../runtime/session-end.js";
 import { isSkill, skillName } from "../runtime/skill-trace.js";
 
 const RECORDS = join(RESULTS_DIR, "records.jsonl");
@@ -107,15 +108,17 @@ export interface EvalRecord {
   /**
    * How the session ENDED, not a verdict — optional because rows written before it was persisted do
    * not carry it. `is_error: true` with `error_subtype: "error_max_turns"` is the normal, PASSING
-   * ending for a negative activation case. Use these to tell a truncated or failed run from a genuine
-   * content miss before diagnosing a red.
+   * ending for a negative activation case. Use these to tell a truncated or refused run from a genuine
+   * content miss before diagnosing a red. The values are in runtime/session-end.ts.
    */
   is_error?: boolean;
   error_subtype?: string;
   /** The judge gave no verdict. Such a row is neither a pass nor a fail; see `isUnscored`. */
   judge_error?: string;
-  /** The run measured nothing about the agent, and why. Neither a pass nor a fail either, and `trace` is false. */
+  /** The run measured nothing, and why. Neither a pass nor a fail either, and `trace` is false. */
   measurement_error?: string;
+  /** Beside it, where a field of the answer named the API as the cause. No reader decides by it. */
+  api_error?: { status?: number; kind?: string };
   /** Sessions the judge took. */
   judge_calls?: number;
   num_turns: number;
@@ -136,8 +139,8 @@ export interface EvalRecord {
 
 /**
  * A row whose judge failed, or whose run could not be measured. The first carries real metrics and a real output, but
- * nothing was measured about the content; the second (`measurement_error`: no transcript that is surely the agent's,
- * another configuration than the one asked for, the time was up) says nothing about the agent at all. So every pass
+ * nothing was measured about the content; the second (`measurement_error`: the API gave no answer, the session broke off,
+ * no transcript that is surely the agent's, the time was up) says nothing about the agent at all. So every pass
  * rate leaves both out and reports them on their own. Counting a failed judge as a pass was the bug; counting it as a
  * fail would blame the artifact for the judge.
  *
@@ -425,6 +428,20 @@ function skillUse(rows: EvalRecord[]): NodeAggregate["skillUse"] {
   return out;
 }
 
+/**
+ * Whether the skill engaged in the session of this row, or undefined where nobody can say: the run was not measured, or
+ * the model refused before the skill could have been used. The outcome of such a row is FAIL by rule and not because of
+ * what the skill did, so nothing is worked out from it. What was seen before a refusal counts.
+ *
+ * A row from before the activation metadata has no `activated`. There `outcome === (activated === shouldActivate)`, so
+ * the engagement is exact arithmetic, not an inference.
+ */
+export function engagedIn(r: EvalRecord, shouldActivate: boolean): boolean | undefined {
+  if (isUnscored(r)) return undefined;
+  if (r.error_subtype === REFUSAL) return r.activated || undefined;
+  return r.activated ?? r.outcome === shouldActivate;
+}
+
 export interface ActivationAggregate {
   nodeid: string;
   label: string;
@@ -433,6 +450,9 @@ export interface ActivationAggregate {
   indicative: boolean;
   /** How often the skill actually engaged — the raw fact, independent of what the case wanted. */
   engaged: Series;
+  /** Rows in no rate because nobody can say whether it did (`engagedIn`): not measured, or refused by the model first. */
+  unmeasured: number;
+  refused: number;
   /** Distinct models that produced these rows; >1 means the rate pools incomparable runs. */
   models: string[];
   /** The skill environment of the rows counted here, and how many rows of another one were left out. */
@@ -461,15 +481,20 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
 
   const out: Record<string, ActivationAggregate> = {};
   for (const [nodeid, all] of byNode) {
-    const { rows, environment, leftOut } = comparable(all);
-    const last = rows[rows.length - 1];
+    const engaged = (r: EvalRecord) => engagedIn(r, r.should_activate ?? true);
+    const lost = all.filter((r) => engaged(r) === undefined);
+    // As in `aggregate`: a row that says nothing has no environment to compare.
+    const { rows, environment, leftOut } = comparable(all.filter((r) => !lost.includes(r)));
+    const last = rows.at(-1) ?? all[all.length - 1];
     out[nodeid] = {
       nodeid,
       label: last.label,
       skill: last.skill ?? "?",
       shouldActivate: last.should_activate ?? true,
       indicative: Boolean(last.indicative),
-      engaged: series(rows.filter((r) => r.activated).length, rows.length),
+      engaged: series(rows.filter(engaged).length, rows.length),
+      unmeasured: lost.filter(isUnscored).length,
+      refused: lost.filter((r) => !isUnscored(r)).length,
       models: [...new Set(rows.map((r) => r.model ?? "unknown"))].sort(),
       environment,
       leftOut,
@@ -479,9 +504,8 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
 }
 
 /**
- * Engagement recovered from `outcome` for rows that predate the activation metadata. For an
- * activation case `outcome === (activated === shouldActivate)`, so given the polarity the
- * engagement is exact arithmetic, not an inference: activated = shouldActivate ? outcome : !outcome.
+ * Engagement per case, also from rows that predate the activation metadata, where it is recovered from `outcome`
+ * (`engagedIn`). Rows of which nobody can say whether the skill engaged are not counted.
  *
  * Polarity is supplied per `testId` by the caller (from rows that DO carry metadata), which is what
  * keeps this honest — a nodeid whose polarity is unknown is skipped rather than assumed positive.
@@ -503,9 +527,10 @@ export function engagementByOutcome(
     const id = testId(r.nodeid);
     const shouldActivate = polarity[id];
     if (shouldActivate === undefined) continue;
+    const didEngage = engagedIn(r, shouldActivate);
+    if (didEngage === undefined) continue;
     if (environment && relation(skillEnvironment(r), environment[id]) !== "same") continue;
     total.set(id, (total.get(id) ?? 0) + 1);
-    const didEngage = r.activated ?? (shouldActivate ? r.outcome : !r.outcome);
     if (didEngage) engaged.set(id, (engaged.get(id) ?? 0) + 1);
   }
   const out: Record<string, Series> = {};
