@@ -17,6 +17,7 @@ import { gitInfo } from "../git.js";
 import { HISTORY_ENV, currentInvocationId, currentRunId } from "../run-id.js";
 import { pluginsDigest } from "../workspace.js";
 import type { Result } from "../runtime/run-claude.js";
+import { REFUSAL } from "../runtime/session-end.js";
 import type { Verdict } from "../scoring/llm-judge.js";
 
 const RECORDS = join(RESULTS_DIR, "records.jsonl");
@@ -53,12 +54,36 @@ const currentTest = (label = "?"): string => {
   const state = expect.getState();
   return `${state.testPath ?? "?"} > ${state.currentTestName ?? label}`;
 };
-const owner = new AsyncLocalStorage<string>();
+
+/**
+ * Why nothing that a session did not do can speak for it, or undefined: it was not measured, or the model refused the
+ * task. A check of the form "it did not …" holds for both, whatever would have come of an answer.
+ */
+export const faultOf = (r: Pick<Result, "measurementError" | "errorSubtype">): string | undefined =>
+  r.measurementError !== undefined ? `not measured: ${r.measurementError}`
+  : r.errorSubtype === REFUSAL ? "the model refused the task"
+  : undefined;
+
+/** For a test that keeps no record. Ask it after the assertions: what a session was seen to do stays seen. */
+export function assertAnswered(result: Pick<Result, "measurementError" | "errorSubtype">): void {
+  const fault = faultOf(result);
+  if (fault !== undefined) throw new Error(fault);
+}
+
+const owner = new AsyncLocalStorage<{ nodeid: string; fault?: string }>();
 /**
  * Run the body of a test so that its records are filed under it. Vitest goes on when a test has timed out, and the
  * session of that test goes on too: asked at the end, vitest names the test that runs by then.
+ *
+ * And a test with a session that was not measured, or that the model refused, fails, also where its own assertions hold.
  */
-export const ownRecords = (body: () => Promise<void>): Promise<void> => owner.run(currentTest(), body);
+export const ownRecords = (body: () => Promise<void>): Promise<void> => {
+  const own: { nodeid: string; fault?: string } = { nodeid: currentTest() };
+  return owner.run(own, async () => {
+    await body();
+    if (own.fault !== undefined) throw new Error(own.fault);
+  });
+};
 
 export interface RecordData {
   result: Result;
@@ -80,17 +105,17 @@ export interface RecordData {
 }
 
 /**
- * Did the case pass? An explicit caller verdict wins; else a missing verdict is never a pass; else a
- * grounding gate failure short-circuits to false; else the judge threshold; else "did the run itself
- * succeed" (last-resort fallback, for a case that has only a grounding gate).
+ * Did the case pass? Never if nothing was measured or the model refused; else an explicit caller verdict wins; else a
+ * missing verdict is never a pass; else a grounding gate failure short-circuits to false; else the judge threshold; else
+ * "did the run itself succeed" (last-resort fallback, for a case that has only a grounding gate).
  *
- * The second step is the one that was missing. A judge that failed left `verdict` undefined, so the row
+ * The third step is the one that was missing. A judge that failed left `verdict` undefined, so the row
  * fell through to `!result.isError` and was stored as a PASS with no practices, while vitest reported the
  * same case as failed. `eval:repeat` then printed 3/3 over practices judged twice.
  */
 export function deriveOutcome(data: RecordData): boolean {
   const { result, verdict, grounded, threshold, judgeError } = data;
-  if (result.measurementError !== undefined) return false;
+  if (faultOf(result) !== undefined) return false;
   if (data.outcome !== undefined) return data.outcome;
   if (judgeError !== undefined) return false;
   if (grounded !== undefined && grounded < 1) return false;
@@ -107,7 +132,9 @@ export function record(label: string, data: RecordData): void {
   const { result, verdict, grounded, threshold, judgeError, judgeCalls, extra } = data;
   const { agentRun, measurementError } = result;
   const measured = measurementError === undefined;
-  const nodeid = owner.getStore() ?? currentTest(label);
+  const own = owner.getStore();
+  const nodeid = own?.nodeid ?? currentTest(label);
+  if (own) own.fault ??= faultOf(result);
 
   const outcome = deriveOutcome(data);
 
@@ -180,8 +207,8 @@ export function record(label: string, data: RecordData): void {
     label,
     outcome,
     // HOW the session ended, which the row could not express before. `outcome` alone conflates a
-    // content failure with a run that never produced content: a turn-cap end, an API error, a crash.
-    // `runClaude` already classifies this (`error_max_turns` vs `error`) and it was being thrown away,
+    // content failure with a run that never produced content: a turn-cap end, a refusal by the model.
+    // `runClaude` already classifies this (runtime/session-end.ts) and it was being thrown away,
     // so nothing downstream could tell a truncated answer from a bad one — the ledger had to be
     // cross-read against durations and tool counts by hand. Note `is_error: true` is NORMAL and
     // PASSING for a negative activation case, which is designed to run to the cap; it is a
@@ -191,8 +218,10 @@ export function record(label: string, data: RecordData): void {
     // Present only when the judge gave no verdict. `outcome` is false then, but the row is not a red:
     // every rate leaves it out (`isUnscored` in stats.ts).
     judge_error: judgeError,
-    // The same for a run that measured nothing about the agent, and why.
+    // The same for a run that measured nothing, and why. What it cost is in `metrics`, what it said in `output_file`.
     measurement_error: measurementError,
+    // Beside it, where a field of the answer names the API as the cause: HTTP status and kind, as far as they are known.
+    api_error: result.apiError,
     judge_calls: judgeCalls,
     score: verdict?.score,
     threshold,

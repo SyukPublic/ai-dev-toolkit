@@ -44,6 +44,37 @@ describe("llmJudge", () => {
     expect(runContent).toHaveBeenCalledTimes(1);
   });
 
+  test("a judge that the API refused gave no verdict, whatever its text looks like, and is asked as often as before", async () => {
+    const measurementError = "the API gave no answer (529, server_error)";
+    runContent.mockResolvedValue({ ...reply(`${pass} API Error: 529`), measurementError });
+    const error = await llmJudge("output", ["names the cause"]).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JudgeError);
+    expect(error).toMatchObject({ message: `the judge gave no answer: ${measurementError}`, calls: 2 });
+    // One that broke off without a word used to come as an exception, and was not asked again.
+    runContent.mockReset().mockResolvedValue({ ...reply(""), measurementError: "the session broke off" });
+    await expect(llmJudge("output", ["names the cause"])).rejects.toMatchObject({ message: "the judge gave no answer: the session broke off", calls: 1 });
+  });
+
+  // `errorSubtype: "refusal"` is a field of the answer. What the judge had written before it may well be a whole verdict.
+  test.each([["PASS", pass], ["FAIL", pass.replace("true", "false")], ["no JSON", "I can't help with that."], ["nothing", ""]])(
+    "a judge that refused gave no verdict, with %s in its text",
+    async (_, text) => {
+      runContent.mockResolvedValue({ ...reply(text), isError: true, errorSubtype: "refusal" });
+      const error = await llmJudge("output", ["names the cause"]).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(JudgeError);
+      expect(error).toMatchObject({ message: `the judge refused: ${text || "without a word"}`, calls: 2 });
+      expect(runContent).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  test("after a refusal the verdict is that of the second attempt, whatever the first one looked like", async () => {
+    for (const passed of [true, false]) {
+      const verdict = (yes: boolean) => pass.replace("true", String(yes));
+      runContent.mockReset().mockResolvedValueOnce({ ...reply(verdict(!passed)), errorSubtype: "refusal" }).mockResolvedValueOnce(reply(verdict(passed)));
+      expect(await llmJudge("output", ["names the cause"])).toMatchObject({ score: passed ? 1 : 0, calls: 2 });
+    }
+  });
+
   test("a failed session is passed on, not retried as an unreadable reply", async () => {
     runContent.mockRejectedValue(new Error("529 Overloaded"));
     await expect(llmJudge("output", ["names the cause"])).rejects.toMatchObject({ message: "529 Overloaded", calls: 1 });

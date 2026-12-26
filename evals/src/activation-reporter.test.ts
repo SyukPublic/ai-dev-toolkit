@@ -46,3 +46,29 @@ test("a row that another process wrote in the meantime is history and not of thi
   expect(out).toContain("0/1   0% engaged");
   expect(out).toContain("+target): 1/2 50%");
 });
+
+test("runs without a result are named and are in no rate: not measured, and refused by the model before the skill", () => {
+  const lost = { activated: undefined, measurement_error: "the API gave no answer", error_subtype: "error" };
+  const refused = { activated: undefined, error_subtype: "refusal" };
+  const negative = { nodeid: "f > workflow:x trigger > negative", should_activate: false };
+  const out = summary(
+    row({ activated: true, outcome: true }), row(lost), row(refused),
+    mine({ activated: true, outcome: true }), mine(lost), mine(refused),
+    ...[lost, refused, lost].map((over) => mine({ ...negative, ...over })),
+  );
+  expect(out).toContain("1/1 100% engaged  s  (positive)\n      case\n      1 run(s) not measured");
+  expect(out).toContain("all recorded (" + EVAL_ACTIVATION_MODEL + ", project/complete#aaa+target): 2/2 100%");
+  expect(out).toMatch(/no result {2}s {2}\(negative[^]*2 run\(s\) not measured[^]*1 run\(s\) refused by the model/);
+  expect(out).toContain("1/1 activation outcome(s) as intended this run (positives engaging, negatives staying out), 5 run(s) without a result");
+  expect(out).not.toMatch(/other recorded run|never engaged|\b0%/);
+});
+
+test("five refused runs are no skill that never engages", () => {
+  const lost = { activated: undefined, measurement_error: "the API gave no answer", indicative: true };
+  expect(summary(...Array.from({ length: 6 }, () => mine(lost)))).not.toContain("never engaged");
+  expect(summary(...Array.from({ length: 6 }, () => mine({ indicative: true })))).toContain("never engaged"); // the control
+  // Nor is one a miss of a skill that engages at other times, and there is nothing to say about a skill list it never got.
+  const before = row({ activated: true, outcome: true });
+  expect(summary(before, mine(lost))).not.toMatch(/missed this run|not counted|not known whether the description/);
+  expect(summary(before, mine({ indicative: true }))).toContain("missed this run"); // the control
+});

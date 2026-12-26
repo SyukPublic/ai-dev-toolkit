@@ -147,6 +147,17 @@ describe("a mix of both", () => {
   });
 });
 
+test("the means of cost are those of `aggregate`: a session whose judge failed counts, one that measured nothing does not", () => {
+  const cost = (n: number, over: Partial<EvalRecord> = {}) => row(true, { num_turns: n, metrics: { durationMs: n * 100, inputTokens: n, outputTokens: n, toolCallCount: 0 }, ...over });
+  const cand = [cost(10), cost(30, { outcome: false, judge_error: "no JSON" }), cost(0, { outcome: false, measurement_error: "the API gave no answer", trace: false })];
+  const { json } = outputs(cand, [cost(10), cost(10), cost(10)]);
+  const { candidate } = json.run_summary;
+  expect(candidate).toMatchObject({ n: 1, unscored: 2, pass_rate: 1, outputTokens: { mean: 20, n: 2 }, durationMs: { mean: 2000, n: 2 }, numTurns: { mean: 20, n: 2 } });
+  const [{ metrics }] = Object.values(aggregate(cand));
+  for (const key of ["outputTokens", "durationMs", "numTurns"] as const) expect(candidate[key]).toEqual(metrics[key]);
+  expect(json.delta).toMatchObject({ outputTokens: 10, numTurns: 10 });
+});
+
 describe("the status", () => {
   const other = "f.eval.ts > agent:x > other";
   const lost = { judge_error: "no JSON" };

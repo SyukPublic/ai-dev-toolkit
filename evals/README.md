@@ -200,7 +200,9 @@ A run under `subagent` is **confirmed, or it is no measurement** (`src/runtime/r
 Anything else gives the row a `measurement_error` with the reason, an error of the API, the end of the time and a file
 that cannot be read included. Such a case fails in vitest, goes to no judge and is in no rate, metric or environment, and
 its `trace` is `false`, since what the agent did is not known. A mistake of the harness itself is thrown instead. A
-preloaded skill needs no call: it is in `skills_preloaded`, and `skills_attempted` stays empty.
+preloaded skill needs no call: it is in `skills_preloaded`, and `skills_attempted` stays empty. This mode is stricter than
+the others (*When a session gives no answer*): a task that the model refused, and an answer over the token limit, are no
+measurement here either, and the row has the reason without an `api_error`.
 
 The row keeps what was declared, asked for and found apart: `declared_model` / `model` / `model_used`,
 `declared_effort` / `effort` / `effort_used`, beside `cli_version`, `agent_run`, `agent_type` and `agent_id`. The rows of
@@ -228,8 +230,52 @@ Two scorers: a deterministic **grounding gate** (substring slots, `patternMatch`
 the **LLM judge** (binary PASS/FAIL per practice, verbatim-evidence rule, stronger judge
 model) runs only when the gate passes. A judge whose reply cannot be read is asked once more. If that
 fails too, the case fails in vitest and its record carries `judge_error`: the row is **not scored**, so it
-is in no pass rate, and `eval:repeat`, `eval:benchmark` and `eval:compare` report it apart. `judge_calls` says how many
-sessions the judge took.
+is in no pass rate, and `eval:repeat`, `eval:benchmark` and `eval:compare` report it apart. Its tokens, time and turns do
+count in the means, because the session under test did run. `judge_calls` says how many sessions the judge took.
+
+### When a session gives no answer
+
+A session can end without anything to judge, and that says nothing about the artifact. How it ended is read from the
+fields of the SDK, never from the wording of a reply (`src/runtime/session-end.ts`):
+
+| The session ended with | The row | Verdict |
+|---|---|---|
+| an answer, also after a request that the CLI repeated | as ever | by the gate, the judge or the assertion |
+| no answer from the API: refused by the service (400, 401, 403, 404, 413, 429, 5xx) or the connection lost | `measurement_error`, and `api_error` with the HTTP status and the kind as far as a field names them | none |
+| any other error, one the harness does not know included | `measurement_error` with the fields it ended with, no `api_error` | none |
+| a refusal by the model itself | `error_subtype: "refusal"` | FAIL, the judge is not asked |
+| an answer over the output-token limit | `error_subtype: "max_output_tokens"` | by the gate and the judge |
+| the turn cap | `error_subtype: "error_max_turns"` | by the gate, the judge or the assertion: a negative activation case is meant to end so |
+
+- **A row without a verdict is in no pass rate, lift or activation statistic**, whether it has a `measurement_error` or a
+  `judge_error`. The means of tokens, time and turns leave out only the first kind. A row with a `judge_error` counts there.
+- **The case still fails in vitest, whatever it checks:** "it did not call the skill" also holds for a session that did
+  nothing. What the run cost stays in the row's `metrics`, and the text of the error in its `output_file`.
+- **Only a refusal in a field is a refusal of the model.** One in words is an answer, and the judge reads it.
+- **A refusal is a FAIL that says nothing about activation.** If the skill had been used before, `activated` is `true` and
+  counts. If not, the field is absent, and the row is in no engagement rate. The activation summary counts such runs, and
+  those not measured, beside the rate.
+- **On `EVAL_BACKEND=openrouter`** the same holds for the errors of the service, also where they come inside an HTTP 200.
+  Two signs confirm a refusal by the model: `message.refusal`, and an error with `metadata.error_type: "refusal"` (403 or no code).
+  Anything less clear is a `measurement_error`: `finish_reason: "content_filter"` alone, which does not say who held the
+  answer back; `native_finish_reason: "refusal"` alone, the raw word of one provider; signs that contradict each other.
+  The tokens on the row are those of all attempts of the harness, as far as the service reported them. What the client's
+  own retries cost is not known, and not guessed.
+- **The judge's own session** can end so as well. The row then has a `judge_error` that says it. A judge that refused, by a
+  field, gave no verdict, even if a whole one stands in its text. It is asked once more, like one that cannot be read.
+- **A series without any answer** shows `0/0 no verdict` per case in `eval:repeat`, with the number of runs not scored. Its
+  exit code is 0 all the same: it speaks of the activation floor, and nothing was held against that.
+- **Not covered:** an answer cut at the token limit is judged like a whole one, and an agent that a session started and
+  that the API refused is not seen in the row of that session.
+- **Rows recorded before 2026-12-26 were classified by older rules**, are not rewritten, and are not read differently now.
+  A refused session is an ordinary FAIL there, or a PASS where the case waits for something not to happen, and the judge
+  may have read the text of the error. `error_subtype: "error"` finds some of them: rows from before 2026-08-04 have no
+  such field, and only the saved reply shows it. So look at the replies before a decision rests on an old rate.
+
+The two suites that keep no record (`sandbox-write.eval.ts`, `memory-isolation.eval.ts`) ask `assertAnswered` after their own
+check, so none of their tests is green because a session did nothing. `src/runtime/session-end.test.ts`,
+`run-openrouter.test.ts`, `run-claude-end.test.ts` and `safety-suites.test.ts` hold these rules, the last two with the real
+CLI against a stub. No model in any. Run them after an update of the SDK.
 
 ## Running
 
@@ -349,12 +395,9 @@ without a baseline, a wrong `-n` (it takes a whole number, 1 or more).
   `benchmark.json` has the status, the tests selected, recorded and compared, the verdicts expected and received, what
   is missing and in which run, and how each vitest process ended. A report without this field is older than the rule,
   and does not say whether it is complete.
-- **Known limit: `COMPLETE` is as good as the rows.** When the API refuses a session (measured for HTTP 400, 401, 403,
-  404 and 413, and in the ledger for 529), the harness records the text of the error as a reply, and the row is an
-  ordinary FAIL. Such a benchmark counts as complete, and its lift can be 0 because no model ever answered. Before a
-  decision rests on a lift, look for such rows. Those of today have `error_subtype: "error"`. That does not find all the
-  old ones: the field is from 2026-08-04, and three of the five refusals known in our ledger are older. They show only
-  in the saved reply, which is the text of the error ("API Error: 529 …").
+- **`COMPLETE` is as good as the rows.** A session without an answer leaves a row without a verdict, so the benchmark is
+  `INCOMPLETE` or has `NO RESULT` (*When a session gives no answer*). A report made before 2026-12-26 can say `COMPLETE`
+  over sessions that the API refused, and its lift, 0 or not, then says nothing.
 
 `src/records/completion.test.ts` holds the rules, `src/run-vitest.test.ts` the exit codes with a stand-in for vitest,
 and `src/ledgers.test.ts` one benchmark with the real vitest in which a test dies. No model in any.

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { deriveOutcome, writeReply, type RecordData } from "./record.js";
+import { assertAnswered, deriveOutcome, faultOf, writeReply, type RecordData } from "./record.js";
 
 const result = { isError: false } as RecordData["result"];
 const verdict = (score: number): RecordData["verdict"] => ({ results: [], passed: 0, total: 1, score, calls: 1 });
@@ -22,6 +22,12 @@ describe("deriveOutcome", () => {
   test("a run that measured nothing is never a pass, whatever else was said of it", () => {
     const lost = { isError: false, measurementError: "" } as RecordData["result"];
     expect(deriveOutcome({ result: lost, outcome: true, grounded: 1, threshold: 0.6, verdict: verdict(1) })).toBe(false);
+  });
+
+  test("neither is a session that the model refused", () => {
+    const refused = { isError: true, errorSubtype: "refusal" } as RecordData["result"];
+    expect(deriveOutcome({ result: refused, outcome: true })).toBe(false);
+    expect(deriveOutcome({ result: refused, grounded: 1, threshold: 0.6, verdict: verdict(1) })).toBe(false);
   });
 
   test("a verdict is held against the threshold", () => {
@@ -43,6 +49,18 @@ describe("deriveOutcome", () => {
     expect(deriveOutcome({ result: capped, outcome: true })).toBe(true);
     expect(deriveOutcome({ result: capped })).toBe(false);
   });
+});
+
+test("which ends leave nothing that could speak for a session", () => {
+  expect(faultOf({ measurementError: "the API gave no answer", errorSubtype: "error" })).toBe("not measured: the API gave no answer");
+  expect(faultOf({ measurementError: "" })).toBe("not measured: ");
+  expect(faultOf({ errorSubtype: "refusal" })).toBe("the model refused the task");
+  for (const errorSubtype of [undefined, "error_max_turns", "max_output_tokens"]) {
+    expect(faultOf({ errorSubtype })).toBeUndefined();
+    expect(() => assertAnswered({ errorSubtype })).not.toThrow();
+  }
+  expect(() => assertAnswered({ errorSubtype: "refusal" })).toThrow("the model refused the task");
+  expect(() => assertAnswered({ measurementError: "x" })).toThrow("not measured: x");
 });
 
 describe("writeReply", () => {

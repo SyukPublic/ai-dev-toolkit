@@ -12,7 +12,8 @@
  * How vitest ended is written down and decides nothing. It ends with 1 for an ordinary FAIL, for a dead session and for an
  * error after the last test alike, and on Windows also when it was killed.
  *
- * Complete by what the rows say: a session that the API refused is recorded as a FAIL today, and counts as a verdict.
+ * Complete by what the rows say. A session that the API refused has no verdict (`measurement_error`); one that the model
+ * refused has, and is a FAIL.
  */
 
 import { posix } from "node:path";

@@ -25,6 +25,7 @@ export { runClaude, type Result, type RunOptions, type Metrics } from "./runtime
 export { patternMatch } from "./scoring/pattern-match.js";
 export { llmJudge, type Verdict } from "./scoring/llm-judge.js";
 export { logTrace, logVerdict } from "./logging/log.js";
+export { assertAnswered } from "./records/record.js";
 export { skillContent, agentContent } from "./artifacts/load.js";
 export { fixtureReader, fixturePath } from "./artifacts/fixture.js";
 export { evalWorkspace } from "./workspace.js";

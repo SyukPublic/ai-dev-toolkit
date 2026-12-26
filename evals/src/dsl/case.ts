@@ -19,7 +19,7 @@ import { isSkill, skillEngaged } from "../runtime/skill-trace.js";
 import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js";
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
 import { logTrace, logVerdict, skillReport } from "../logging/log.js";
-import { ownRecords, record } from "../records/record.js";
+import { faultOf, ownRecords, record } from "../records/record.js";
 import { tempFolder } from "../temp-root.js";
 import { evalWorkspace } from "../workspace.js";
 
@@ -149,11 +149,8 @@ function runQualityCases(artifact: string, cases: QualityCase[], task: Task): vo
         ...(c.hostProject ? { cwd: evalWorkspace(c.hostProject) } : {}),
       });
       logTrace(c.name, result);
-      // Nothing was measured, so there is nothing to judge, and the record says so instead of giving a verdict.
-      if (result.measurementError !== undefined) {
-        record(c.name, { result, threshold });
-        throw new Error(`not measured: ${result.measurementError}`);
-      }
+      // Nothing was measured, or the model refused: there is nothing to judge, and the record says which. recordedTest fails.
+      if (faultOf(result) !== undefined) return record(c.name, { result, threshold });
 
       // measure → record → assert. Everything measurable runs in the try; record() fires in the
       // finally with whatever accumulated; the asserts happen strictly after. A failing config
@@ -274,7 +271,11 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
         const ranToExpectedCap = !c.shouldActivate && result.errorSubtype === "error_max_turns";
         logTrace(c.name, ranToExpectedCap ? { ...result, isError: false } : result);
         const didActivate = activated(result, c.skill);
+        const answered = faultOf(result) === undefined;
         try {
+          // Without an answer a skill that was not used says nothing: neither that the model chose inline work, nor that a
+          // negative case went well. recordedTest fails with the reason.
+          if (!answered) return;
           // Indicative positive miss → warn, don't block (still recorded for pass-rate tracking).
           if (c.indicative && c.shouldActivate && !didActivate) {
             console.warn(
@@ -303,7 +304,8 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
               skill: c.skill,
               should_activate: c.shouldActivate,
               indicative: Boolean(c.indicative),
-              activated: didActivate,
+              // What was seen before the model refused stays seen. That a skill was NOT used is known of an answer only.
+              activated: result.measurementError === undefined && (answered || didActivate) ? didActivate : undefined,
               // Was the description under test in front of the model? Without it the row tests the name.
               skill_described: describedIn(result, c.skill),
             },

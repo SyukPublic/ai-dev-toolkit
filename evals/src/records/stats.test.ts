@@ -13,6 +13,7 @@ import {
   calcStats,
   comparable,
   computeFlags,
+  engagedIn,
   engagementByOutcome,
   evidenceKey,
   isConfirmed,
@@ -400,6 +401,12 @@ describe("aggregate and rows without a verdict", () => {
     expect(agg.practices.p).toEqual(series(2, 2));
   });
 
+  test("the means of cost: a session whose judge failed counts, one that measured nothing does not", () => {
+    const cost = (n: number, over: Partial<EvalRecord> = {}) => rec({ num_turns: n, metrics: { durationMs: n * 100, inputTokens: n, outputTokens: n, toolCallCount: n }, ...over });
+    const [agg] = Object.values(aggregate([cost(10), cost(30, { outcome: false, judge_error: "no JSON" }), cost(0, { outcome: false, measurement_error: "x", trace: false })]));
+    expect(agg).toMatchObject({ pass: series(1, 1), unscored: 2, metrics: { outputTokens: { mean: 20, n: 2 }, durationMs: { mean: 2000 }, numTurns: { mean: 20 } } });
+  });
+
   test("a series with no verdict at all is missing data, not an always-failing case", () => {
     const [agg] = Object.values(aggregate([lost, lost]));
     expect(agg.pass).toEqual(series(0, 0));
@@ -636,6 +643,54 @@ describe("activationFloorBreaches", () => {
     expect(activationFloorBreaches(zeros(2), [...zeros(2), ...zeros(9, OLD)], 5)).toEqual([]);
     const engagedOnce = act({ ...OLD, activated: true, outcome: true });
     expect(activationFloorBreaches(zeros(2), [...zeros(5), engagedOnce], 5)).toHaveLength(1);
+  });
+});
+
+describe("rows of which nobody can say whether the skill engaged", () => {
+  const id = "f.eval.ts > d > a case";
+  /** As record() writes them: FAIL by rule, whatever the case wanted. */
+  const lost = (should_activate: boolean) =>
+    act({ should_activate, outcome: false, activated: undefined, is_error: true, error_subtype: "error", measurement_error: "the API gave no answer", trace: false });
+  const refused = (should_activate: boolean, activated?: true) =>
+    act({ should_activate, outcome: false, activated, is_error: true, error_subtype: "refusal" });
+  const real = (should_activate: boolean, activated: boolean) => act({ should_activate, activated, outcome: activated === should_activate });
+  const both = (rows: EvalRecord[], wanted: boolean) => [activationSeries(rows)[id].engaged, engagementByOutcome(rows, { [id]: wanted })[id]];
+
+  test.each([true, false])("should_activate %s: only what was seen counts", (wanted) => {
+    for (const activated of [true, false]) {
+      expect(engagedIn(real(wanted, activated), wanted)).toBe(activated);
+      expect(engagedIn({ ...real(wanted, activated), activated: undefined }, wanted)).toBe(activated); // before the metadata
+    }
+    expect(engagedIn(lost(wanted), wanted)).toBeUndefined();
+    expect(engagedIn({ ...lost(wanted), activated: true }, wanted)).toBeUndefined();
+    expect(engagedIn(refused(wanted), wanted)).toBeUndefined();
+    expect(engagedIn({ ...refused(wanted), activated: false }, wanted)).toBeUndefined();
+    expect(engagedIn(refused(wanted, true), wanted)).toBe(true);
+  });
+
+  test.each([true, false])("should_activate %s: a mixed series has one rate in both readers, in any order", (wanted) => {
+    const rows = [real(wanted, true), lost(wanted), real(wanted, false), refused(wanted), refused(wanted, true), lost(wanted), real(wanted, false)];
+    for (const order of [rows, [...rows].reverse()]) {
+      expect(both(order, wanted)).toEqual([series(2, 4), series(2, 4)]);
+      expect(activationSeries(order)[id]).toMatchObject({ unmeasured: 2, refused: 1, leftOut: 0, environment: "project/complete#aaa" });
+    }
+  });
+
+  test.each([true, false])("should_activate %s: a series of nothing else has no rate, and breaches no floor", (wanted) => {
+    for (const row of [lost(wanted), refused(wanted)]) {
+      const rows = Array.from({ length: 6 }, () => row);
+      expect(activationSeries(rows)[id]).toMatchObject({ engaged: series(0, 0), environment: UNRECORDED });
+      expect(engagementByOutcome(rows, { [id]: wanted })).toEqual({});
+      expect(activationFloorBreaches(rows, rows, 5)).toEqual([]);
+    }
+  });
+
+  test("the floor is held against the results alone: they neither fill it up nor hide it", () => {
+    const zeros = (n: number) => Array.from({ length: n }, () => real(true, false));
+    const others = [lost(true), refused(true), lost(true)];
+    expect(activationFloorBreaches([...zeros(2), ...others], [...zeros(4), ...others], 5)).toEqual([]);
+    expect(activationFloorBreaches([...zeros(2), ...others], [...zeros(5), ...others], 5)).toMatchObject([{ engaged: series(0, 5) }]);
+    expect(activationFloorBreaches([...zeros(2), ...others], [...zeros(5), refused(true, true)], 5)).toEqual([]);
   });
 });
 

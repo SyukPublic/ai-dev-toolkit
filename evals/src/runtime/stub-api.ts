@@ -4,7 +4,7 @@
  * the skill list. It proves nothing about what a model would do with it.
  *
  * One server serves several sessions at once; a session is recognised by its prompt, and an agent by its task, also
- * where the CLI puts the folder of the skill that started it in front.
+ * where the CLI puts the folder of the skill that started it in front, or goes on after the prompt because an answer was empty.
  */
 
 import { createServer } from "node:http";
@@ -12,7 +12,8 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export type Turn = (
-  | { text: string }
+  /** `stop`: the reason the model stopped, in place of `end_turn`. */
+  | { text: string; stop?: "refusal" | "max_tokens" }
   | { tools: { name: string; input: Record<string, unknown> }[] }
   /** One message of several blocks, in this order. */
   | { blocks: ({ text: string } | { thinking: string } | { name: string; input: Record<string, unknown> })[] }
@@ -20,6 +21,13 @@ export type Turn = (
   | { status: number }
   /** Never answered. */
   | { hang: true }
+  /** The connection is closed without an answer. */
+  | { reset: true }
+  /**
+   * Begins to answer with this text, then the connection breaks. The CLI asks again without a stream, which is the next
+   * turn; `empty`: such a request gets an answer with nothing in it.
+   */
+  | { cut: string; empty?: true }
 ) & {
   afterMs?: number;
   /** Answers under the name of another model than the one asked for. */
@@ -52,8 +60,11 @@ export interface StubApi {
 export const strings = (value: unknown): string[] =>
   typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
 
-/** `scripts`: prompt → the turns the "model" takes. After the last one, and for an unknown prompt, it says "ok". */
-export async function startStubApi(scripts: Record<string, Turn[]>): Promise<StubApi> {
+/**
+ * `scripts`: prompt → the turns the "model" takes. After the last one, and for an unknown prompt, it says "ok", or what
+ * `otherwise` makes of the request.
+ */
+export async function startStubApi(scripts: Record<string, Turn[]>, otherwise: (request: Request) => Turn = () => ({ text: "ok" })): Promise<StubApi> {
   const requests = new Map<string, Request[]>();
   const waiting = new Set<object>();
   const server = createServer((req, res) => {
@@ -67,21 +78,22 @@ export async function startStubApi(scripts: Record<string, Turn[]>): Promise<Stu
       const body = JSON.parse(raw);
       const texts = strings(body.messages);
       const isTask = (text: string, p: string) =>
-        text === p || (text.startsWith("Base directory for this skill: ") && text.trimEnd().endsWith(`\n\n${p}`));
+        text === p || text === `${p}\n` || (text.startsWith("Base directory for this skill: ") && text.trimEnd().endsWith(`\n\n${p}`));
       const prompt = Object.keys(scripts).find((p) => texts.some((t) => isTask(t, p))) ?? "?";
       const seen = requests.get(prompt) ?? [];
       requests.set(prompt, [...seen, body]);
-      const turn: Turn = scripts[prompt]?.[seen.length] ?? { text: "ok" };
+      const turn: Turn = scripts[prompt]?.[seen.length] ?? otherwise(body);
       waiting.add(res);
       res.on("close", () => waiting.delete(res));
       if ("hang" in turn) return;
+      if ("reset" in turn) return void res.socket?.destroy();
       if ("status" in turn) {
         const error = { type: "invalid_request_error", message: "refused by the stub" };
         res.writeHead(turn.status, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error }));
         return;
       }
       if (turn.afterMs) await sleep(turn.afterMs);
-      const blocks = "text" in turn ? [turn] : "tools" in turn ? turn.tools : turn.blocks;
+      const blocks = "cut" in turn ? (body.stream ? [{ text: turn.cut }] : []) : "text" in turn ? [turn] : "tools" in turn ? turn.tools : turn.blocks;
       const content = blocks.map((b, i) =>
         "text" in b
           ? { type: "text", text: b.text }
@@ -89,9 +101,13 @@ export async function startStubApi(scripts: Record<string, Turn[]>): Promise<Stu
             ? { type: "thinking", thinking: b.thinking, signature: "stub" }
             : { type: "tool_use", id: `toolu_${seen.length}_${i}`, ...b },
       );
-      const stop_reason = content.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn";
+      const stop_reason = content.some((b) => b.type === "tool_use") ? "tool_use" : (("stop" in turn && turn.stop) || "end_turn");
       const usage = { input_tokens: 1, output_tokens: 1 };
       const message = { id: `msg_${seen.length}`, type: "message", role: "assistant", model: turn.model ?? body.model, stop_sequence: null, usage };
+      if (!body.stream && "cut" in turn && !turn.empty) {
+        res.writeHead(200, { "content-type": "application/json" }).write('{"id":');
+        return void setTimeout(() => res.socket?.destroy(), 100);
+      }
       if (!body.stream) {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...message, content, stop_reason }));
         return;
@@ -112,8 +128,10 @@ export async function startStubApi(scripts: Record<string, Turn[]>): Promise<Stu
               : [{ ...block, input: {} }, { type: "input_json_delta", partial_json: JSON.stringify(block.input) }];
         send("content_block_start", { index, content_block: empty });
         for (const delta of deltas) send("content_block_delta", { index, delta });
+        if ("cut" in turn) return;
         send("content_block_stop", { index });
       });
+      if ("cut" in turn) return void setTimeout(() => res.socket?.destroy(), 100);
       send("message_delta", { delta: { stop_reason, stop_sequence: null }, usage });
       send("message_stop", {});
       res.end();
