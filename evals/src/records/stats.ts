@@ -568,6 +568,13 @@ export function activationFloorBreaches(
   lifetime: EvalRecord[],
   minN: number,
 ): ActivationAggregate[] {
+  return floorCases(scope, lifetime)
+    .filter((a) => isConfirmed(a.environment))
+    .filter((a) => a.engaged.total >= minN && a.engaged.passed === 0);
+}
+
+/** The cases of `scope` that have a floor, judged or not, each with its engagement over the `lifetime`. */
+export function floorCases(scope: EvalRecord[], lifetime: EvalRecord[]): ActivationAggregate[] {
   const cases = activationSeries(scope);
   const polarity: Record<string, boolean> = {};
   const environment: Record<string, string> = {};
@@ -578,10 +585,8 @@ export function activationFloorBreaches(
   const life = engagementByOutcome(lifetime, polarity, environment);
 
   return Object.values(cases)
-    .filter((a) => isConfirmed(a.environment))
     .filter((a) => a.shouldActivate && a.indicative)
-    .map((a) => ({ ...a, engaged: life[a.nodeid] ?? a.engaged }))
-    .filter((a) => a.engaged.total >= minN && a.engaged.passed === 0);
+    .map((a) => ({ ...a, engaged: life[a.nodeid] ?? a.engaged }));
 }
 
 /** Split a record list by its `config` tag. */

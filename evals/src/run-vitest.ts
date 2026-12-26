@@ -102,11 +102,14 @@ export function testsToRun(vitestArgs: string[]): ListedTest[] | undefined {
 /** Tests are what can be counted beforehand. How many sessions they open shows only when they run. */
 export const SESSIONS_NOTE = "an estimate of the model sessions, not their number: a unit test opens none, a judged case more than one";
 
-/** The vitest process could not be started, so none of it wrote a row under this id. */
-export class NotStarted extends Error {
-  constructor(readonly id: string, cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-  }
+/** One vitest process, how it ended and all it said. */
+export interface VitestRun {
+  id: string;
+  code: number | null;
+  signal: string | null;
+  output: string;
+  /** Why there was no process at all, so none of it wrote a row under this id. */
+  error?: string;
 }
 
 /**
@@ -114,7 +117,7 @@ export class NotStarted extends Error {
  * with its combined stdout+stderr (for crash diagnosis), and with how it ended: an exit code, or the signal that ended it.
  * Neither says what became of a test: 1 is also the end of a run with an ordinary FAIL. An EVAL_RUN_ID set by the caller
  * stays the name of the run and is on the rows as well; it does not tell the children of one series apart, nor two series.
- * Rejects with NotStarted if there is no process. eval:benchmark goes on with its next run then, eval:repeat ends as it did.
+ * If there is no process, `error` says why. That is a run without records, and the series goes on.
  *
  * NOTE: `--reporter=dot` REPLACES the reporters configured in vitest.config.ts rather than adding
  * to them, so neither the trend ledger nor the activation summary is produced by a repeat run.
@@ -126,9 +129,10 @@ export function runVitestOnce(
   label: string,
   vitestArgs: string[],
   extraEnv: Record<string, string> = {},
-): Promise<{ id: string; output: string; code: number | null; signal: string | null }> {
+): Promise<VitestRun> {
   const id = newRunId();
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
+    const notStarted = (e: unknown) => resolve({ id, output: "", code: null, signal: null, error: e instanceof Error ? e.message : String(e) });
     const start = Date.now();
     let out = "";
     let child: ChildProcess;
@@ -139,7 +143,7 @@ export function runVitestOnce(
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (e) {
-      return reject(new NotStarted(id, e)); // for some reasons spawn throws, for others it sends `error`
+      return notStarted(e); // for some reasons spawn throws, for others it sends `error`
     }
     // The bytes of one letter can come in two chunks, so each stream decodes for itself. Without a process there may be no streams.
     for (const stream of [child.stdout, child.stderr]) stream?.setEncoding("utf8").on("data", (d) => (out += d));
@@ -167,7 +171,7 @@ export function runVitestOnce(
     child.on("error", (e) => {
       if (child.pid !== undefined) return void (out += `\n${e}\n`); // it runs all the same, and its `close` will come
       clear();
-      reject(new NotStarted(id, e));
+      notStarted(e);
     });
     child.on("close", (code, signal) => {
       clear();

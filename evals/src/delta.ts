@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GREEN, RED, DIM, RESET } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
+import { STATUS } from "./records/completion.js";
 import { relation, skillEnvironment, testId, type NodeAggregate, type Series, type Stats } from "./records/stats.js";
 
 export interface RepeatFile {
@@ -21,6 +22,8 @@ export interface RepeatFile {
   git_sha: string;
   dirty: boolean;
   times: number;
+  /** Whether it measured what it announced (records/repeat-completion.ts). Absent on older series. */
+  completion?: { status: keyof typeof STATUS };
   tests: Record<string, NodeAggregate>;
 }
 
@@ -98,6 +101,10 @@ export function printDelta(a: RepeatFile, b: RepeatFile): void {
   }
 }
 
+/** What a series is, and whether it is whole. Without the field that is not known, and says nothing for it or against it. */
+export const heading = (side: string, label: string, s: RepeatFile): string =>
+  `${side} = ${label}  sha ${s.git_sha}${s.dirty ? "-dirty" : ""}  (${s.times} runs)  ${(s.completion && STATUS[s.completion.status]) ?? "completeness not known"}`;
+
 function main(): void {
   const [labelA, labelB] = process.argv.slice(2);
   if (!labelA || !labelB) {
@@ -106,8 +113,8 @@ function main(): void {
   }
   const a = load(labelA);
   const b = load(labelB);
-  console.log(`A = ${labelA}  sha ${a.git_sha}${a.dirty ? "-dirty" : ""}  (${a.times} runs)`);
-  console.log(`B = ${labelB}  sha ${b.git_sha}${b.dirty ? "-dirty" : ""}  (${b.times} runs)`);
+  console.log(heading("A", labelA, a));
+  console.log(heading("B", labelB, b));
   printDelta(a, b);
 }
 

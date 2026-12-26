@@ -263,8 +263,8 @@ fields of the SDK, never from the wording of a reply (`src/runtime/session-end.t
   own retries cost is not known, and not guessed.
 - **The judge's own session** can end so as well. The row then has a `judge_error` that says it. A judge that refused, by a
   field, gave no verdict, even if a whole one stands in its text. It is asked once more, like one that cannot be read.
-- **A series without any answer** shows `0/0 no verdict` per case in `eval:repeat`, with the number of runs not scored. Its
-  exit code is 0 all the same: it speaks of the activation floor, and nothing was held against that.
+- **A series without any answer** shows `0/0 no verdict` per case in `eval:repeat`, with the number of runs not scored. It has
+  `NO RESULT` and ends with exit code 1 (*When a series is complete*).
 - **Not covered:** an answer cut at the token limit is judged like a whole one, and an agent that a session started and
   that the API refused is not seen in the row of that session.
 - **Rows recorded before 2026-12-26 were classified by older rules**, are not rewritten, and are not read differently now.
@@ -354,9 +354,14 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
   through `pnpm.ps1`. Where PowerShell starts `pnpm.cmd`, `-t "^(skill|agent):"` ends with an error of cmd at the `|`, and
   nothing starts.
 
+- **`eval:repeat` takes the evals of all four tiers, and nothing else.** It goes by the records of its tests, and only an
+  `*.eval.ts` test in an outermost suite `skill:<name>`, `agent:<name>`, `retrieval:<name>` or `workflow:<name>` is known to leave
+  one. If the selection holds anything else (a unit test, one of the two safety suites, an unknown tier), it starts nothing, says
+  what it found and ends with exit code 1. Run such tests with `pnpm vitest run`.
+
 `src/vitest-list.test.ts` compares the list of everything with what the files register when they are loaded without Vitest,
-`src/run-vitest.test.ts` checks that no series starts without a count, and no benchmark with a test that has no baseline. No
-model in either.
+`src/run-vitest.test.ts` checks that no series starts without a count, no benchmark with a test that has no baseline, and no
+`eval:repeat` with one that leaves no record. No model in either.
 
 ### When a benchmark is complete
 
@@ -402,12 +407,62 @@ without a baseline, a wrong `-n` (it takes a whole number, 1 or more).
 `src/records/completion.test.ts` holds the rules, `src/run-vitest.test.ts` the exit codes with a stand-in for vitest,
 and `src/ledgers.test.ts` one benchmark with the real vitest in which a test dies. No model in any.
 
+### When a series is complete
+
+`eval:repeat` announces tests × runs. It answers three questions apart, before the rates, in the console and in the saved file:
+
+| Question | Answer | Exit code |
+|---|---|---|
+| Did it measure what it announced? | `COMPLETE`: every selected test has a verdict in every run, and all of them are in the rates | 0 |
+| | `INCOMPLETE`: there are rates, but something is missing from them, a test took part that was not selected, or a record contradicts its process | 2 |
+| | `NO RESULT`: no test has a rate, which is not a rate of zero. The reason stands beside it | 1 |
+| Did a skill never engage at all? | the activation floor is broken ([below](#reading-activation-results)). It goes before 0 and 2, and the status stays beside it | 3 |
+| Did the tests pass? | the rates. PASS and FAIL never change the exit code, nor does vitest's own | |
+
+If nothing was started, the exit code is 0 for a pattern that matches nothing and 1 for everything else: a list that failed, a
+test that leaves no record, two tests of one full name, a label that is taken, or a wrong value. `-n`, `EVAL_REPEAT_MAX` and
+`EVAL_ACTIVATION_FAIL_N` take a whole number in digits, 1 or more: no sign, space, point or exponent, and no leading zero. `-n` (or
+`--times`, which is the same setting) and `--label` can each be given only once, whatever the values. All of this is checked
+before the first session. So what stands after `eval:repeat … &&` runs after a complete series, and also after
+an empty selection, which is 0 as well and saves nothing.
+
+- **The rules are those of the benchmark** (above): tests are held against the list by their full name in each vitest
+  process, `--retry` makes up for no other test, a run that cannot be started is a run without records and the others go
+  on, and nothing is run again by itself. A verdict from another skill environment than that of the rate leaves the series
+  `INCOMPLETE`.
+- **A label is used once.** If anything has the name `results/repeat-<label>.json`, nothing is started: take another
+  label. If such a file appears while the series runs, it is not overwritten either. A series that could not be saved ends
+  with exit code 1 and `NOT SAVED`, and the command says under which ids `results/records.jsonl` has its rows, if it left
+  any. The file is written under another name and then linked to its own, so the results have to be on a file system with
+  hard links (not FAT or exFAT).
+- **With `--label`, and if it can be saved, the file is written whatever the status**, also for `NO RESULT`. Without a label
+  there is no such file. `exit_code` is that of the command. `completion` has the status, the tests selected, recorded and rated, the verdicts
+  expected and received, what is missing and in which run, and how each vitest process ended. `activation_floor` has the
+  threshold and each case it concerns, with its engagements and measurements. What vitest said in a run with a missing
+  record is in `results/outputs/<invocation_id>/vitest.log`.
+- **`activation_floor.status` is `not_judged` where the data do not suffice**, and that is not `met`: too few
+  measurements, a list of skills that is not confirmed, no usable result of the activation model in this series, or a
+  selected test without a record, of which nobody knows whether it has a floor. Records of another model are no evidence
+  for either answer.
+- **The console names every selected test that left no record in the whole series.** Of the other gaps it shows ten; the
+  file has them all.
+- **A file without `completion` is older than the rule.** `eval:delta` shows the status of both series and says
+  `completeness not known` for such a file. Its numbers and its exit code do not depend on it.
+- **`COMPLETE` is as good as the rows.** It says that every selected test has the verdicts it needs in every run. It does
+  not say that every attempt left one: with `--retry` a second attempt makes up for a first without a verdict. Nor that
+  every verdict is sound: an answer cut at the turn cap or the token limit, or an empty one from OpenRouter, is judged
+  like a whole one. An agent that a session started and that the API refused is not seen in the row of that session.
+
+`src/records/repeat-completion.test.ts` holds the rules, `src/run-vitest.test.ts` the exit codes and the files with a stand-in
+for vitest, `src/save-new.test.ts` how a file is saved, and `src/ledgers.test.ts` a series with the real vitest in which a test
+dies. No model in any.
+
 ### Environment variables
 
 | Var | Default | Meaning |
 |---|---|---|
 | `EVAL_MODEL` | `claude-haiku-4-5` | model under test for the judged tiers |
-| `EVAL_ACTIVATION_MODEL` | `claude-sonnet-5` | model for activation cases only (see below); an explicit `EVAL_MODEL` overrides it |
+| `EVAL_ACTIVATION_MODEL` | `claude-sonnet-5` | model for activation cases only (see below); an explicit `EVAL_MODEL` replaces this default |
 | `EVAL_JUDGE_MODEL` | `claude-sonnet-5` | judge (stronger family to soften self-preference) |
 | `EVAL_MAX_TURNS` | `8` | default turn cap per session |
 | `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark). Only the skill and the agent tier read it |
@@ -424,9 +479,9 @@ and `src/ledgers.test.ts` one benchmark with the real vitest in which a test die
 | `EVAL_RESULTS_DIR` | `results` | another folder for everything a run writes and the tools read, for example a copy of the ledgers |
 | `EVAL_KEEP_TEMP` | — | `1` = the run leaves its temporary folder and prints where it is (see *Temporary folders*) |
 | `EVAL_QUIET` | — | suppress per-run trace/verdict output |
-| `EVAL_REPEAT_MAX` | `5` | ceiling `eval:repeat -n` is capped to |
+| `EVAL_REPEAT_MAX` | `5` | ceiling `eval:repeat -n` is capped to. A whole number in digits, 1 or more |
 | `EVAL_ACTIVATION_FLOOR_N` | `2` | shortest series a zero is reported on |
-| `EVAL_ACTIVATION_FAIL_N` | `5` | shortest series a zero **fails** the run on |
+| `EVAL_ACTIVATION_FAIL_N` | `5` | shortest series a zero **fails** the run on. `eval:repeat` takes a whole number in digits, 1 or more |
 | `EVAL_REPEAT_WARN_SESSIONS` | `12` | `eval:repeat` warns when tests × runs is more than this. That is an estimate of the model sessions (see *What a pattern selects*) |
 
 ### Reading activation results
@@ -437,12 +492,16 @@ pass/fail useless on its own — "engaged 4 times in 5" and "never engaged once"
 green suite. Two things close that gap:
 
 - Every run ends with an **activation summary**: per case, how often the skill engaged this run and
-  across every row recorded for the same `EVAL_MODEL` with the same skill list. Negatives are shown with their
+  across every row recorded for the same activation model (below) with the same skill list. Negatives are shown with their
   polarity folded in, so *not* engaging reads as the pass. It reports; it never fails a run.
 - `eval:repeat` enforces the **activation floor**: an indicative positive that has **never** engaged
-  exits non-zero. The verdict is computed over the case's whole recorded **lifetime** at the current
-  `EVAL_MODEL`, over rows with the same skill list, confirmed complete (at least `EVAL_ACTIVATION_FAIL_N`), not
-  over the series you just ran.
+  ends it with exit code 3. The verdict is computed over the case's whole recorded **lifetime** at the current activation
+  model, over rows with the same skill list, confirmed complete (at least `EVAL_ACTIVATION_FAIL_N`), not
+  over the series you just ran. Of the rows of that series it takes those that count (*When a series is complete*), and a case
+  without a verdict of that model in it is not judged. A row that names no model is no evidence for any.
+
+The activation model is `EVAL_ACTIVATION_MODEL` if it is set, otherwise `EVAL_MODEL` if that is set, and otherwise
+`claude-sonnet-5`. So a floor under `EVAL_MODEL=claude-haiku-4-5` alone is that of haiku, with the history of haiku.
 
 Judging the lifetime is what makes the gate worth trusting. A skill that engages 1 run in 17 —
 measured, `onion-architecture`, whose workspace `CLAUDE.md` routes most architectural questions
