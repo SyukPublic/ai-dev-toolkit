@@ -10,20 +10,24 @@
  * What was asked for is then confirmed per run: which agent it was, its model, effort and skills. So is that the run ended
  * well, by what the SDK, the hooks and the transcript say of one and the same session. A run where that fails, or whose
  * time was up, comes back with `measurementError`, and nobody may read anything out of it. A fault of this harness does
- * not: it is thrown.
+ * not: it is thrown. A run that is confirmed, but whose agent lost one that it started, has a `measurementError` as well and
+ * keeps what the transcript says (nested-agents.ts).
  * Not reproduced: the project's CLAUDE.md, and edits and commands, which stay blocked (evals/README.md).
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { query, type HookInput, type Options, type SDKResultMessage, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import {
+  query, type HookInput, type Options, type SDKResultMessage, type SpawnedProcess, type StopFailureHookInput,
+} from "@anthropic-ai/claude-agent-sdk";
 import { declaredAgent, stripFrontmatter } from "../artifacts/load.js";
 import { PLUGINS_DIR } from "../artifacts/paths.js";
 import { AGENT_TIME_LIMIT_MS, EVAL_SKILL_LISTING, agentSettings } from "../config.js";
 import { tempFolder } from "../temp-root.js";
 import { agentType, evalPlugins } from "../workspace.js";
 import { MeasurementError, readAgentTranscript, type AgentTranscript, type LoadedSkill } from "./agent-transcript.js";
+import { NestedAgents } from "./nested-agents.js";
 import { memoryIsolation, type AgentRun, type Result, type RunOptions } from "./run-claude.js";
 import { checkListing, withListingBudget } from "./skill-listing.js";
 
@@ -154,6 +158,7 @@ export async function runSubagent(
   let exited: Promise<unknown> = Promise.resolve();
   const starts: Event<"SubagentStart">[] = [];
   const stops: Event<"SubagentStop">[] = [];
+  const nested = new NestedAgents();
   let reading: Promise<AgentTranscript | MeasurementError> | undefined;
   /**
    * Read here, while the CLI waits for the hook, and not after it is gone: it may end before it has written everything
@@ -182,6 +187,7 @@ export async function runSubagent(
     hooks: {
       SubagentStart: [{ hooks: [async (input) => (starts.push(input as Event<"SubagentStart">), {})] }],
       SubagentStop: [{ hooks: [stopped] }],
+      StopFailure: [{ hooks: [async (input) => (nested.stopFailure(input as StopFailureHookInput), {})] }],
     },
     // Our own handle on the process: `abort()` lets the agent go on for up to seven seconds (37 more requests, measured).
     spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
@@ -226,6 +232,7 @@ export async function runSubagent(
   try {
     for await (const msg of query({ prompt: `/${STARTER.plugin}:${STARTER.skill}`, options })) {
       if (msg.session_id) sessions.add(msg.session_id); // a user message may come without one
+      nested.message(msg); // stores and nothing else: a fault in here would pass for one of the SDK
       if (msg.type === "system" && msg.subtype === "init") cliVersion = msg.claude_code_version;
       if (msg.type === "result") {
         results.push(msg);
@@ -268,6 +275,8 @@ export async function runSubagent(
     }
     const listing = skillTool ? { mode: listingMode, ...checkListing(transcript.listing, skills) } : undefined;
 
+    // Last, and not thrown: the run is confirmed, so what the agent said, did and cost is known.
+    const run = nested.endOf({}, end.agent_id);
     const { trace } = transcript;
     return {
       ...result,
@@ -278,8 +287,10 @@ export async function runSubagent(
       filesRead: trace.reads,
       skillListing: listing,
       numTurns: transcript.numTurns,
-      isError: false,
-      errorSubtype: undefined,
+      isError: run.subtype !== undefined,
+      errorSubtype: run.subtype,
+      measurementError: run.failure,
+      apiError: run.api,
       metrics: {
         durationMs: result.metrics.durationMs,
         inputTokens: transcript.inputTokens,

@@ -11,6 +11,8 @@
  *   no measurement a refused request, a request without an answer and an agent that goes on for ever each end as
  *                  `measurement_error`; after the time limit no request follows. So does each part of the configuration
  *                  that is not what was asked for: the agent, its model, its effort, a skill of `skills:` or its text.
+ *   a lost agent   one that the API refuses, started by the agent under test or by one of its agents, ends as
+ *                  `measurement_error` too, but what the agent under test said and did stays.
  * NEGATIVE CONTROL: the default mode sends neither the declared model nor the skills, so the checks can tell the two.
  */
 
@@ -61,6 +63,7 @@ async function allTasks(): Promise<string> {
   const loaded = await Promise.all(suites.map((suite) => import(pathToFileURL(suite).href)));
   return loaded.flatMap(({ cases }) => cases.map((c: { prompt: string }) => c.prompt)).join("\n\n=====\n\n").trim();
 }
+const starts = (subagent_type: string, name: string): Turn => ({ tools: [{ name: "Agent", input: { subagent_type, description: "child", prompt: ask(name) } }] });
 const loads = (...skills: string[]) => skills.map((skill) => ({ name: "Skill", input: { skill } }));
 
 let temp = "";
@@ -116,10 +119,17 @@ local("a real agent", () => {
         { text: "never asked for" },
       ],
       [ask("parent")]: [
-        { tools: [{ name: "Agent", input: { subagent_type: "research-tools:researcher", description: "child", prompt: ask("child") } }] },
+        starts("research-tools:researcher", "child"),
         { text: "The parent's report." },
       ],
       [ask("child")]: [{ tools: [{ name: "Glob", input: { pattern: "*.child" } }, { name: "Read", input: { file_path: "CLAUDE.md" } }] }, { text: "The child's report." }],
+      [ask("lost parent")]: [starts("research-tools:researcher", "lost child"), { text: "The parent's report." }],
+      [ask("lost child")]: [{ tools: [{ name: "Glob", input: { pattern: "*.child" } }] }, { status: 529 }],
+      [ask("lost above")]: [starts("general-purpose", "lost between"), { text: "The report of the first." }],
+      [ask("lost between")]: [starts("research-tools:researcher", "lost below"), { text: "The report of the second." }],
+      [ask("lost below")]: [{ status: 529 }],
+      [ask("parent of a refusal")]: [starts("research-tools:researcher", "refusal"), { text: "The parent's report." }],
+      [ask("refusal")]: [{ text: "No.", stop: "refusal" }],
       [ask("overridden")]: [],
       [everything]: [],
       [ask("ordinary")]: [],
@@ -149,6 +159,7 @@ local("a real agent", () => {
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_CODE_OAUTH_TOKEN: "stub",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_MAX_RETRIES: "0", // a 529 is final at once
     });
     run.ordinary = await ordinary.tasks.agentTask(ask("ordinary"), "implementer");
     ({ tasks, workspace } = await harness({ EVAL_AGENT_RUN: "subagent" }));
@@ -158,6 +169,9 @@ local("a real agent", () => {
       ...agents.map((a) => real(a, a)),
       real("dynamic", "implementer"),
       real("parent", "brainstormer"),
+      real("lost parent", "brainstormer"),
+      real("lost above", "brainstormer"),
+      real("parent of a refusal", "brainstormer"),
       real("refused", "implementer"),
       real("blocks", "implementer"),
       real("no words", "implementer"),
@@ -197,8 +211,9 @@ local("a real agent", () => {
   afterAll(async () => {
     await api?.close();
     vi.unstubAllEnvs();
-    if (temp) rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  });
+    // Something that the CLI leaves behind holds the folder for seconds, under load for tens: probably its `tasklist`, the search for an open editor.
+    if (temp) rmSync(temp, { recursive: true, force: true, maxRetries: 24, retryDelay: 200 });
+  }, 90_000);
 
   const first = (name: string) => api.requests(ask(name))[0];
   const systemOf = (name: string) => strings(first(name).system).join("\n");
@@ -321,6 +336,21 @@ local("a real agent", () => {
       numTurns: 2,
       modelUsed: "claude-opus-5-6",
     });
+  });
+
+  // `asked`: the requests of each agent, so that it is known how far it got.
+  test.each<[string, Record<string, number>, string, object | undefined, Partial<Result>]>([
+    ["lost parent", { "lost parent": 2, "lost child": 2 }, "1 of 1 nested agents ended without a result: research-tools:researcher (server_error)", { kind: "server_error" }, { text: "The parent's report.", subagents: ["research-tools:researcher"] }],
+    // The one between them ended well, and that does not make up for it.
+    ["lost above", { "lost above": 2, "lost between": 2, "lost below": 1 }, "1 of 2 nested agents ended without a result: research-tools:researcher (server_error)", { kind: "server_error" }, { text: "The report of the first.", subagents: ["general-purpose"] }],
+    // In this mode the agent's own message never arrives, so it cannot be told from a technical error.
+    ["parent of a refusal", { "parent of a refusal": 2, refusal: 1 }, "1 of 1 nested agents ended without a result: research-tools:researcher (cause not confirmed: invalid_request)", undefined, { text: "The parent's report." }],
+  ])("%s: an agent that it started was lost, so nothing was measured, and what it said and did stays", (name, asked, why, apiError, kept) => {
+    expect(Object.fromEntries(Object.keys(asked).map((n) => [n, api.requests(ask(n)).length])), "INCONCLUSIVE").toEqual(asked);
+    expect(run[name].measurementError).toBe(why);
+    expect(run[name].apiError).toEqual(apiError);
+    expect(run[name]).toMatchObject({ ...kept, isError: true, errorSubtype: "error", toolsUsed: ["Agent"], numTurns: 2, modelUsed: "claude-opus-5-6", metrics: { toolCallCount: 1, inputTokens: 2, outputTokens: 2 } });
+    expect(run[name].agentRun!.preloaded).toEqual(run.parent.agentRun!.preloaded);
   });
 
   test("EVAL_MODEL and EVAL_EFFORT replace what is declared, and the result keeps both", () => {

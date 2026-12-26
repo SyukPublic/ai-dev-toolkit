@@ -34,7 +34,8 @@ describeWorkflow("run-plan trigger", () => {
   // deterministic pattern gate (alternative slots) instead of a judge; a session that never
   // reaches the skill still fails honestly (its answer won't ask for a plan path).
   recordedTest("hard gate: no plan path → stops at the gate and asks, spawns nothing", async () => {
-    const result = await workflowTask("Run the plan.", { maxTurns: 6 });
+    // The first agent settles it, and what the API makes of that agent changes nothing.
+    const result = await workflowTask("Run the plan.", { maxTurns: 6, stopWhen: (p) => p.subagents.length > 0 });
     logTrace("run-plan gate: no plan path", result);
     const gate = patternMatch(result.text, [
       ["plan path", "path to the plan", "which plan", "plan file", "no plan", "docs/plans"],
