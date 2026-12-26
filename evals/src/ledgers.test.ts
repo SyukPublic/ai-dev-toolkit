@@ -4,7 +4,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -50,7 +50,7 @@ const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src
 
 const bench = (tests: string) => ["--import", "tsx", "src/records/benchmark.ts", ENDS, ...CONFIG, "-t", tests, "-n", "1"];
 
-const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "", ends: "", noCandidate: "", noBase: "", someRefused: "" };
+const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "", died: "", race: "", ends: "", noCandidate: "", noBase: "", someRefused: "" };
 const out: Record<string, string> = {};
 const codes: Record<string, number | null> = {};
 const read = <T,>(dir: string, file: string): T[] =>
@@ -68,9 +68,11 @@ beforeAll(async () => {
   writeFileSync(inTheWay, `
     import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
     const dir = ${JSON.stringify(join(dirs.temp, "eval-compare-"))} + process.pid;
+    const say = (what) => appendFileSync(${JSON.stringify(join(dirs.temp, "pids.txt"))}, what + " " + process.pid + "\\n");
+    say("begins");
     mkdirSync(dir, { recursive: true });
     writeFileSync(dir + "/not-yours.txt", String(process.pid));
-    appendFileSync(${JSON.stringify(join(dirs.temp, "pids.txt"))}, process.pid + "\\n");
+    say("ready");
   `);
   const temp = { TEMP: dirs.temp, TMP: dirs.temp, TMPDIR: dirs.temp, NODE_OPTIONS: `--import ${pathToFileURL(inTheWay)}` };
   const jobs: Record<string, Promise<Ended>> = {
@@ -87,6 +89,9 @@ beforeAll(async () => {
     noBaseline: start(dirs.refused, run, { EVAL_AGENT_RUN: "subagent", EVAL_CONFIG: "baseline" }),
     lift: start(dirs.series, tool("src/records/benchmark.ts", "-n", "1"), { EVAL_RUN_ID: "mine" }),
     gap: start(dirs.gap, ["--import", "tsx", "src/records/benchmark.ts", FILE, ...CONFIG, "-t", "^skill:one (same name|dies)", "-n", "1"]),
+    died: start(dirs.died, ["--import", "tsx", "src/repeat.ts", FILE, ...CONFIG, "-t", "^skill:one (same name|dies)", "-n", "2", "--label", "died"]),
+    first: start(dirs.race, tool("src/repeat.ts", "-n", "1", "--label", "same")),
+    second: start(dirs.race, tool("src/repeat.ts", "-n", "1", "--label", "same")),
     ends: start(dirs.ends, [VITEST, "run", ...CONFIG, ENDS]),
     noCandidate: start(dirs.noCandidate, bench("^skill:bench refused candidate")),
     noBase: start(dirs.noBase, bench("^skill:bench refused baseline")),
@@ -145,17 +150,63 @@ test("the exit code is that of the process", () => {
   expect(codes.list).toBe(0);
 });
 
+/**
+ * What is not as the preload above left it: a folder or a file of the tests that is still there, a folder in their way that is gone, or one
+ * whose file says something else. Vitest can end a worker that it does not need at any moment, also in the middle of the preload. Such a
+ * process said that it begins and never that it is ready, so no test was loaded in it, and of its folder and file any part may be missing.
+ */
+function strangers(temp: string): string[] {
+  const lines = readFileSync(join(temp, "pids.txt"), "utf8").split("\n");
+  const said = (what: string) => new Set(lines.filter((l) => l.startsWith(`${what} `)).map((l) => l.slice(what.length + 1)));
+  const [begun, ready] = [said("begins"), said("ready")];
+  const found = readdirSync(temp).filter((f) => f.startsWith("eval-"));
+  const wrong = [...ready].filter((pid) => !found.includes(`eval-compare-${pid}`)).map((pid) => `eval-compare-${pid} is gone`);
+  for (const folder of found) {
+    const pid = /^eval-compare-(.+)$/.exec(folder)?.[1] ?? "";
+    if (!begun.has(pid)) wrong.push(`${folder} is of no process of these`);
+    else {
+      const inside = readdirSync(join(temp, folder)).map((f) => `${f}: ${readFileSync(join(temp, folder, f), "utf8")}`);
+      const whole = `not-yours.txt: ${pid}`;
+      const sound = ready.has(pid) ? inside.join() === whole : inside.length === 0 || ["not-yours.txt: ", whole].includes(inside.join());
+      if (!sound) wrong.push(`${folder} has ${JSON.stringify(inside)}`);
+    }
+  }
+  return wrong;
+}
+
 test("the tests of the ledgers remove what they made and nothing else, and loading them makes nothing", () => {
   expect(allPassed({ code: codes.tidy, text: out.tidy }), `exit code ${codes.tidy}\n${out.tidy}`).toBe(true);
   expect(out.list).toContain("src/ledgers.test.ts > ");
-  const pids = [...new Set(readFileSync(join(dirs.temp, "pids.txt"), "utf8").split("\n").filter(Boolean))];
-  expect(pids.length).toBeGreaterThanOrEqual(4); // the main process and a worker of both
-  expect(readdirSync(dirs.temp).filter((f) => f.startsWith("eval-")).sort()).toEqual(pids.map((pid) => `eval-compare-${pid}`).sort());
-  for (const pid of pids) {
-    const folder = join(dirs.temp, `eval-compare-${pid}`);
-    expect(readdirSync(folder)).toEqual(["not-yours.txt"]);
-    expect(readFileSync(join(folder, "not-yours.txt"), "utf8")).toBe(pid);
-  }
+  expect(strangers(dirs.temp)).toEqual([]);
+  expect(readFileSync(join(dirs.temp, "pids.txt"), "utf8").match(/^ready /gm)!.length).toBeGreaterThanOrEqual(4); // the main process and a worker of both
+});
+
+test.each<[string, Record<string, string | null>, string[]]>([
+  ["as the preload leaves it", {}, []],
+  ["a process that was ended before its folder", { "pids.txt": "begins 1\nready 1\nbegins 2\n" }, []],
+  ["one ended after its folder", { "pids.txt": "begins 1\nready 1\nbegins 2\n", "eval-compare-2/": "" }, []],
+  ["one ended while it wrote its file", { "pids.txt": "begins 1\nready 1\nbegins 2\n", "eval-compare-2/not-yours.txt": "" }, []],
+  ["one ended before it said that it is ready", { "pids.txt": "begins 2\nbegins 1\nready 1\n", "eval-compare-2/not-yours.txt": "2" }, []],
+  ["an empty folder of a process that nobody knows", { "eval-compare-2/": "" }, ["eval-compare-2 is of no process of these"]],
+  ["the same with a file in it", { "eval-compare-2/not-yours.txt": "2" }, ["eval-compare-2 is of no process of these"]],
+  ["a folder of the tests", { "eval-compare-aB3xYz/": "" }, ["eval-compare-aB3xYz is of no process of these"]],
+  ["a folder of another kind", { "eval-ledgers-1/": "" }, ["eval-ledgers-1 is of no process of these"]],
+  ["a file that says something else", { "eval-compare-1/not-yours.txt": "changed" }, ['eval-compare-1 has ["not-yours.txt: changed"]']],
+  ["the same in the folder of an ended process", { "pids.txt": "begins 1\nready 1\nbegins 2\n", "eval-compare-2/not-yours.txt": "changed" }, ['eval-compare-2 has ["not-yours.txt: changed"]']],
+  ["one file too many", { "eval-compare-1/records.jsonl": "" }, ['eval-compare-1 has ["not-yours.txt: 1","records.jsonl: "]']],
+  ["the same in the folder of an ended process", { "pids.txt": "begins 1\nready 1\nbegins 2\n", "eval-compare-2/records.jsonl": "" }, ['eval-compare-2 has ["records.jsonl: "]']],
+  ["the file of a process that was ready is gone", { "eval-compare-1/not-yours.txt": null }, ["eval-compare-1 has []"]],
+  ["its folder is gone", { "eval-compare-1/": null }, ["eval-compare-1 is gone"]],
+])("what the check of the temp folder says: %s", (_, change, wrong) => {
+  const temp = mkdtempSync(join(dirs.temp, "check-"));
+  const put = (at: string, text: string | null) => {
+    if (text === null) return rmSync(join(temp, at), { recursive: true });
+    mkdirSync(join(temp, at.endsWith("/") ? at : dirname(at)), { recursive: true });
+    if (!at.endsWith("/")) writeFileSync(join(temp, at), text);
+  };
+  for (const [at, text] of Object.entries({ "pids.txt": "begins 1\nready 1\n", "eval-compare-1/not-yours.txt": "1" })) put(at, text);
+  for (const [at, text] of Object.entries(change)) put(at, text);
+  expect(strangers(temp)).toEqual(wrong);
 });
 
 test("every row has a reply file of its own, with its own reply in it", () => {
@@ -193,7 +244,9 @@ test("a run that measured nothing is not judged, and its row says why and not wh
   expect(out.a).toContain("not measured: the time was up");
 });
 
-test("a series in which no run measured anything has no verdict, no metrics and no environment", () => {
+test("a series in which no run measured anything has no verdict, no metrics and no environment, and is no success", () => {
+  expect(codes.lost, out.lost).toBe(1);
+  expect(out.lost).toMatch(/^ *NO RESULT: no record that counts has a verdict/m);
   expect(records(dirs.lost).map((r) => r.measurement_error)).toEqual(["the time was up", "the time was up"]);
   const [agg] = Object.values<any>(JSON.parse(readFileSync(join(dirs.lost, "repeat-lost.json"), "utf8")).tests);
   expect(agg).toMatchObject({ pass: { total: 0 }, unscored: 2, leftOut: 0, environment: "unrecorded", metrics: { durationMs: { n: 0 }, numTurns: { n: 0 } } });
@@ -253,6 +306,27 @@ test("a benchmark in which one of two tests always dies: a lift over the other o
   expect(gaps).toMatchObject([{ what: "no_record", candidate: [1], baseline: [1] }]);
   expect(name(gaps[0].test)).toBe("dies");
   for (const config of ["candidate", "baseline"]) expect(file(`vitest-${config}-1.log`)).toMatch(/FAIL .*skill:one > dies\nError: the session died/);
+});
+
+test("a series in which one of two tests always dies: a rate of the other one, and the console and the file name the one that died", () => {
+  expect(codes.died, out.died).toBe(2);
+  expect(out.died).toMatch(/INCOMPLETE: [^]*tests: 2 selected, 1 with a record, 1 with a rate\n +results: 2 of 4 verdicts, 2 without a record/);
+  expect(out.died).toContain("skill:one > dies: Error: the session died");
+  const file = (at: string) => readFileSync(join(dirs.died, at), "utf8");
+  const { exit_code, completion, tests } = JSON.parse(file("repeat-died.json"));
+  expect({ exit_code, status: completion.status, rated: Object.keys(tests).map(name) }).toEqual({ exit_code: 2, status: "incomplete", rated: ["same name"] });
+  expect(completion.gaps).toMatchObject([{ what: "no_record", name: "skill:one > dies", runs: [1, 2] }]);
+  for (const r of completion.runs) expect(file(r.output_file)).toMatch(/FAIL .*skill:one > dies\nError: the session died/);
+});
+
+test("two series at the same time under one label: one is saved, the other ends with 1 and overwrites nothing", () => {
+  expect([codes.first, codes.second].sort(), out.first + out.second).toEqual([0, 1]);
+  const [won, lost] = codes.first === 0 ? [out.first, out.second] : [out.second, out.first];
+  expect(won).toContain("Saved as 'same' (COMPLETE)");
+  expect(lost).not.toContain("Saved as");
+  const { completion } = JSON.parse(readFileSync(join(dirs.race, "repeat-same.json"), "utf8"));
+  expect(ids(records(dirs.race))).toContain(completion.runs[0].invocation_id);
+  expect(lost).not.toContain(completion.runs[0].invocation_id);
 });
 
 /** What a case of each kind leaves for a session that ended so: [row, test in vitest]. `undefined`: the field is not there. */

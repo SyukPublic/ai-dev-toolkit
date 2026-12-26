@@ -14,24 +14,21 @@
  *
  * Complete by what the rows say. A session that the API refused has no verdict (`measurement_error`); one that the model
  * refused has, and is a FAIL.
+ *
+ * What a series is held against, `rowsOf` and `tally`, is the same for eval:repeat; its status is in repeat-completion.ts.
  */
 
 import { posix } from "node:path";
-import type { ListedTest } from "../run-vitest.js";
+import { DIM, RED, RESET } from "../ansi.js";
+import type { ListedTest, VitestRun } from "../run-vitest.js";
 import { isUnscored, relation, skillEnvironment, testId, writtenBy, type EvalRecord } from "./stats.js";
 
 export type Config = "candidate" | "baseline";
 
-/** One vitest process of the series, how it ended and all it said. */
-export interface SeriesRun {
-  config: Config;
+/** One vitest process of a series. */
+export interface SeriesRun<C extends string = Config> extends VitestRun {
+  config: C;
   run: number;
-  id: string;
-  code: number | null;
-  signal: string | null;
-  output: string;
-  /** Why there was no process at all. */
-  error?: string;
 }
 
 /** Tests × runs of one configuration. `expected` is the sum of the last four and `verdicts`; `in_lift` is a part of `verdicts`. */
@@ -128,7 +125,7 @@ export function namesakes(tests: string[]): Map<string, string> {
  * knows which of the two is wrong, so it counts for neither. The rows that count have the nodeid as `vitest list` spelled it, so that
  * whoever groups them by it goes by the same test; the ledger keeps its own.
  */
-export function rowsOf(tests: ListedTest[], run: Pick<SeriesRun, "id" | "config">, ledger: EvalRecord[]) {
+export function rowsOf(tests: ListedTest[], run: Pick<SeriesRun<string>, "id" | "config">, ledger: EvalRecord[]) {
   const listed = new Map(tests.map((t) => [fullName(t), `${t.file} > ${t.name}`]));
   const all = writtenBy(ledger, run.id);
   const recorded = new Set(all.map((r) => testId(r.nodeid)));
@@ -145,8 +142,50 @@ export function rowsOf(tests: ListedTest[], run: Pick<SeriesRun, "id" | "config"
 }
 
 /** The rows of these runs that count. */
-export const countedRows = (tests: ListedTest[], runs: SeriesRun[], ledger: EvalRecord[]): EvalRecord[] =>
+export const countedRows = (tests: ListedTest[], runs: SeriesRun<string>[], ledger: EvalRecord[]): EvalRecord[] =>
   runs.flatMap((run) => rowsOf(tests, run, ledger).counted);
+
+export type Missing = keyof typeof GAPS;
+
+/**
+ * Tests × runs of one configuration, and what is missing from them, by the name of each test in each process. `environment` has the
+ * skill environment of the rows that are in the number which the command gives of a test; a verdict outside it is left out.
+ * `hasVerdict` says whether the rows that one test left in one run are a verdict.
+ */
+export function tally<C extends string>(
+  tests: ListedTest[],
+  times: number,
+  own: SeriesRun<C>[],
+  ledger: EvalRecord[],
+  environment: Map<string, string | null>,
+  hasVerdict = (rows: EvalRecord[]): boolean => rows.some((r) => !isUnscored(r)),
+) {
+  const names = tests.map(fullName);
+  const n = { expected: names.length * times, verdicts: 0, counted: 0, without_verdict: 0, without_record: 0, contradictory: 0, not_run: 0 };
+  n.not_run = n.expected - names.length * own.length;
+  const recorded = new Set<string>();
+  const missing: { what: Missing; test: string; run: SeriesRun<C>; says?: string[] }[] = [];
+  for (const run of own) {
+    const rows = rowsOf(tests, run, ledger);
+    for (const test of names) {
+      const of = (some: EvalRecord[]) => some.filter((r) => testId(r.nodeid) === test);
+      const [left, against] = [of(rows.counted), of(rows.contradictory)];
+      const judged = left.filter((r) => !isUnscored(r));
+      if (against.length) missing.push({ what: "contradictory", test, run, says: [...new Set(against.map((r) => String(r.config)))].sort() });
+      if (!rows.missing.includes(test)) recorded.add(test);
+      if (rows.missing.includes(test)) n.without_record++, missing.push({ what: "no_record", test, run });
+      else if (!left.length) n.contradictory++;
+      else if (!hasVerdict(left)) n.without_verdict++, missing.push({ what: "no_verdict", test, run });
+      else {
+        n.verdicts++;
+        if (judged.every((r) => skillEnvironment(r) === environment.get(test))) n.counted++;
+        else missing.push({ what: "left_out", test, run });
+      }
+    }
+    for (const test of rows.unplanned) missing.push({ what: "not_selected", test, run });
+  }
+  return { n, recorded, missing };
+}
 
 /**
  * Why no baseline could give these candidate rows a lift, or undefined when one could. `commonRuns` in benchmark.ts takes a
@@ -179,29 +218,11 @@ export function completion(
   };
 
   const side = (config: Config): Side => {
-    const own = runs.filter((r) => r.config === config);
-    const s: Side = { expected: names.length * times, verdicts: 0, in_lift: 0, without_verdict: 0, without_record: 0, contradictory: 0, not_run: 0 };
-    s.not_run = s.expected - names.length * own.length;
-    for (const run of own) {
-      const { counted, contradictory, missing, unplanned } = rowsOf(tests, run, ledger);
-      for (const test of names) {
-        const of = (rows: EvalRecord[]) => rows.filter((r) => testId(r.nodeid) === test);
-        const [left, against] = [of(counted), of(contradictory)];
-        const judged = left.filter((r) => !isUnscored(r));
-        if (against.length) gap("contradictory", test, run, [...new Set(against.map((r) => String(r.config)))].sort());
-        if (!missing.includes(test)) recorded.add(test);
-        if (missing.includes(test)) s.without_record++, gap("no_record", test, run);
-        else if (!left.length) s.contradictory++;
-        else if (!judged.length) s.without_verdict++, gap("no_verdict", test, run);
-        else {
-          s.verdicts++;
-          if (judged.every((r) => skillEnvironment(r) === environment.get(test))) s.in_lift++;
-          else gap("left_out", test, run);
-        }
-      }
-      for (const test of unplanned) gap("not_selected", test, run);
-    }
-    return s;
+    const { n, recorded: seen, missing } = tally(tests, times, runs.filter((r) => r.config === config), ledger, environment);
+    for (const test of seen) recorded.add(test);
+    for (const m of missing) gap(m.what, m.test, m.run, m.says);
+    const { counted: in_lift, verdicts, expected, ...rest } = n;
+    return { expected, verdicts, in_lift, ...rest };
   };
   const [candidate, baseline] = [side("candidate"), side("baseline")];
   const called = namesakes([...names, ...[...gaps.values()].map((g) => g.test)]);
@@ -312,4 +333,53 @@ export function quoted(output: string, missing: string[], called = new Map<strin
   });
   const unhandled = lines.findIndex((l) => /⎯ Unhandled (Error|Rejection) ⎯/.test(l));
   return { own, unhandled: unhandled < 0 ? undefined : after(unhandled) };
+}
+
+/** What is wrong with the records of one run, for the console: why some are missing, as far as vitest's output says it, and which do not count. */
+export function explained(run: SeriesRun<string>, { missing, contradictory, unplanned }: ReturnType<typeof rowsOf>, called: Map<string, string>): string[] {
+  const { own, unhandled } = quoted(run.output, missing, called);
+  const lines = own.slice(0, 3).map((e) => `${DIM}${e}${RESET}`);
+  if (own.length > 3) lines.push(`${DIM}and ${own.length - 3} more${RESET}`);
+  const rest = missing.length - own.length;
+  if (rest && run.error === undefined) {
+    const said = unhandled ? `vitest names an error that nobody handled, and not whose it is: ${unhandled}` : "vitest's output has no error that is surely theirs";
+    lines.push(`${DIM}${own.length ? `the other ${rest}` : `${rest} without a record`}: ${said}${RESET}`);
+  }
+  if (contradictory.length) {
+    const says = [...new Set(contradictory.map((r) => JSON.stringify(r.config)))].join(", ");
+    lines.push(`${RED}${contradictory.length} record(s) say the configuration ${says}, but this process ran the ${run.config}${RESET} ${DIM}— in no number here${RESET}`);
+  }
+  if (unplanned.length) lines.push(`${RED}${unplanned.length} test(s) that were not selected left a record${RESET} ${DIM}— in no number here${RESET}`);
+  return lines;
+}
+
+/** Any other file holds unit tests, whatever their suites are called. */
+const isEval = (t: ListedTest): boolean => t.file.endsWith(".eval.ts");
+/** The tier of a test: that of its outermost suite (dsl/describe.ts). Undefined for a unit test, and for an eval of no known tier. */
+export const tierOf = (t: ListedTest): string | undefined => (isEval(t) ? /^(skill|agent|retrieval|workflow):\S.* > /.exec(t.name)?.[1] : undefined);
+
+/** How many of these tests are of which tier, and where they are, a line for each. */
+export function perTier(tests: ListedTest[]): string[] {
+  const tiers = new Map<string, ListedTest[]>();
+  for (const t of tests) {
+    const tier = !isEval(t) ? "not an eval" : (tierOf(t) ?? "no known tier");
+    tiers.set(tier, [...(tiers.get(tier) ?? []), t]);
+  }
+  return [...tiers].map(([tier, of]) => {
+    const files = [...new Set(of.map((t) => t.file.split(/[\\/]/).at(-1)))];
+    const more = files.length > 3 ? ` and ${files.length - 3} more` : "";
+    return `    ${tier.padEnd(13)} ${String(of.length).padStart(4)}  ${files.slice(0, 3).join(", ")}${more}`;
+  });
+}
+
+/** Two tests of one full name leave records that nobody can tell apart. The refusal in words, or undefined. */
+export function noNameOfTheirOwn(tests: ListedTest[]): string | undefined {
+  const shared = sharedNames(tests);
+  if (!shared.length) return undefined;
+  return [
+    `  ${RED}Nothing was started: ${shared.length} full name(s) stand for more than one test.${RESET}`,
+    ...shared.map((name) => `    ${name}`),
+    "  A record says which test it is of by this name alone, so nobody could see that one of them left none.",
+    "  Give each test a name of its own, or leave them out with -t.",
+  ].join("\n");
 }

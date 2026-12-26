@@ -23,7 +23,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GREEN, RED, YELLOW, DIM, RESET } from "../ansi.js";
-import { NotStarted, SESSIONS_NOTE, runVitestOnce, testsToRun, type ListedTest } from "../run-vitest.js";
+import { SESSIONS_NOTE, runVitestOnce, testsToRun, type ListedTest } from "../run-vitest.js";
 import { EVAL_AGENT_RUN, EVAL_MODEL, EVAL_JUDGE_MODEL } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
@@ -33,13 +33,15 @@ import {
   completion,
   countedRows,
   ended,
+  explained,
   fullName,
   inWords,
   namesakes,
   noLiftPossible,
-  quoted,
+  noNameOfTheirOwn,
+  perTier,
   rowsOf,
-  sharedNames,
+  tierOf,
   withoutColours,
   type Completion,
   type Config,
@@ -63,16 +65,6 @@ import {
   type Stats,
 } from "./stats.js";
 
-/** One run. If there was no process, it is a run without a record that says why, and what the other runs measured is kept. */
-async function runOnce(label: string, vitestArgs: string[], config: Config): Promise<Omit<SeriesRun, "config" | "run">> {
-  try {
-    return await runVitestOnce(label, vitestArgs, { EVAL_CONFIG: config });
-  } catch (e) {
-    if (!(e instanceof NotStarted)) throw e;
-    return { id: e.id, code: null, signal: null, output: "", error: e.message };
-  }
-}
-
 /** Run one config N times, with a live spinner per run, and return the vitest processes. Each run prints one outcome
  *  line read from the records it wrote of the selected tests; full per-run trace is suppressed (EVAL_QUIET) and lives
  *  in results/outputs/. */
@@ -81,24 +73,11 @@ async function runConfig(config: Config, times: number, vitestArgs: string[], te
   const called = namesakes(tests.map(fullName));
   for (let i = 1; i <= times; i++) {
     const label = `${config.padEnd(9)} ${i}/${times}`;
-    const run: SeriesRun = { config, run: i, ...(await runOnce(label, vitestArgs, config)) };
+    const run: SeriesRun = { config, run: i, ...(await runVitestOnce(label, vitestArgs, { EVAL_CONFIG: config })) };
     runs.push(run);
-    const { counted: fresh, contradictory, missing, unplanned } = rowsOf(tests, run, loadRecords());
-    const explain = () => {
-      const { own, unhandled } = quoted(run.output, missing, called);
-      for (const e of own.slice(0, 3)) console.log(`        ${DIM}${e}${RESET}`);
-      if (own.length > 3) console.log(`        ${DIM}and ${own.length - 3} more${RESET}`);
-      const rest = missing.length - own.length;
-      if (rest && run.error === undefined) {
-        const said = unhandled ? `vitest names an error that nobody handled, and not whose it is: ${unhandled}` : "vitest's output has no error that is surely theirs";
-        console.log(`        ${DIM}${own.length ? `the other ${rest}` : `${rest} without a record`}: ${said}${RESET}`);
-      }
-      if (contradictory.length) {
-        const says = [...new Set(contradictory.map((r) => JSON.stringify(r.config)))].join(", ");
-        console.log(`        ${RED}${contradictory.length} record(s) say the configuration ${says}, but this process ran the ${config}${RESET} ${DIM}— in no number here${RESET}`);
-      }
-      if (unplanned.length) console.log(`        ${RED}${unplanned.length} test(s) that were not selected left a record${RESET} ${DIM}— in no number here${RESET}`);
-    };
+    const rows = rowsOf(tests, run, loadRecords());
+    const { counted: fresh, contradictory, missing } = rows;
+    const explain = () => explained(run, rows, called).forEach((l) => console.log(`        ${l}`));
     if (fresh.length === 0) {
       console.log(`  ${label}  ${RED}${contradictory.length ? "no record that counts" : "no record of any selected test"}${RESET} (vitest: ${ended(run)})`);
       explain();
@@ -312,43 +291,20 @@ const lift = ({ delta: d, completion: { tests: t } }: Report): string =>
     : `${signed(d.pass_rate * 100)}% pass rate` + (t.compared < t.selected ? ` (over ${t.compared} of ${t.selected} selected tests)` : "");
 
 /**
- * The outermost suite of an eval that has a baseline (src/dsl/describe.ts). Its name is all that `vitest list` says of a
- * tier, so whatever is not known to have one is refused.
+ * The tiers that have a baseline. The name of the outermost suite is all that `vitest list` says of a tier, so whatever is not
+ * known to have one is refused.
  */
-const WITH_BASELINE = /^(skill|agent):\S.* > /;
-/** Any other file holds unit tests, which have no baseline, whatever their suites are called. */
-const isEval = (t: ListedTest): boolean => t.file.endsWith(".eval.ts");
+const WITH_BASELINE = ["skill", "agent"];
 
 /** Why these tests cannot be benchmarked, or undefined when all of them can. */
 export const refusal = (tests: ListedTest[]): string | undefined => noBaseline(tests) ?? noNameOfTheirOwn(tests);
 
-function noNameOfTheirOwn(tests: ListedTest[]): string | undefined {
-  const shared = sharedNames(tests);
-  if (!shared.length) return undefined;
-  return [
-    `  ${RED}Nothing was started: ${shared.length} full name(s) stand for more than one test.${RESET}`,
-    ...shared.map((name) => `    ${name}`),
-    "  A record says which test it is of by this name alone, so nobody could see that one of them left none.",
-    "  Give each test a name of its own, or leave them out with -t.",
-  ].join("\n");
-}
-
 function noBaseline(tests: ListedTest[]): string | undefined {
-  const without = tests.filter((t) => !isEval(t) || !WITH_BASELINE.test(t.name));
+  const without = tests.filter((t) => !WITH_BASELINE.includes(tierOf(t) ?? ""));
   if (!without.length) return undefined;
-  const tiers = new Map<string, ListedTest[]>();
-  for (const t of without) {
-    const tier = !isEval(t) ? "not an eval" : (/^(retrieval|workflow):\S.* > /.exec(t.name)?.[1] ?? "no known tier");
-    tiers.set(tier, [...(tiers.get(tier) ?? []), t]);
-  }
-  const perTier = [...tiers].map(([tier, of]) => {
-    const files = [...new Set(of.map((t) => t.file.split(/[\\/]/).at(-1)))];
-    const more = files.length > 3 ? ` and ${files.length - 3} more` : "";
-    return `    ${tier.padEnd(13)} ${String(of.length).padStart(4)}  ${files.slice(0, 3).join(", ")}${more}`;
-  });
   return [
     `  ${RED}Nothing was started: ${without.length} of ${tests.length} test(s) have no baseline.${RESET}`,
-    ...perTier,
+    ...perTier(without),
     "  A benchmark compares runs with and without the artifact, and only the skill and the agent tier can leave it out.",
     "  Elsewhere both sides would be the same runs. Narrow the selection to these two, for example with one of",
     '    -t "^skill:"   -t "^agent:"   -t "^(skill|agent):"',
