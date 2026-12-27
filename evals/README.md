@@ -627,13 +627,35 @@ no longer uses it as its outcome source — measured divergence at the time of t
 `mermaid-diagram` 1/4 in records against 4/4 in history.
 
 Because a flip between two single runs is weak evidence, compare classifies each one against the
-case's **pooled lifetime rate**, and reports only flips that depart from that norm. The rate is taken over the rows
+case's **pooled lifetime rate**, and flags only flips that depart from that norm. The rate is taken over the scored rows
 with the same model, configuration (`candidate` or `baseline`) and requested effort as result B, the second result in
 the comparison, with a skill list that compares and, in the skill tier, with the same payload (below); what the other cases
-of its run used does not matter.
-A case sitting at 12/37 flips on its own, and a case that always fails at a model has not "regressed"
-by failing again. Everything else is listed under *within known variance* — visible, but not counted.
-`pnpm eval:repeat <pattern> -n 5` is still the only way to say anything about those.
+of its run used does not matter. A nonempty sample includes B itself. Rows with the same known partial list can count
+together when the rest of the recorded environment matches. For partial lists, `full` and `cli` stay separate even with
+the same `skill_listing_id`. If B's recorded environment cannot be compared even with itself, B has no rate. Adding new
+runs alone cannot give it one.
+
+For a flip with at least one such row, and no session error marked at B, the rule is: B is flagged when at most 10% of the
+rows ended as B did. B is one of them, so this takes at least 10 rows. A flip stands in one of four groups:
+
+- **regressed**: B failed where at least 90% passed. **improved**: B passed where at most 10% did. Either is one unusual
+  result. It proves neither that the version got worse or better, nor what the reason is.
+- **not enough history**: B has fewer than 10 such rows, or none (`unknown, no comparable rows`). The rule can flag no
+  flip there.
+- **within known variance**: at least 10 rows, and not flagged. At 12/37, for example, both verdicts occur in more than
+  10% of the rows. The name is a convention. The rule cannot tell whether the results reflect ordinary variation or a
+  change between versions.
+
+The last two are visible, but not counted. An older result with the mark `[session errored, not a bad answer]` is never
+flagged, also at 9/10. It stands in one of them by its number of rows, and says nothing about the quality of an answer.
+
+Rows recorded after B count as well. Suppose B is the only failure in a sample of five (4/5, *not enough history*).
+Starting from that sample, five more comparable passes give 9/10 and *regressed*. Five comparable failures instead give
+4/10 and *within known variance*.
+
+`pnpm eval:repeat <pattern> -n 5` checks the current checkout. It does not switch to A or B. Read its pass rate, its coverage
+and its status together ([above](#when-a-series-is-complete)). Five planned runs need not give five verdicts.
+`EVAL_REPEAT_MAX` can allow fewer, and 0/0 is no rate. Comparing A and B once more does not show why they differ.
 
 The two results of a case can also come from two models. Compare says so by case and not by run, because a run has no single
 model: activation cases have their own. A warning counts the shared cases concerned, names them if the others are not
@@ -667,7 +689,7 @@ known. A value that the field cannot have (`"true"`, `-1`) is no proof either, a
 A lifetime rate is of one payload, that of result B. A row of a skill without references counts at either setting, as both
 give the same text. A row whose payload is not known counts for no other result. Its own rate is taken over itself and the
 rows of a skill without references, as those fit whatever it was. With enough of them its flip is judged like any other: ten
-such passes and its own fail are 10/11, *regressed*. Without them it has too few rows and is *within known variance*.
+such passes and its own fail are 10/11, *regressed*. Without them it has too few rows and is *not enough history*.
 
 `history.jsonl` says what vitest saw, and compare reads it for one thing: why a case has no score. **Failed without
 a record** means exactly that: the test had announced a record, vitest saw it fail, and the same process
