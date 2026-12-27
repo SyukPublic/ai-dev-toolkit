@@ -48,9 +48,11 @@ const run = [VITEST, "run", ...CONFIG, FILE, "src/ledger-fixture/two.eval.ts"];
 const ENDS = "src/ledger-fixture/ends.eval.ts";
 const tool = (file: string, ...args: string[]) => ["--import", "tsx", file, "src/ledger-fixture/two.eval.ts", ...CONFIG, ...args];
 
-const bench = (tests: string) => ["--import", "tsx", "src/records/benchmark.ts", ENDS, ...CONFIG, "-t", tests, "-n", "1"];
+const bench = (tests: string, file = ENDS) => ["--import", "tsx", "src/records/benchmark.ts", file, ...CONFIG, "-t", tests, "-n", "1"];
+const MISFILED = "src/ledger-fixture/misfiled.eval.ts";
+const baselines = (tests: string, label: string) => ["--import", "tsx", "src/repeat.ts", MISFILED, ...CONFIG, "-t", tests, "-n", "1", "--label", label];
 
-const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "", died: "", race: "", ends: "", noCandidate: "", noBase: "", someRefused: "" };
+const dirs = { plain: "", manual: "", series: "", temp: "", refused: "", lost: "", gap: "", died: "", race: "", ends: "", noCandidate: "", noBase: "", someRefused: "", alone: "", beside: "", aloneBench: "", besideBench: "" };
 const out: Record<string, string> = {};
 const codes: Record<string, number | null> = {};
 const read = <T,>(dir: string, file: string): T[] =>
@@ -96,6 +98,10 @@ beforeAll(async () => {
     noCandidate: start(dirs.noCandidate, bench("^skill:bench refused candidate")),
     noBase: start(dirs.noBase, bench("^skill:bench refused baseline")),
     someRefused: start(dirs.someRefused, bench("^skill:bench (always fails|refused candidate)")),
+    alone: start(dirs.alone, baselines("^skill:misfiled out of place", "x"), { EVAL_CONFIG: "baseline" }),
+    beside: start(dirs.beside, baselines("^skill:misfiled", "x"), { EVAL_CONFIG: "baseline" }),
+    aloneBench: start(dirs.aloneBench, bench("^skill:misfiled out of place", MISFILED)),
+    besideBench: start(dirs.besideBench, bench("^skill:misfiled", MISFILED)),
   };
   for (const [key, job] of Object.entries(jobs)) ({ code: codes[key], text: out[key] } = await job);
 }, 120_000);
@@ -429,4 +435,37 @@ test.each<[keyof typeof dirs, number, RegExp, object, string[]]>([
   expect(completion).toMatchObject(counts);
   expect(delta.pass_rate).toBe(code === 1 ? null : 0);
   expect([...new Set(records(dirs[key]).map((r) => r.config))].sort()).toEqual(ran); // no baseline where no lift is possible
+});
+
+/** The replies in a results folder. Beside them is what vitest said in a run with a missing record. */
+const replies = (dir: string) => (readdirSync(join(dir, "outputs"), { recursive: true }) as string[]).filter((f) => f.endsWith(".md"));
+const NOT_STARTED_AS_ONE = /FAIL .*skill:misfiled > out of place\nError: EVAL_CONFIG=baseline: the session of this record was not started as a baseline/;
+
+// Its name lets it into a baseline series, and here its session starts too, because the stand-in refuses none. So this is what record() holds.
+test.each<["alone" | "beside", number, RegExp, string, string[]]>([
+  ["alone", 1, /^ *NO RESULT: /m, "no_result", []],
+  ["beside", 2, /^ *INCOMPLETE: [^]*tests: 2 selected, 1 with a record, 1 with a rate/m, "incomplete", ["in its place"]],
+])("a series as baseline with a test that is in the wrong tier, %s: it has no row, and the series says so", (key, code, says, status, valid) => {
+  expect(codes[key], out[key]).toBe(code);
+  expect(out[key]).toMatch(says);
+  const { exit_code, completion } = JSON.parse(readFileSync(join(dirs[key], "repeat-x.json"), "utf8"));
+  expect({ exit_code, status: completion.status }).toEqual({ exit_code: code, status });
+  expect(completion.gaps).toMatchObject([{ what: "no_record", name: "skill:misfiled > out of place", runs: [1] }]);
+  expect(readFileSync(join(dirs[key], completion.runs[0].output_file), "utf8")).toMatch(NOT_STARTED_AS_ONE);
+  const rows = valid.length ? records(dirs[key]) : [];
+  expect(readdirSync(dirs[key]).includes("records.jsonl")).toBe(valid.length > 0);
+  expect(rows.map((r) => [name(r.nodeid), r.config])).toEqual(valid.map((v) => [v, "baseline"]));
+  expect(replies(dirs[key])).toHaveLength(valid.length);
+});
+
+test.each<["aloneBench" | "besideBench", number, RegExp, string[]]>([
+  ["aloneBench", 1, /^ *NO RESULT: no baseline run has a verdict/m, ["candidate: out of place"]],
+  ["besideBench", 2, /^ *INCOMPLETE: [^]*\(over 1 of 2 selected tests\)/m, ["baseline: in its place", "candidate: in its place", "candidate: out of place"]],
+])("a benchmark of the same, %s: no lift of two equal sides", (key, code, says, rows) => {
+  expect(codes[key], out[key]).toBe(code);
+  expect(out[key]).toMatch(says);
+  expect(records(dirs[key]).map((r) => `${r.config}: ${name(r.nodeid)}`).sort()).toEqual(rows);
+  expect(replies(dirs[key])).toHaveLength(rows.length);
+  const [report] = readdirSync(join(dirs[key], "benchmarks"));
+  expect(readFileSync(join(dirs[key], "benchmarks", report, "vitest-baseline-1.log"), "utf8")).toMatch(NOT_STARTED_AS_ONE);
 });

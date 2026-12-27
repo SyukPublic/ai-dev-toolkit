@@ -4,7 +4,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect } from "vitest";
-import { EVAL_ACTIVATION_MODEL, EVAL_CONFIG } from "../config.js";
+import { EVAL_ACTIVATION_MODEL, EVAL_CONFIG, IS_BASELINE } from "../config.js";
 import { currentInvocationId } from "../run-id.js";
 import type { Result } from "../runtime/run-claude.js";
 
@@ -51,7 +51,9 @@ async function task(prompt: string): Promise<Result> {
     ...endOf(prompt),
   };
 }
-export const skillTask = task;
-export const agentTask = task;
+/** The two that have a baseline say so of its result, as the real ones do. The other two never do, and refuse nothing: what then holds is record(). */
+const withBaseline = async (prompt: string): Promise<Result> => ({ ...(await task(prompt)), ...(IS_BASELINE ? { definitionLeftOut: true } : {}) });
+export const skillTask = withBaseline;
+export const agentTask = withBaseline;
 export const workflowTask = task;
 export const runClaude = task;

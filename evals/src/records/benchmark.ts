@@ -14,9 +14,9 @@
  *
  *   pnpm eval:benchmark skills/cpp-style -t "^skill:" -n 5
  *
- * Skill and agent tier only: they alone read EVAL_CONFIG (src/tasks.ts), so for any other test both configurations would be
- * the same runs, and the lift chance. A selection with such a test in it is refused as a whole, before the first run. The
- * suites of a skill hold trigger cases of the workflow tier as well, hence the `-t`.
+ * Skill and agent tier only: they alone can leave the artifact out (src/tasks.ts), so no other test has a baseline. A selection
+ * with such a test in it is refused as a whole, before the first run. The suites of a skill hold trigger cases of the workflow
+ * tier as well, hence the `-t`.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -41,7 +41,7 @@ import {
   noNameOfTheirOwn,
   perTier,
   rowsOf,
-  tierOf,
+  withoutBaseline,
   withoutColours,
   type Completion,
   type Config,
@@ -290,25 +290,19 @@ const lift = ({ delta: d, completion: { tests: t } }: Report): string =>
     ? `${NA}, no case has comparable runs on both sides`
     : `${signed(d.pass_rate * 100)}% pass rate` + (t.compared < t.selected ? ` (over ${t.compared} of ${t.selected} selected tests)` : "");
 
-/**
- * The tiers that have a baseline. The name of the outermost suite is all that `vitest list` says of a tier, so whatever is not
- * known to have one is refused.
- */
-const WITH_BASELINE = ["skill", "agent"];
-
 /** Why these tests cannot be benchmarked, or undefined when all of them can. */
 export const refusal = (tests: ListedTest[]): string | undefined => noBaseline(tests) ?? noNameOfTheirOwn(tests);
 
 function noBaseline(tests: ListedTest[]): string | undefined {
-  const without = tests.filter((t) => !WITH_BASELINE.includes(tierOf(t) ?? ""));
+  const without = withoutBaseline(tests);
   if (!without.length) return undefined;
   return [
     `  ${RED}Nothing was started: ${without.length} of ${tests.length} test(s) have no baseline.${RESET}`,
     ...perTier(without),
     "  A benchmark compares runs with and without the artifact, and only the skill and the agent tier can leave it out.",
-    "  Elsewhere both sides would be the same runs. Narrow the selection to these two, for example with one of",
+    "  No other test has a baseline. Narrow the selection to these two, for example with one of",
     '    -t "^skill:"   -t "^agent:"   -t "^(skill|agent):"',
-    "  or use eval:repeat, which takes every tier.",
+    "  For retrieval or workflow, unset EVAL_CONFIG and use eval:repeat.",
   ].join("\n");
 }
 

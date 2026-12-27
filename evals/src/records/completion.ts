@@ -358,6 +358,12 @@ const isEval = (t: ListedTest): boolean => t.file.endsWith(".eval.ts");
 /** The tier of a test: that of its outermost suite (dsl/describe.ts). Undefined for a unit test, and for an eval of no known tier. */
 export const tierOf = (t: ListedTest): string | undefined => (isEval(t) ? /^(skill|agent|retrieval|workflow):\S.* > /.exec(t.name)?.[1] : undefined);
 
+/**
+ * The tests that have no baseline: only the skill and the agent tier can leave the artifact out (src/tasks.ts). The name of the
+ * outermost suite is all that `vitest list` says of a tier, so whatever is not known to have one is among them.
+ */
+export const withoutBaseline = (tests: ListedTest[]): ListedTest[] => tests.filter((t) => !["skill", "agent"].includes(tierOf(t) ?? ""));
+
 /** How many of these tests are of which tier, and where they are, a line for each. */
 export function perTier(tests: ListedTest[]): string[] {
   const tiers = new Map<string, ListedTest[]>();
