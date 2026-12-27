@@ -694,6 +694,52 @@ describe("rows of which nobody can say whether the skill engaged", () => {
   });
 });
 
+describe("sessions that said nothing and did nothing", () => {
+  const id = "f.eval.ts > d > a case";
+  const ENDS = ["empty_final_message", "max_output_tokens", "error_max_turns"];
+  /** As record() writes them: FAIL by rule, and no `activated`. */
+  const silent = (should_activate: boolean, error_subtype = ENDS[0]) =>
+    act({ should_activate, outcome: false, activated: undefined, is_error: error_subtype !== ENDS[0], error_subtype });
+  const real = (should_activate: boolean, activated: boolean, over: Partial<EvalRecord> = {}) => act({ should_activate, activated, outcome: activated === should_activate, ...over });
+  const zeros = (n: number) => Array.from({ length: n }, () => real(true, false));
+
+  test.each([true, false])("should_activate %s: nobody can say whether the skill would have engaged", (wanted) => {
+    for (const end of ENDS) {
+      expect(engagedIn(silent(wanted, end), wanted), end).toBeUndefined();
+      // What the row says goes first. The same ends with words or a tool call: known, one way or the other.
+      for (const activated of [true, false]) expect(engagedIn(real(wanted, activated, { error_subtype: end }), wanted), end).toBe(activated);
+    }
+  });
+
+  test.each([true, false])("should_activate %s: no older row is taken for one", (wanted) => {
+    for (const outcome of [true, false]) {
+      const engaged = outcome === wanted;
+      expect(engagedIn(act({ outcome, activated: undefined }), wanted)).toBe(engaged); // no end on the row
+      for (const error_subtype of [undefined, ...ENDS]) expect(engagedIn(rec({ outcome, error_subtype }), wanted)).toBe(engaged); // before the metadata
+      expect(engagedIn(act({ outcome, activated: undefined, error_subtype: "error" }), wanted)).toBe(engaged); // an end that is not one of the three
+    }
+  });
+
+  test.each([true, false])("should_activate %s: in a mixed series they are counted apart from every other reason, in any order", (wanted) => {
+    const refused = act({ should_activate: wanted, outcome: false, activated: undefined, is_error: true, error_subtype: "refusal" });
+    const lost = act({ should_activate: wanted, outcome: false, activated: undefined, is_error: true, error_subtype: "error", measurement_error: "x", trace: false });
+    const rows = [silent(wanted), real(wanted, true), refused, silent(wanted, ENDS[1]), lost, real(wanted, false), silent(wanted, ENDS[2]), real(wanted, false)];
+    for (const order of [rows, [...rows].reverse()]) {
+      expect(activationSeries(order)[id]).toMatchObject({ engaged: series(1, 3), unmeasured: 1, refused: 1, silent: 3, leftOut: 0, environment: "project/complete#aaa" });
+      expect(engagementByOutcome(order, { [id]: wanted })[id]).toEqual(series(1, 3));
+      expect(aggregate(order)[id].pass).toMatchObject({ total: 7 }); // a FAIL that is a verdict: all but the one that was not measured
+    }
+  });
+
+  test("the floor: they fill nothing up, hide no breach, and are none themselves", () => {
+    const others = ENDS.map((end) => silent(true, end));
+    expect(activationFloorBreaches(others, others, 2)).toEqual([]);
+    expect(activationSeries(others)[id]).toMatchObject({ engaged: series(0, 0), silent: 3, environment: UNRECORDED });
+    expect(activationFloorBreaches([...zeros(2), ...others], [...zeros(4), ...others], 5)).toEqual([]);
+    expect(activationFloorBreaches([...zeros(2), ...others], [...zeros(5), ...others], 5)).toMatchObject([{ engaged: series(0, 5) }]);
+  });
+});
+
 describe("a ledger that others write to at the same time", () => {
   test("a line another process has not finished yet is no row", () => {
     expect(ledgerRows('{"a":1}\n{"a":2}\n{"a"')).toEqual([{ a: 1 }, { a: 2 }]);

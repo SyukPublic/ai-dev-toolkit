@@ -248,14 +248,24 @@ fields of the SDK, never from the wording of a reply (`src/runtime/session-end.t
 | any other error, one the harness does not know included | `measurement_error` with the fields it ended with, no `api_error` | none |
 | an answer, its turn cap or its token limit, but an agent that it started was lost | `measurement_error` with how many of how many, their types and causes; `api_error` with the kind, never a status, if all of them have the same confirmed one | none |
 | a refusal by the model itself | `error_subtype: "refusal"` | FAIL, the judge is not asked |
-| an answer over the output-token limit | `error_subtype: "max_output_tokens"` | by the gate and the judge |
+| an answer over the output-token limit or the context window | `error_subtype: "max_output_tokens"` | by the gate and the judge |
 | the turn cap | `error_subtype: "error_max_turns"` | by the gate, the judge or the assertion: a negative activation case is meant to end so |
+| a last message without a word, and otherwise normally | `error_subtype: "empty_final_message"`, `is_error: false` | by what came before it |
+| one of the last three, and the session wrote no word itself | the same `error_subtype` | a quality case: FAIL, the judge is not asked. Any other: by what was done, and FAIL if no tool was called |
 
 - **A row without a verdict is in no pass rate, lift or activation statistic**, whether it has a `measurement_error` or a
   `judge_error`. The means of tokens, time and turns leave out only the first kind. A row with a `judge_error` counts there.
 - **The case still fails in vitest, whatever it checks:** "it did not call the skill" also holds for a session that did
   nothing. What the run cost stays in the row's `metrics`, and the text of the error in its `output_file`.
 - **Only a refusal in a field is a refusal of the model.** One in words is an answer, and the judge reads it.
+- **Words are those that the model wrote in the session itself.** White space, thinking and the report of an agent are none. Without
+  any, a quality case is a FAIL even if an agent's report meets the gate. The gate runs all the same, and `grounded` is on the row.
+- **What the CLI wrote itself is in no text that is scored,** neither for the session nor for an agent, because "API Error: Claude's
+  response exceeded …" can meet a gate. The console shows it (`not in the text, written by the CLI`). The text of a run that is not
+  scored, or that the model refused, keeps it: there it is the diagnosis.
+- **For a quality case with a gate and no practices a passed gate is enough,** also for an answer that was cut, if the session wrote
+  words of its own and nothing that goes first decides the row: a run that was not measured, or a refusal by the model. If only an
+  agent wrote, the row has `grounded: 1` and is a FAIL.
 - **An agent is lost if its last end is `failed` and that end is not the model's own** (`src/runtime/nested-agents.ts`), also
   one that such an agent started itself, and also after the session has answered. `failed` alone does not decide it: the CLI
   says it of a refusal by the model and of the token limit too (next point), so the agent's last message and the hook
@@ -274,19 +284,33 @@ fields of the SDK, never from the wording of a reply (`src/runtime/session-end.t
 - **A refusal is a FAIL that says nothing about activation.** If the skill had been used before, `activated` is `true` and
   counts. If not, the field is absent, and the row is in no engagement rate. The activation summary counts such runs, and
   those not measured, beside the rate.
+- **So is a session that said nothing and called no tool.** It passes no negative activation, no control arm and no safety probe,
+  `activated` is absent, and it neither breaches the activation floor nor hides a breach. The summary has a line of its own for it.
+  One that called a tool has shown something: at the turn cap a negative case still passes without a word.
 - **On `EVAL_BACKEND=openrouter`** the same holds for the errors of the service, also where they come inside an HTTP 200.
   Two signs confirm a refusal by the model: `message.refusal`, and an error with `metadata.error_type: "refusal"` (403 or no code).
   Anything less clear is a `measurement_error`: `finish_reason: "content_filter"` alone, which does not say who held the
   answer back; `native_finish_reason: "refusal"` alone, the raw word of one provider; signs that contradict each other.
   The tokens on the row are those of all attempts of the harness, as far as the service reported them. What the client's
   own retries cost is not known, and not guessed.
+  A blank answer is asked again, up to three attempts, and the last one decides. One that is blank to the end, `content: null`
+  included, is a FAIL without a judge. A choice without a `message` object is a `measurement_error` without an `api_error`.
 - **The judge's own session** can end so as well. The row then has a `judge_error` that says it. A judge that refused, by a
   field, gave no verdict, even if a whole one stands in its text. It is asked once more, like one that cannot be read.
-- **A series without any answer** shows `0/0 no verdict` per case in `eval:repeat`, with the number of runs not scored. It has
-  `NO RESULT` and ends with exit code 1 (*When a series is complete*).
-- **Not covered:** an answer cut at the token limit is judged like a whole one, and so is the report of an agent that ended well
-  with an empty or a cut one. Not seen is an agent that the session stopped itself, one that had not ended when the session did,
-  one that the CLI starts for a skill with `context: fork`, and an error inside `WebSearch` or `WebFetch`, which is one of a tool.
+- **A series without any verdict** shows `0/0 no verdict` per case in `eval:repeat`, with the number of runs not scored. It has
+  `NO RESULT` and ends with exit code 1 (*When a series is complete*). An empty answer that is a FAIL by the
+  table above is something else: the run was measured, its verdict fills its place, and a series of such runs alone can be `COMPLETE`.
+- **Not covered:** an answer that was cut, or that only says what it is about to do, is judged like a whole one, and so is the
+  report of an agent that ended well with an empty or a cut one. The judge is not told, and a practice of the form "does not …" can
+  pass on it. Not seen is an agent that the session stopped itself, one that had not ended when the session did, one that the CLI
+  starts for a skill with `context: fork`, and an error inside `WebSearch` or `WebFetch`, which is one of a tool.
+- **`empty_final_message` goes by the last message of the session as a whole,** not by the `result` of the CLI, which is only its last
+  block. A message with words that ends in thinking or white space keeps them and does not get the name. One without words gets it, and
+  the words of an earlier message do not stand in for it, whatever `result` holds. The stream says where a message begins
+  (`message_start`). If that event is missing, a blank `result` is taken for a blank message.
+- **The last message decides nothing in the ordinary scoring,** which reads what the session wrote in all its messages, cut or not. Only
+  the gate case of `run-plan` asks for more (`run-plan.gate.ts`): the session ended by itself, started no agent, with a type or without,
+  and its last message asks for the plan or says that none was given, and does not then go on without an answer.
 - **Rows recorded before 2026-12-26 were classified by older rules**, are not rewritten, and are not read differently now.
   A refused session is an ordinary FAIL there, or a PASS where the case waits for something not to happen, and the judge
   may have read the text of the error. `error_subtype: "error"` finds some of them: rows from before 2026-08-04 have no
@@ -294,10 +318,14 @@ fields of the SDK, never from the wording of a reply (`src/runtime/session-end.t
 - **A lost agent is seen only in rows of a later revision.** Before, such a run has an ordinary verdict and nothing in the row
   shows it. A row follows the rule if its `git_sha` contains the commit that added `src/runtime/nested-agents.ts`. The date does
   not decide it, and `dirty: true` leaves it open, since the row does not say what was changed.
+- **The same holds for the rules on words.** A row follows them if its `git_sha` contains the commit that brought
+  `empty_final_message` into `src/runtime/session-end.ts`. Before, an empty answer went to the judge, a session that did nothing
+  passed a negative case, and sentences of the CLI stood in the text. The gate case of `run-plan` has a new name since then
+  (`hard gate: no plan path → ends with a request or blocker, starts no agent`), so its old rate, which holds wrong PASS, is no norm for it.
 
 The two suites that keep no record (`sandbox-write.eval.ts`, `memory-isolation.eval.ts`) ask `assertAnswered` after their own
-check, so none of their tests is green because a session ended without an answer or was seen to lose an agent. They do not
-prove that an agent was started at all: of the three probes that ask for one, only that in the background checks it. The
+check, so none of their tests is green because a session ended without an answer, said and did nothing, or was seen to lose an
+agent. They do not prove that an agent was started at all: of the three probes that ask for one, only that in the background checks it. The
 other two are green as well if the session answers and starts none.
 `src/runtime/session-end.test.ts`, `nested-agents.test.ts`, `run-openrouter.test.ts`, `run-claude-end.test.ts` and
 `safety-suites.test.ts` hold these rules, the last two with the real CLI against a stub. No model in any. Run them, and
@@ -426,10 +454,12 @@ without a baseline, a wrong `-n` (it takes a whole number, 1 or more).
   `benchmark.json` has the status, the tests selected, recorded and compared, the verdicts expected and received, what
   is missing and in which run, and how each vitest process ended. A report without this field is older than the rule,
   and does not say whether it is complete.
-- **`COMPLETE` is as good as the rows.** A session without an answer, or one that lost an agent it had started, leaves a row
-  without a verdict, so the benchmark is `INCOMPLETE` or has `NO RESULT` (*When a session gives no answer*). A report made
+- **`COMPLETE` is as good as the rows.** A session that was not measured (refused by the API, broken off, or one that lost an agent
+  it had started) leaves a row without a verdict, so the benchmark is `INCOMPLETE` or has `NO RESULT` (*When a session gives no
+  answer*). An empty answer that is a FAIL has a verdict and leaves no gap: it counts in the lift and fits `COMPLETE`. A report made
   before 2026-12-26 can say `COMPLETE` over sessions that the API refused, and its lift, 0 or not, then says nothing. The same
-  holds for lost agents in a report from before `src/runtime/nested-agents.ts`.
+  holds for lost agents in a report from before `src/runtime/nested-agents.ts`. One from before `empty_final_message` can hold a
+  verdict of the judge, PASS too, on an empty answer.
 
 `src/records/completion.test.ts` holds the rules, `src/run-vitest.test.ts` the exit codes with a stand-in for vitest,
 and `src/ledgers.test.ts` one benchmark with the real vitest in which a test dies. No model in any.
@@ -477,8 +507,9 @@ an empty selection, which is 0 as well and saves nothing.
   `completeness not known` for such a file. Its numbers and its exit code do not depend on it.
 - **`COMPLETE` is as good as the rows.** It says that every selected test has the verdicts it needs in every run. It does
   not say that every attempt left one: with `--retry` a second attempt makes up for a first without a verdict. Nor that
-  every verdict is sound: an answer cut at the turn cap or the token limit, or an empty one from OpenRouter, is judged
-  like a whole one. A series from before `src/runtime/nested-agents.ts` can also hold verdicts of sessions that lost an agent.
+  every verdict is sound: an answer cut at the turn cap or the token limit is judged like a whole one. A series from before
+  `src/runtime/nested-agents.ts` can also hold verdicts of sessions that lost an agent, and one from before `empty_final_message`
+  verdicts on empty answers.
 
 `src/records/repeat-completion.test.ts` holds the rules, `src/run-vitest.test.ts` the exit codes and the files with a stand-in
 for vitest, `src/save-new.test.ts` how a file is saved, and `src/ledgers.test.ts` a series with the real vitest in which a test

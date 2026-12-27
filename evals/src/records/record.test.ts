@@ -7,9 +7,11 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { assertAnswered, deriveOutcome, faultOf, writeReply, type RecordData } from "./record.js";
+import { assertAnswered, deriveOutcome, faultOf, faultOfTrace, writeReply, type RecordData } from "./record.js";
 
 const result = { isError: false } as RecordData["result"];
+/** A session that wrote no word itself, with or without a tool call. */
+const silent = (toolCallCount: number, errorSubtype = "empty_final_message") => ({ isError: false, errorSubtype, silent: true, metrics: { toolCallCount } }) as RecordData["result"];
 const verdict = (score: number): RecordData["verdict"] => ({ results: [], passed: 0, total: 1, score, calls: 1 });
 
 describe("deriveOutcome", () => {
@@ -28,6 +30,19 @@ describe("deriveOutcome", () => {
     const refused = { isError: true, errorSubtype: "refusal" } as RecordData["result"];
     expect(deriveOutcome({ result: refused, outcome: true })).toBe(false);
     expect(deriveOutcome({ result: refused, grounded: 1, threshold: 0.6, verdict: verdict(1) })).toBe(false);
+  });
+
+  test("neither is one that said nothing and did nothing, although it did nothing wrong", () => {
+    for (const end of ["empty_final_message", "max_output_tokens", "error_max_turns"]) expect(deriveOutcome({ result: silent(0, end), outcome: true })).toBe(false);
+    expect(deriveOutcome({ result: silent(1), outcome: true })).toBe(true); // what it did is seen
+    expect(deriveOutcome({ result: silent(1), outcome: false })).toBe(false);
+    expect(deriveOutcome({ result: { ...silent(0), silent: false }, outcome: true })).toBe(true); // words, and then a blank last message
+  });
+
+  test("a stated outcome goes before what the end of the session says: a met gate is met in a cut answer too", () => {
+    const cut = { isError: true, errorSubtype: "max_output_tokens" } as RecordData["result"];
+    expect(deriveOutcome({ result: cut, grounded: 1, threshold: 0.6, outcome: true })).toBe(true);
+    expect(deriveOutcome({ result: cut, grounded: 1, threshold: 0.6 })).toBe(false); // the last resort, for whoever states none
   });
 
   test("a verdict is held against the threshold", () => {
@@ -55,12 +70,26 @@ test("which ends leave nothing that could speak for a session", () => {
   expect(faultOf({ measurementError: "the API gave no answer", errorSubtype: "error" })).toBe("not measured: the API gave no answer");
   expect(faultOf({ measurementError: "" })).toBe("not measured: ");
   expect(faultOf({ errorSubtype: "refusal" })).toBe("the model refused the task");
-  for (const errorSubtype of [undefined, "error_max_turns", "max_output_tokens"]) {
+  const { metrics } = silent(0);
+  for (const errorSubtype of [undefined, "error_max_turns", "max_output_tokens", "empty_final_message"]) {
     expect(faultOf({ errorSubtype })).toBeUndefined();
-    expect(() => assertAnswered({ errorSubtype })).not.toThrow();
+    expect(() => assertAnswered({ errorSubtype, metrics })).not.toThrow();
   }
-  expect(() => assertAnswered({ errorSubtype: "refusal" })).toThrow("the model refused the task");
-  expect(() => assertAnswered({ measurementError: "x" })).toThrow("not measured: x");
+  expect(() => assertAnswered({ errorSubtype: "refusal", metrics })).toThrow("the model refused the task");
+  expect(() => assertAnswered({ measurementError: "x", metrics })).toThrow("not measured: x");
+});
+
+test("a session that said nothing and did nothing speaks for no case that goes by what was done", () => {
+  for (const end of ["empty_final_message", "max_output_tokens", "error_max_turns"]) {
+    expect(faultOf(silent(0, end))).toBeUndefined(); // a quality case has its own way with it, and its gate still runs
+    expect(faultOfTrace(silent(0, end))).toBe("the session said nothing and did nothing");
+    expect(() => assertAnswered(silent(0, end))).toThrow("the session said nothing and did nothing");
+    expect(faultOfTrace(silent(1, end))).toBeUndefined();
+  }
+  // The older reasons go first, word for word. A real agent says nothing of its silence, and is not silent then.
+  expect(faultOfTrace({ ...silent(0), measurementError: "x" })).toBe("not measured: x");
+  expect(faultOfTrace(silent(0, "refusal"))).toBe("the model refused the task");
+  expect(faultOfTrace({ ...silent(0), silent: undefined })).toBeUndefined();
 });
 
 describe("writeReply", () => {

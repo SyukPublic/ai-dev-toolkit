@@ -128,7 +128,13 @@ export async function llmJudge(output: string, practices: string[], model = EVAL
     }
     // Before the text is read: what a judge wrote before it refused can look like a whole verdict, and is none.
     if (errorSubtype === REFUSAL) throw new JudgeError(`the judge refused: ${shown(text) || "without a word"}`);
-    return parseVerdict(text);
+    try {
+      return parseVerdict(text);
+    } catch (e) {
+      // The limit is the reason then. The CLI's own sentence on it, which used to stand in the text, no longer does.
+      if (e instanceof JudgeError && errorSubtype !== undefined) e.message += ` (${errorSubtype})`;
+      throw e;
+    }
   };
   // Only a reply WITHOUT a verdict is asked again (unreadable, refused, broken off half-way), never an unwelcome one: a retry that
   // could see the verdict would pick the better of two.

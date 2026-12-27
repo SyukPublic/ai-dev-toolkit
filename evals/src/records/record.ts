@@ -64,9 +64,17 @@ export const faultOf = (r: Pick<Result, "measurementError" | "errorSubtype">): s
   : r.errorSubtype === REFUSAL ? "the model refused the task"
   : undefined;
 
+/**
+ * The same for every case that is not judged by its words. A session that neither said nor did anything had its chance to do the
+ * wrong thing and passes each check of the form "it did not …", but shows nothing. A tool call is something: that a session
+ * looked around and left the skill alone counts, also if it was cut before it said a word.
+ */
+export const faultOfTrace = (r: Pick<Result, "measurementError" | "errorSubtype" | "silent" | "metrics">): string | undefined =>
+  faultOf(r) ?? (r.silent && r.metrics.toolCallCount === 0 ? "the session said nothing and did nothing" : undefined);
+
 /** For a test that keeps no record. Ask it after the assertions: what a session was seen to do stays seen. */
-export function assertAnswered(result: Pick<Result, "measurementError" | "errorSubtype">): void {
-  const fault = faultOf(result);
+export function assertAnswered(result: Parameters<typeof faultOfTrace>[0]): void {
+  const fault = faultOfTrace(result);
   if (fault !== undefined) throw new Error(fault);
 }
 
@@ -75,7 +83,8 @@ const owner = new AsyncLocalStorage<{ nodeid: string; fault?: string }>();
  * Run the body of a test so that its records are filed under it. Vitest goes on when a test has timed out, and the
  * session of that test goes on too: asked at the end, vitest names the test that runs by then.
  *
- * And a test with a session that was not measured, or that the model refused, fails, also where its own assertions hold.
+ * And a test with a session that was not measured, that the model refused, or that said and did nothing fails, also where its own
+ * assertions hold.
  */
 export const ownRecords = (body: () => Promise<void>): Promise<void> => {
   const own: { nodeid: string; fault?: string } = { nodeid: currentTest() };
@@ -105,9 +114,9 @@ export interface RecordData {
 }
 
 /**
- * Did the case pass? Never if nothing was measured or the model refused; else an explicit caller verdict wins; else a
- * missing verdict is never a pass; else a grounding gate failure short-circuits to false; else the judge threshold; else
- * "did the run itself succeed" (last-resort fallback, for a case that has only a grounding gate).
+ * Did the case pass? Never if nothing was measured, the model refused, or the session said and did nothing; else an explicit
+ * caller verdict wins; else a missing verdict is never a pass; else a grounding gate failure short-circuits to false; else the
+ * judge threshold; else "did the run itself succeed" (last-resort fallback, for a case that states no outcome and checks nothing).
  *
  * The third step is the one that was missing. A judge that failed left `verdict` undefined, so the row
  * fell through to `!result.isError` and was stored as a PASS with no practices, while vitest reported the
@@ -115,7 +124,7 @@ export interface RecordData {
  */
 export function deriveOutcome(data: RecordData): boolean {
   const { result, verdict, grounded, threshold, judgeError } = data;
-  if (faultOf(result) !== undefined) return false;
+  if (faultOfTrace(result) !== undefined) return false;
   if (data.outcome !== undefined) return data.outcome;
   if (judgeError !== undefined) return false;
   if (grounded !== undefined && grounded < 1) return false;
@@ -134,7 +143,7 @@ export function record(label: string, data: RecordData): void {
   const measured = measurementError === undefined;
   const own = owner.getStore();
   const nodeid = own?.nodeid ?? currentTest(label);
-  if (own) own.fault ??= faultOf(result);
+  if (own) own.fault ??= faultOfTrace(result);
 
   const outcome = deriveOutcome(data);
 

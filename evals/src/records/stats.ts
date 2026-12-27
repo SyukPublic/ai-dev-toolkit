@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { FLAKY_LOW, FLAKY_HIGH, COST_REGRESSION_RATIO } from "../config.js";
-import { REFUSAL } from "../runtime/session-end.js";
+import { EMPTY_FINAL, REFUSAL } from "../runtime/session-end.js";
 import { isSkill, skillName } from "../runtime/skill-trace.js";
 
 const RECORDS = join(RESULTS_DIR, "records.jsonl");
@@ -430,17 +430,25 @@ function skillUse(rows: EvalRecord[]): NodeAggregate["skillUse"] {
 
 /**
  * Whether the skill engaged in the session of this row, or undefined where nobody can say: the run was not measured, or
- * the model refused before the skill could have been used. The outcome of such a row is FAIL by rule and not because of
- * what the skill did, so nothing is worked out from it. What was seen before a refusal counts.
+ * the model refused before the skill could have been used, or the session said and did nothing. The outcome of such a row is
+ * FAIL by rule and not because of what the skill did, so nothing is worked out from it. What was seen before a refusal counts.
  *
  * A row from before the activation metadata has no `activated`. There `outcome === (activated === shouldActivate)`, so
  * the engagement is exact arithmetic, not an inference.
  */
 export function engagedIn(r: EvalRecord, shouldActivate: boolean): boolean | undefined {
-  if (isUnscored(r)) return undefined;
+  if (isUnscored(r) || saidAndDidNothing(r)) return undefined;
   if (r.error_subtype === REFUSAL) return r.activated || undefined;
   return r.activated ?? r.outcome === shouldActivate;
 }
+
+/** The ends that a session without a word and without a tool call can have. */
+const SILENT_ENDS = new Set<string | undefined>([EMPTY_FINAL, "max_output_tokens", "error_max_turns"]);
+/**
+ * An activation row of such a session. It has no `activated`, and with one of these ends that says so: until this rule came, a row
+ * with the metadata lacked the field only after a refusal or without a measurement. `case_kind` alone does not tell it.
+ */
+const saidAndDidNothing = (r: EvalRecord): boolean => r.case_kind === "activation" && r.activated === undefined && SILENT_ENDS.has(r.error_subtype);
 
 export interface ActivationAggregate {
   nodeid: string;
@@ -450,9 +458,10 @@ export interface ActivationAggregate {
   indicative: boolean;
   /** How often the skill actually engaged — the raw fact, independent of what the case wanted. */
   engaged: Series;
-  /** Rows in no rate because nobody can say whether it did (`engagedIn`): not measured, or refused by the model first. */
+  /** Rows in no rate because nobody can say whether it did (`engagedIn`): not measured, refused by the model first, or silent and idle. */
   unmeasured: number;
   refused: number;
+  silent: number;
   /** Distinct models that produced these rows; >1 means the rate pools incomparable runs. */
   models: string[];
   /** The skill environment of the rows counted here, and how many rows of another one were left out. */
@@ -494,7 +503,8 @@ export function activationSeries(records: EvalRecord[]): Record<string, Activati
       indicative: Boolean(last.indicative),
       engaged: series(rows.filter(engaged).length, rows.length),
       unmeasured: lost.filter(isUnscored).length,
-      refused: lost.filter((r) => !isUnscored(r)).length,
+      refused: lost.filter((r) => !isUnscored(r) && !saidAndDidNothing(r)).length,
+      silent: lost.filter((r) => !isUnscored(r) && saidAndDidNothing(r)).length,
       models: [...new Set(rows.map((r) => r.model ?? "unknown"))].sort(),
       environment,
       leftOut,

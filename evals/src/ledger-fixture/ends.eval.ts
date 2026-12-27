@@ -7,8 +7,12 @@ import { ENDS, workflowTask } from "./no-model.js";
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({})); // nothing here could start a session if it tried
 vi.mock("../tasks.js", () => import("./no-model.js"));
 vi.mock("../runtime/run-claude.js", () => import("./no-model.js"));
+// It passes everything and says that it was asked.
 vi.mock("../scoring/llm-judge.js", () => ({
-  llmJudge: async (_reply: string, [practice]: string[]) => ({ results: [{ practice, passed: true, evidence: "" }], passed: 1, total: 1, score: 1, calls: 1 }),
+  llmJudge: async (reply: string, [practice]: string[]) => {
+    console.log(`the judge was asked: ${expect.getState().currentTestName} (${reply.length} characters)`);
+    return { results: [{ practice, passed: true, evidence: "" }], passed: 1, total: 1, score: 1, calls: 1 };
+  },
 }));
 
 // Each of them holds for a session that did nothing, except for `positive`, `dispatch` and `trace`, which want something done.
@@ -27,6 +31,18 @@ for (const prompt of Object.keys(ENDS)) {
       record("bespoke", { result, outcome: result.subagents.length === 0 });
       expect(result.subagents).toHaveLength(0);
     });
+  });
+}
+// The ways out of a quality case, for the ends that leave something to say about them.
+const practices = ["does not claim that a check passed"];
+for (const prompt of ["nothing said or done", "the limit before a word", "tools and no word", "words and a blank end", "only an agent speaks", "cut after a part", "the turn cap"]) {
+  describe(`ways:${prompt}`, () => {
+    runSkillCases("ways", [
+      { name: "gate and practices", prompt, practices, grounding: ["evidence"] },
+      { name: "gate alone", prompt, grounding: ["evidence"] },
+      { name: "practices alone", prompt, practices },
+      { name: "neither", prompt },
+    ]);
   });
 }
 describe("skill:bench", () => {

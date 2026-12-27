@@ -63,6 +63,20 @@ test("runs without a result are named and are in no rate: not measured, and refu
   expect(out).not.toMatch(/other recorded run|never engaged|\b0%/);
 });
 
+test("runs that said and did nothing are named apart, are in no rate, and are counted at the end", () => {
+  const silent = { activated: undefined, error_subtype: "empty_final_message" };
+  const refused = { activated: undefined, error_subtype: "refusal" };
+  const negative = { nodeid: "f > workflow:x trigger > negative", should_activate: false };
+  const out = summary(mine({ activated: true, outcome: true }), mine(silent), mine(refused), mine({ ...negative, ...silent }), mine({ ...negative, ...silent, error_subtype: "max_output_tokens" }));
+  expect(out).toContain("1/1 100% engaged  s  (positive)\n      case\n      1 run(s) refused by the model — a FAIL, and not known whether the skill would have engaged\n      1 run(s) said and did nothing — a FAIL, and not known");
+  expect(out).toMatch(/no result {2}s {2}\(negative[^]*2 run\(s\) said and did nothing/);
+  expect(out).toContain("1/1 activation outcome(s) as intended this run (positives engaging, negatives staying out), 4 run(s) without a result, 3 of them said and did nothing");
+  // Alone they are neither a green summary nor a skill that never engages.
+  const alone = summary(...Array.from({ length: 6 }, () => mine({ ...silent, indicative: true })));
+  expect(alone).toContain("0/0 activation outcome(s) as intended this run (positives engaging, negatives staying out), 6 run(s) without a result, 6 of them said and did nothing");
+  expect(alone).not.toContain("never engaged");
+});
+
 test("five refused runs are no skill that never engages", () => {
   const lost = { activated: undefined, measurement_error: "the API gave no answer", indicative: true };
   expect(summary(...Array.from({ length: 6 }, () => mine(lost)))).not.toContain("never engaged");

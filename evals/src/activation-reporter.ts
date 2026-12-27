@@ -72,6 +72,9 @@ export default class ActivationReporter {
       if (a.refused) {
         console.log(`      ${RED}${a.refused} run(s) refused by the model${RESET} ${DIM}— a FAIL, and not known whether the skill would have engaged${RESET}`);
       }
+      if (a.silent) {
+        console.log(`      ${RED}${a.silent} run(s) said and did nothing${RESET} ${DIM}— a FAIL, and not known whether the skill would have engaged${RESET}`);
+      }
       if (!a.engaged.total) continue; // nothing to hold against a history or a floor
       const confirmed = isConfirmed(a.environment);
       if (!confirmed) {
@@ -117,11 +120,12 @@ export default class ActivationReporter {
       a.shouldActivate ? a.engaged.passed : a.engaged.total - a.engaged.passed;
     const asIntended = nodeids.reduce((n, id) => n + correct(fresh[id]), 0);
     const rows = nodeids.reduce((n, id) => n + fresh[id].engaged.total, 0);
-    const lost = nodeids.reduce((n, id) => n + fresh[id].unmeasured + fresh[id].refused, 0);
+    const silent = nodeids.reduce((n, id) => n + fresh[id].silent, 0);
+    const lost = nodeids.reduce((n, id) => n + fresh[id].unmeasured + fresh[id].refused, silent);
     console.log(
       `\n${asIntended === rows && !lost ? GREEN : RED}${asIntended}/${rows}${RESET} activation outcome(s) ` +
         `as intended this run ${DIM}(positives engaging, negatives staying out)${RESET}` +
-        `${lost ? `, ${RED}${lost} run(s) without a result${RESET}` : ""}\n`,
+        `${lost ? `, ${RED}${lost} run(s) without a result${RESET}` : ""}${silent ? `, ${silent} of them said and did nothing` : ""}\n`,
     );
   }
 }

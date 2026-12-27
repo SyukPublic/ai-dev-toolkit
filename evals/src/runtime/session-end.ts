@@ -22,12 +22,18 @@ export interface ApiError {
 
 /** `error_subtype` of a session that the model itself refused, by a field of the answer and not in words. */
 export const REFUSAL = "refusal";
+/** `error_subtype` of a session that ended normally with a last message without a word. A whole answer can stand before it. */
+export const EMPTY_FINAL = "empty_final_message";
 
 /**
  * The turn cap in the SDK's own words, where it throws them instead of a result: the text of the CLI alone, or behind the
  * prefix that 0.3.211 puts before every error result. The whole message, because a phrase in it proves nothing.
  */
 const TURN_CAP = /^Error: (?:Claude Code returned an error result: )?Reached maximum number of turns \(\d+\)$/;
+
+/** Gives a normal end the name of its blank last message. Asked last of all, so that it stands in the way of no other end. */
+export const namedIfBlank = (ending: Ending, lastMessage: string): Ending =>
+  ending.subtype === undefined && !lastMessage.trim() ? { subtype: EMPTY_FINAL } : ending;
 
 export interface SessionEnd {
   /** The last result message. */

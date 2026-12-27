@@ -11,12 +11,13 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
+type Stop = "refusal" | "max_tokens" | "model_context_window_exceeded";
 export type Turn = (
   /** `stop`: the reason the model stopped, in place of `end_turn`. */
-  | { text: string; stop?: "refusal" | "max_tokens" }
+  | { text: string; stop?: Stop }
   | { tools: { name: string; input: Record<string, unknown> }[] }
-  /** One message of several blocks, in this order. */
-  | { blocks: ({ text: string } | { thinking: string } | { name: string; input: Record<string, unknown> })[] }
+  /** One message of several blocks, in this order, or of none. */
+  | { blocks: ({ text: string } | { thinking: string } | { name: string; input: Record<string, unknown> })[]; stop?: Stop }
   /** Refused with this HTTP status, and with this text where the CLI goes by it ("prompt is too long"). */
   | { status: number; error?: string }
   /** Never answered. */

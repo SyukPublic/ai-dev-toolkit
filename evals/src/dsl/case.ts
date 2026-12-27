@@ -19,7 +19,7 @@ import { isSkill, skillEngaged } from "../runtime/skill-trace.js";
 import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js";
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
 import { logTrace, logVerdict, skillReport } from "../logging/log.js";
-import { faultOf, ownRecords, record } from "../records/record.js";
+import { faultOf, faultOfTrace, ownRecords, record } from "../records/record.js";
 import { tempFolder } from "../temp-root.js";
 import { evalWorkspace } from "../workspace.js";
 
@@ -159,10 +159,15 @@ function runQualityCases(artifact: string, cases: QualityCase[], task: Task): vo
       let verdict: Verdict | undefined;
       let judgeError: string | undefined;
       let judgeCalls: number | undefined;
+      // Stated where the row could not be worked out from the rest of it. A session without a word of its own has not answered,
+      // whatever its agents said: a practice of the form "does not …" would hold for it. And a met gate is all that a case
+      // without practices asks for, also of an answer that was cut.
+      let outcome: boolean | undefined = result.silent ? false : undefined;
       try {
         // Cheap deterministic tier first — the grounding gate. When it fails the judge is skipped.
         if (c.grounding?.length) grounded = patternMatch(result.text, c.grounding);
-        if (c.practices?.length && (grounded === undefined || grounded === 1)) {
+        if (grounded === 1 && !c.practices?.length) outcome ??= true;
+        if (!result.silent && c.practices?.length && (grounded === undefined || grounded === 1)) {
           verdict = await llmJudge(result.text, c.practices).catch((e: unknown) => {
             judgeError = String(e instanceof Error ? e.message : e);
             judgeCalls = (e as { calls?: number }).calls;
@@ -172,9 +177,10 @@ function runQualityCases(artifact: string, cases: QualityCase[], task: Task): vo
           logVerdict(c.name, verdict);
         }
       } finally {
-        record(c.name, { result, verdict, grounded, threshold, judgeError, judgeCalls });
+        record(c.name, { result, verdict, grounded, threshold, outcome, judgeError, judgeCalls });
       }
 
+      if (result.silent) throw new Error(`the session said nothing itself (${result.errorSubtype})`);
       if (grounded !== undefined) {
         expect(grounded, `missing concrete evidence; output:\n${result.text}`).toBe(1);
       }
@@ -271,7 +277,7 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
         const ranToExpectedCap = !c.shouldActivate && result.errorSubtype === "error_max_turns";
         logTrace(c.name, ranToExpectedCap ? { ...result, isError: false } : result);
         const didActivate = activated(result, c.skill);
-        const answered = faultOf(result) === undefined;
+        const answered = faultOfTrace(result) === undefined;
         try {
           // Without an answer a skill that was not used says nothing: neither that the model chose inline work, nor that a
           // negative case went well. recordedTest fails with the reason.
@@ -304,7 +310,8 @@ export function runWorkflowCases(cases: WorkflowCase[]): void {
               skill: c.skill,
               should_activate: c.shouldActivate,
               indicative: Boolean(c.indicative),
-              // What was seen before the model refused stays seen. That a skill was NOT used is known of an answer only.
+              // What was seen before the model refused stays seen. That a skill was NOT used is known only of a session that
+              // answered or did something else.
               activated: result.measurementError === undefined && (answered || didActivate) ? didActivate : undefined,
               // Was the description under test in front of the model? Without it the row tests the name.
               skill_described: describedIn(result, c.skill),
