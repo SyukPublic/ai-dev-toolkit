@@ -5,8 +5,11 @@
  * 0/5 flipped pass→fail and was announced as a regression, when failing is what it always does there.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyFlip, lifetime, loadRuns, modelMatch, reportConditions, reportUnscored } from "./compare.js";
+import { EVALS_DIR } from "./artifacts/paths.js";
+import { caseOf, classifyFlip, lifetime, loadRuns, modelMatch, reportConditions, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -102,6 +105,16 @@ describe("lifetime", () => {
     expect(skillEnvironment(agent[0])).toBe(UNRECORDED);
     expect(lifetime(agent, agent[0])).toEqual(lt(0, 0));
     expect(lifetime(content, content[0])).toEqual(lt(1, 2));
+  });
+
+  it("gives the gate case of run-plan no norm from the days of its old condition", () => {
+    const file = "plugins/sdd-engineering/skills/run-plan/run-plan.eval.ts";
+    const [, name] = /recordedTest\("([^"]*hard gate[^"]*)"/.exec(readFileSync(join(EVALS_DIR, file), "utf8"))!; // `-t "hard gate"` picks it
+    const row = (test: string, outcome: boolean) => ({ run_id: "r", nodeid: `${file} > workflow:run-plan trigger > ${test}`, label: "run-plan gate: no plan path stops", model: "m", outcome, ...{ skill_source: "project", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "1" } }) as EvalRecord;
+    const [before, now] = [row("hard gate: no plan path → stops at the gate and asks, spawns nothing", true), row(name, false)];
+    expect(caseOf(now)).not.toBe(caseOf(before));
+    expect(lifetime([before, before, now], now)).toEqual(lt(0, 1));
+    expect(lifetime([before, before, now], before)).toEqual(lt(2, 2));
   });
 
   it("takes an old row whose list was found, but not confirmed, for no norm either", () => {

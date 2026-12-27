@@ -331,6 +331,14 @@ test("two series at the same time under one label: one is saved, the other ends 
 
 /** What a case of each kind leaves for a session that ended so: [row, test in vitest]. `undefined`: the field is not there. */
 const notMeasured = () => ({ outcome: false, measurement_error: expect.any(String), trace: false, score: undefined, judge_calls: undefined, activated: undefined });
+/** A session that ended with something to go by: what holds for it, and whether the judge was asked. */
+const scored = (error_subtype: string, holds: RegExp, asked: boolean) => (label: string) => ({
+  outcome: holds.test(label), is_error: error_subtype !== "empty_final_message", error_subtype, measurement_error: undefined, api_error: undefined, judge_error: undefined,
+  activated: /tive$/.test(label) ? false : undefined, score: label === "judged" && asked ? 1 : undefined, judge_calls: label === "judged" && asked ? 1 : undefined,
+});
+/** The same for one that said nothing and did nothing: a verdict, and no word on the skill. */
+const idle = (error_subtype: string) => (label: string) => ({ ...scored(error_subtype, /^$/, false)(label), activated: undefined, trace: { tools: [] }, practices: [] });
+const states = (passes: RegExp) => (test: string) => (passes.test(test) ? "pass" : "fail");
 const REFUSED = { outcome: false, error_subtype: "refusal", measurement_error: undefined, api_error: undefined, score: undefined, judge_calls: undefined, trace: { tools: [] } };
 test.each<[string, (label: string) => object, (test: string) => string]>([
   ["the API refuses", () => ({ ...notMeasured(), api_error: { status: 529, kind: "server_error" }, metrics: { durationMs: 205_000 } }), () => "fail"],
@@ -348,6 +356,12 @@ test.each<[string, (label: string) => object, (test: string) => string]>([
     outcome: /judged|negative|control|bespoke/.test(label), error_subtype: "error_max_turns", measurement_error: undefined,
     activated: /tive$/.test(label) ? false : undefined, score: label === "judged" ? 1 : undefined,
   }), (test) => (/judged|tive$|bespoke/.test(test) ? "pass" : "fail")],
+  ["nothing said or done", idle("empty_final_message"), states(/^$/)],
+  ["the limit before a word", idle("max_output_tokens"), states(/^$/)],
+  ["tools and no word", scored("empty_final_message", /negative|control|trace|bespoke/, false), states(/tive$|trace|bespoke/)],
+  ["words and a blank end", scored("empty_final_message", /judged|negative|control|trace|bespoke/, true), states(/judged|tive$|trace|bespoke/)],
+  ["only an agent speaks", scored("empty_final_message", /negative|control|trace/, false), states(/tive$|trace/)],
+  ["cut after a part", scored("max_output_tokens", /judged|negative|control|bespoke/, true), states(/judged|tive$|bespoke/)],
 ])("%s: what each kind of case leaves in the ledgers", (end, expected, state) => {
   const of = <T extends { nodeid: string }>(rows: T[]) => rows.filter((r) => r.nodeid.includes(` > ends:${end} > `));
   const rows = of(records(dirs.ends));
@@ -363,12 +377,44 @@ test.each<[string, (label: string) => object, (test: string) => string]>([
   );
 });
 
+/** Each way out: the gate on the row, PASS or FAIL there, the test in vitest, and whether the judge was asked. */
+type Way = [grounded: number | undefined, outcome: boolean, test: "pass" | "fail", asked: boolean];
+const FAIL = (grounded?: number): Way => [grounded, false, "fail", false];
+const silentWays = (grounded: number): Record<string, Way> => ({ "gate and practices": FAIL(grounded), "gate alone": FAIL(grounded), "practices alone": FAIL(), neither: FAIL() });
+test.each<[string, Record<string, Way>]>([
+  ["nothing said or done", silentWays(0)],
+  ["the limit before a word", silentWays(0)],
+  ["tools and no word", silentWays(0)],
+  ["only an agent speaks", silentWays(1)], // what an agent said meets the gate, and is no answer of the session
+  ["words and a blank end", { "gate and practices": [1, true, "pass", true], "gate alone": [1, true, "pass", false], "practices alone": [undefined, true, "pass", true], neither: [undefined, true, "pass", false] }],
+  // A case with neither checks nothing. There the row goes by the end of the session and vitest does not, as ever.
+  ["cut after a part", { "gate and practices": [1, true, "pass", true], "gate alone": [1, true, "pass", false], "practices alone": [undefined, true, "pass", true], neither: [undefined, false, "pass", false] }],
+  ["the turn cap", { "gate and practices": FAIL(0), "gate alone": FAIL(0), "practices alone": [undefined, true, "pass", true], neither: [undefined, false, "pass", false] }],
+])("%s: the ways out of a quality case, on the row and in vitest", (end, ways) => {
+  const of = <T extends { nodeid: string }>(rows: T[], way: string) => rows.filter((r) => r.nodeid.endsWith(` > ways:${end} > ${way}`));
+  for (const [way, expected] of Object.entries(ways)) {
+    const [rows, seen] = [of(records(dirs.ends), way), of(history(dirs.ends), way)];
+    expect([rows.length, seen.length], way).toEqual([1, 1]);
+    const asked = out.ends.includes(`the judge was asked: ways:${end} > ${way} (`);
+    expect([rows[0].grounded, rows[0].outcome, seen[0].outcome, asked], way).toEqual(expected);
+    expect(rows[0].judge_calls, way).toBe(asked ? 1 : undefined);
+  }
+});
+
+test("a session that said nothing itself fails with that reason and its end, before the gate's", () => {
+  // vitest prints an error once for all the tests that failed with it, their names above it.
+  expect(out.ends).toMatch(/ways:nothing said or done > gate and practices\n(?: FAIL .*\n)*Error: the session said nothing itself \(empty_final_message\)/);
+  expect(out.ends).toMatch(/ways:the limit before a word > practices alone\n(?: FAIL .*\n)*Error: the session said nothing itself \(max_output_tokens\)/);
+  expect(out.ends).toMatch(/ends:nothing said or done > negative\n(?: FAIL .*\n)*Error: the session said nothing and did nothing/);
+});
+
 test("the end of the summary says how many activation runs have no result, and none of them is a miss", () => {
   expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) not measured/);
   expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) refused by the model/);
-  expect(out.ends).toContain("2/4 activation outcome(s) as intended this run (positives engaging, negatives staying out), 8 run(s) without a result");
-  // The one session that did end, at the turn cap, is the only one said to have done without the skill.
-  expect(out.ends.match(/"positive" did not activate security/g), out.ends).toHaveLength(1);
+  expect(out.ends).toMatch(/no result {2}security {2}\(positive, indicative\)\n +positive\n +1 run\(s\) said and did nothing/);
+  expect(out.ends).toContain("6/12 activation outcome(s) as intended this run (positives engaging, negatives staying out), 12 run(s) without a result, 4 of them said and did nothing");
+  // Only the five sessions that ended with something to go by, one of them at the turn cap, are said to have done without the skill.
+  expect(out.ends.match(/"positive" did not activate security/g), out.ends).toHaveLength(5);
 });
 
 test.each<[keyof typeof dirs, number, RegExp, object, string[]]>([

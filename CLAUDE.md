@@ -296,7 +296,8 @@ Scoring is two-stage: a deterministic **grounding gate** (`patternMatch`, substr
 runs first; the **LLM judge** (binary PASS/FAIL per practice, verbatim-evidence rule) runs
 only if the gate passes. Cheap failures stay cheap. A session that ended without an answer (refused by the API, broken off,
 or in a way the harness does not know) leaves a `measurement_error` and no verdict, while a refusal by the model itself is a
-FAIL without a judge (`src/runtime/session-end.ts`, table in `evals/README.md`).
+FAIL without a judge. So is a quality case whose session said nothing itself, and any other case whose session said nothing and
+called no tool. What the CLI wrote itself is no part of a scored text (`src/runtime/session-end.ts`, table in `evals/README.md`).
 
 A suite is a trio colocated with the plugin that ships the artifact:
 `<name>.eval.ts` (registration) + `<name>.cases.ts` (prompts and practices) + `fixtures/`.

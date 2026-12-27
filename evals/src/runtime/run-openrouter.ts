@@ -14,7 +14,7 @@
 import OpenAI from "openai";
 import { EVAL_MODEL } from "../config.js";
 import type { Result, RunOptions } from "./run-claude.js";
-import { REFUSAL, type ApiError, type Ending } from "./session-end.js";
+import { EMPTY_FINAL, REFUSAL, namedIfBlank, type ApiError, type Ending } from "./session-end.js";
 
 const BASE_URL = (process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(/\/$/, "");
 
@@ -67,6 +67,11 @@ function endingOfAnswer(res: Completion): Ending {
   if (native === REFUSAL) {
     return { subtype: "error", failure: `the signs of the end contradict each other (finish_reason ${choice.finish_reason}, native_finish_reason ${native})` };
   }
+  // After every sign that names a cause. A broken answer names none, not even a cut one: the limit is that of a message.
+  const message: unknown = choice.message;
+  if (typeof message !== "object" || message === null || Array.isArray(message)) {
+    return { subtype: "error", failure: "the service returned a choice without a message" };
+  }
   return choice.finish_reason === "length" ? { subtype: "max_output_tokens" } : {};
 }
 
@@ -96,7 +101,7 @@ export async function runOpenRouter(prompt: string, opts: RunOptions = {}): Prom
   // 200-with-empty-body). Retry a few times so a transient blank doesn't score the case 0/6. Kept
   // at temperature 0 for reproducibility — OpenRouter's backend routing varies between attempts, so
   // a retry commonly lands on a healthy replica even without sampling. A blank that survives every
-  // attempt is returned as-is (the judge then fails it honestly).
+  // attempt is returned as it is and has its name: a FAIL without a judge, and nobody is blamed.
   const MAX_EMPTY_RETRIES = 3;
   for (let attempt = 1; attempt <= MAX_EMPTY_RETRIES; attempt++) {
     let res: Completion;
@@ -120,11 +125,13 @@ export async function runOpenRouter(prompt: string, opts: RunOptions = {}): Prom
     outputTokens += res.usage?.completion_tokens ?? 0;
     ending = endingOfAnswer(res);
     if (ending.subtype === REFUSAL) text ||= message?.refusal ?? ""; // an answer of the model, and not a blank to ask again about
-    // Empty content that survives every attempt is returned as it is; the judge fails it honestly.
     if (text.trim() || ending.subtype === REFUSAL || attempt === MAX_EMPTY_RETRIES) break;
     await new Promise((resolve) => setTimeout(resolve, 500 * attempt)); // brief backoff, then retry
   }
+  const silent = !text.trim();
+  // Only now: put in before, the reason would look like an answer and end the loop.
   text ||= ending.failure ?? "";
+  ending = namedIfBlank(ending, text);
 
   return {
     text,
@@ -137,8 +144,9 @@ export async function runOpenRouter(prompt: string, opts: RunOptions = {}): Prom
     filesRead: [],
     numTurns: 1,
     // An answer cut at the token limit is an answer here, as it always was; it only gets its name.
-    isError: ending.subtype !== undefined && ending.subtype !== "max_output_tokens",
+    isError: ending.subtype !== undefined && ending.subtype !== "max_output_tokens" && ending.subtype !== EMPTY_FINAL,
     errorSubtype: ending.subtype,
+    silent,
     measurementError: ending.failure,
     apiError: ending.api,
     model,

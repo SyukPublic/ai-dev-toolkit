@@ -12,6 +12,12 @@ const answer = (content: string | null, choice: object = {}, message: object = {
 });
 const http = (status: number, error_type?: string) => ({ http: status, error: { code: status, message: `declined with ${status}`, ...(error_type && { metadata: { error_type } }) } });
 
+/** A choice whose `message` is no object: the answer is broken, and says nothing of the model. */
+const broken = (message?: unknown, choice: object = {}) => ({ ...answer(""), choices: [{ index: 0, finish_reason: "stop", ...(message !== undefined && { message }), ...choice }] });
+const blank: Partial<Result> = { isError: false, errorSubtype: "empty_final_message", silent: true };
+const atLimit: Partial<Result> = { isError: false, errorSubtype: "max_output_tokens" };
+const NO_MESSAGE = /^the service returned a choice without a message$/;
+
 /** name → [the replies in their order, the last one again and again; what comes of it; how often it was asked]. */
 const measured: Record<string, [Reply[], Partial<Result>, number]> = {
   "an answer": [[answer("Use std::span.")], { isError: false, errorSubtype: undefined, text: "Use std::span." }, 1],
@@ -20,8 +26,20 @@ const measured: Record<string, [Reply[], Partial<Result>, number]> = {
   "a broken attempt and then an answer": [[answer("", { finish_reason: "error", error: { code: 502, message: "gone" } }), answer("Here.")], { isError: false, errorSubtype: undefined, text: "Here." }, 2],
   "one attempt without a usage": [[answer(""), { ...answer(""), usage: undefined }, answer("Here.")], { isError: false, errorSubtype: undefined, text: "Here." }, 3],
   "a blank and then a refusal": [[answer(""), answer(null, {}, { refusal: "No." })], { isError: true, errorSubtype: "refusal" }, 2],
-  "blank to the end": [[answer("")], { isError: false, errorSubtype: undefined, text: "" }, 3],
-  "the token limit": [[answer("Half of", { finish_reason: "length" })], { isError: false, errorSubtype: "max_output_tokens", text: "Half of" }, 1],
+  // No word after three attempts, in answers that are whole by their structure: the last one decides, and nobody is blamed.
+  "blank to the end": [[answer("")], { ...blank, text: "" }, 3],
+  "null to the end": [[answer(null)], { ...blank, text: "" }, 3],
+  "white space to the end": [[answer(" \n ")], blank, 3],
+  "tool calls and no word": [[answer(null, { finish_reason: "tool_calls" }, { tool_calls: [{ id: "t", type: "function", function: { name: "f", arguments: "{}" } }] })], blank, 3],
+  "no choices and then blank to the end": [[{ choices: [] }, answer("")], blank, 3],
+  "broken and then blank to the end": [[broken(), answer("")], blank, 3],
+  "the limit and then blank to the end": [[answer("", { finish_reason: "length" }), answer("")], blank, 3],
+  "the token limit": [[answer("Half of", { finish_reason: "length" })], { ...atLimit, silent: false, text: "Half of" }, 1],
+  "a blank and then the token limit": [[answer(""), answer("Half of", { finish_reason: "length" })], { ...atLimit, silent: false, text: "Half of" }, 2],
+  "the token limit without a word": [[answer("", { finish_reason: "length" })], { ...atLimit, silent: true, text: "" }, 3],
+  "the same with null": [[answer(null, { finish_reason: "length" })], { ...atLimit, silent: true, text: "" }, 3],
+  "blank and then the limit without a word": [[answer(""), answer(""), answer("", { finish_reason: "length" })], { ...atLimit, silent: true }, 3],
+  "broken and then an answer": [[broken(), answer("Here.")], { isError: false, errorSubtype: undefined, silent: false, text: "Here." }, 2],
   "a refusal in its own field": [[answer(null, { finish_reason: "content_filter" }, { refusal: "I can't help with that." })], { isError: true, errorSubtype: "refusal", text: "I can't help with that." }, 1],
   "the same with a normal finish": [[answer(null, {}, { refusal: "I can't help with that." })], { isError: true, errorSubtype: "refusal" }, 1],
   "the same, and the provider says so too": [[answer(null, { finish_reason: "content_filter", native_finish_reason: "refusal" }, { refusal: "No." })], { isError: true, errorSubtype: "refusal", text: "No." }, 1],
@@ -47,6 +65,17 @@ const lost: Record<string, [Reply[], object | undefined, RegExp, number]> = {
   "a blank and then no answer at all": [[answer(""), http(400)], { status: 400 }, /\(400\)/, 2],
   "an error in place of the choices": [[{ choices: [], error: { code: 502, message: "Provider returned error" } }], { status: 502, kind: "provider_error" }, /Provider returned error/, 3],
   "no choices and no reason": [[{ choices: [] }], undefined, /no choices, and no reason/, 3],
+  "blank and then no choices": [[answer(""), answer(""), { choices: [] }], undefined, /no choices, and no reason/, 3],
+  "a choice without a message": [[broken()], undefined, NO_MESSAGE, 3],
+  "a message that is null": [[broken(null)], undefined, NO_MESSAGE, 3],
+  "a message that is a string": [[broken("Use std::span.")], undefined, NO_MESSAGE, 3],
+  "a message that is a list": [[broken(["Use std::span."])], undefined, NO_MESSAGE, 3],
+  "no message at the token limit": [[broken(undefined, { finish_reason: "length" })], undefined, NO_MESSAGE, 3], // the limit is that of a message
+  "blank and then broken": [[answer(""), answer(""), broken(null)], undefined, NO_MESSAGE, 3],
+  // What names a cause goes first and keeps it.
+  "broken, with an error": [[broken(null, { finish_reason: "error", error: { code: 502, message: "gone" } })], { status: 502, kind: "provider_error" }, /gone/, 3],
+  "broken, with a filter": [[broken(null, { finish_reason: "content_filter" })], { kind: "content_filter" }, /content filter held the answer back/, 3],
+  "broken, and the provider's word": [[broken(null, { native_finish_reason: "refusal" })], undefined, /contradict/, 3],
   "a filter: SAFETY": [[answer("", { finish_reason: "content_filter", native_finish_reason: "SAFETY" })], { kind: "content_filter" }, /content filter held the answer back \(SAFETY\)/, 3],
   // `native_finish_reason` is the raw word of one provider. No contract says what `refusal` means in it, so alone it proves nothing.
   "only the provider's word, and a filter": [[answer("", { finish_reason: "content_filter", native_finish_reason: "refusal" })], { kind: "content_filter" }, /content filter held the answer back \(refusal\)/, 3],
@@ -127,6 +156,9 @@ describe("runOpenRouter", () => {
     ["a broken attempt and then an answer", 10, 14],
     ["a blank and then an answer", 10, 14],
     ["blank to the end", 15, 21],
+    ["a choice without a message", 15, 21],
+    ["broken and then an answer", 10, 14],
+    ["no choices and then blank to the end", 10, 14],
     ["broken to the end", 15, 21],
     ["one attempt without a usage", 10, 14],
     ["a blank and then no answer at all", 5, 7],

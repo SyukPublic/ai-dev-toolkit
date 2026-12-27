@@ -7,6 +7,7 @@
 import { RED, GREEN, YELLOW, DIM, RESET } from "../ansi.js";
 import { QUIET } from "../config.js";
 import type { Result } from "../runtime/run-claude.js";
+import { EMPTY_FINAL } from "../runtime/session-end.js";
 import type { SkillUse } from "../runtime/skill-trace.js";
 import type { Verdict } from "../scoring/llm-judge.js";
 
@@ -61,6 +62,10 @@ export function logTrace(label: string, result: Result): void {
     `    metrics:   ${result.numTurns} turns · ${m.durationMs}ms · ` +
       `${m.inputTokens}→${m.outputTokens} tok · ${m.toolCallCount} tool calls`,
   );
+  if (result.silent || result.errorSubtype === EMPTY_FINAL) {
+    console.log(`    ${YELLOW}${result.silent ? "the session said nothing itself" : "the last message is blank; what follows was said before it"}${RESET}`);
+  }
+  for (const notice of result.notices ?? []) console.log(`    ${YELLOW}not in the text, written by the CLI: ${notice}${RESET}`);
   const preview = result.text.slice(0, 300).replace(/\n/g, " ");
   console.log(`    ${DIM}text: ${preview}${result.text.length > 300 ? "…" : ""}${RESET}`);
 }

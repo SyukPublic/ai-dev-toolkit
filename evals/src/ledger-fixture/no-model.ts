@@ -10,7 +10,9 @@ import type { Result } from "../runtime/run-claude.js";
 
 export const replyOf = (invocation: string, nodeid: string): string => `${invocation} ${nodeid}`;
 
-/** How a session can end, by the prompt; session-end.ts makes these of real ones. */
+const blank = { isError: false, errorSubtype: "empty_final_message", lastMessage: "" };
+const silent = { silent: true, text: "" };
+/** How a session can end, by the prompt; session-end.ts and run-claude.ts make these of real ones. */
 const refused = {
   isError: true, errorSubtype: "error", measurementError: "the API gave no answer (529, server_error): Overloaded",
   apiError: { status: 529, kind: "server_error" }, metrics: { durationMs: 205_000, inputTokens: 0, outputTokens: 0, toolCallCount: 0 },
@@ -25,6 +27,13 @@ export const ENDS: Record<string, Partial<Result>> = {
   "the model refuses": { isError: true, errorSubtype: "refusal" },
   "the model refuses after the skill": { isError: true, errorSubtype: "refusal", skillsAttempted: ["security"], skillsLoaded: ["security"] },
   "the turn cap": { isError: true, errorSubtype: "error_max_turns" },
+  "nothing said or done": { ...blank, ...silent },
+  "the limit before a word": { isError: true, errorSubtype: "max_output_tokens", ...silent },
+  "tools and no word": { ...blank, ...silent, toolsUsed: ["Glob"], metrics: { durationMs: 1, inputTokens: 1, outputTokens: 1, toolCallCount: 1 } },
+  "words and a blank end": { ...blank, silent: false, text: "A report, with evidence." },
+  // The report of an agent stands in the text, and the session itself says nothing.
+  "only an agent speaks": { ...blank, silent: true, text: "A report of the agent, with evidence.", toolsUsed: ["Agent"], subagents: ["general-purpose"], metrics: { durationMs: 1, inputTokens: 1, outputTokens: 1, toolCallCount: 1 } },
+  "cut after a part": { isError: true, errorSubtype: "max_output_tokens", silent: false, text: "Half of it, with evidence." },
 };
 const endOf = (prompt: string): Partial<Result> | undefined => (prompt === `refused ${EVAL_CONFIG}` ? refused : ENDS[prompt]);
 

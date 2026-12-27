@@ -11,7 +11,7 @@ const query = vi.hoisted(() => vi.fn());
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query }));
 
 import { runClaude, type RunOptions } from "./run-claude.js";
-import { endingOf, type SessionEnd } from "./session-end.js";
+import { endingOf, namedIfBlank, type Ending, type SessionEnd } from "./session-end.js";
 
 const thrown = "Error: Claude Code returned an error result";
 const result = (over: object) => ({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "text", ...over }) as SDKResultMessage;
@@ -74,6 +74,18 @@ describe("any other end measured nothing, and does not blame the API", () => {
   });
 });
 
+test("a blank last message names a normal end, and no other", () => {
+  for (const blank of ["", "  \n\t "]) {
+    expect(namedIfBlank({}, blank)).toEqual({ subtype: "empty_final_message" });
+    const others: Ending[] = [
+      { subtype: "error_max_turns" }, { subtype: "max_output_tokens" }, { subtype: "refusal" }, { subtype: "error_during_execution", failure: "without an answer" },
+      { subtype: "error", failure: "the API gave no answer", api: { status: 529 } }, { subtype: "error", failure: "1 of 1 nested agents ended without a result: general-purpose (server_error)", api: { kind: "server_error" } },
+    ];
+    for (const end of others) expect(namedIfBlank(end, blank)).toBe(end);
+  }
+  expect(namedIfBlank({}, "0")).toEqual({});
+});
+
 describe("runClaude", () => {
   const said = (text: string, over: object = {}, own: object = {}) => ({ type: "assistant", parent_tool_use_id: null, session_id: "s", message: { model: "m", content: [{ type: "text", text }], usage: { output_tokens: 7 }, ...own }, ...over });
   const synthetic = (over: object = {}) => said("API Error: 529 Overloaded", { error: "server_error", ...over }, { model: "<synthetic>" });
@@ -132,6 +144,59 @@ describe("runClaude", () => {
     await expect(run({ stopWhen: () => { throw new Error("a bug in a case"); } })).rejects.toThrow(/^a bug in a case$/);
   });
 
+  // What the installed CLI cannot be made to send; the rest of the three facts is in run-claude-end.test.ts.
+  describe("whose words they are", () => {
+    const notice = "API Error: Claude's response exceeded the 32000 output token maximum.";
+    const byCli = (over: object = {}) => said(notice, { error: "max_output_tokens", ...over }, { model: "<synthetic>", id: "c" });
+    const own = (id: string, text: string) => said(text, {}, { id });
+    const limit = refused({ result: notice });
+
+    test("a result that stands in no message is the model's own word, and the last message", async () => {
+      play([started, result({ result: "The answer." })]);
+      expect(await run()).toMatchObject({ text: "The answer.", silent: false, lastMessage: "The answer.", errorSubtype: undefined });
+      play([started, own("a", "Let me look."), result({ result: "The answer." })]);
+      expect(await run()).toMatchObject({ text: "Let me look.\nThe answer.", silent: false, lastMessage: "The answer." });
+    });
+
+    test("a blank result keeps the words before it only if they surely belong to the last message", async () => {
+      const begins = (id: string, parent_tool_use_id: string | null = null) => ({ type: "stream_event", parent_tool_use_id, event: { type: "message_start", message: { id } } });
+      const asked = own("a", "Which plan?");
+      const blank = { errorSubtype: "empty_final_message", lastMessage: "" };
+      const cases: [object[], object][] = [
+        [[begins("a"), asked], { errorSubtype: undefined, lastMessage: "Which plan?" }],
+        [[asked], blank], // a stream that does not say where a message begins
+        [[begins("a"), asked, begins("b")], blank],
+        [[begins("a"), asked, begins("b", "t1")], { errorSubtype: undefined, lastMessage: "Which plan?" }], // that of an agent
+      ];
+      for (const [messages, expected] of cases) {
+        play([started, ...messages, result({ result: "" })]);
+        expect(await run()).toMatchObject({ ...expected, text: "Which plan?", silent: false, isError: false });
+      }
+    });
+
+    test("a sentence of the CLI never is, not even as the result of a normal end", async () => {
+      play([started, byCli(), result({ result: notice })]);
+      expect(await run()).toMatchObject({ text: "", silent: true, isError: false, errorSubtype: "empty_final_message", lastMessage: "", notices: [notice] });
+      play([started, own("a", "Half of"), byCli(), limit], thrown);
+      expect(await run()).toMatchObject({ text: "Half of", silent: false, errorSubtype: "max_output_tokens", notices: [notice] });
+    });
+
+    test("a model that writes the same sentence is quoted, also beside an agent that got it from the CLI", async () => {
+      play([started, byCli({ parent_tool_use_id: "t1" }), own("a", notice), result({ result: notice })]);
+      expect(await run()).toMatchObject({ text: notice, silent: false, errorSubtype: undefined, lastMessage: notice, notices: [notice] });
+    });
+
+    test("a run without a verdict, or refused, keeps everything as it came", async () => {
+      play([started, own("a", "Half of"), byCli(), refused({ api_error_status: 529, result: "API Error: 529" })], thrown);
+      const lost = await run();
+      expect(lost).toMatchObject({ text: `Half of\n${notice}\nAPI Error: 529`, measurementError: expect.any(String) });
+      play([started, own("a", "No."), byCli({ error: "invalid_request" }), refused({ stop_reason: "refusal", result: notice })], thrown);
+      const declined = await run();
+      expect(declined).toMatchObject({ text: `No.\n${notice}`, errorSubtype: "refusal" });
+      for (const r of [lost, declined]) for (const field of ["notices", "lastMessage"]) expect(r).not.toHaveProperty(field);
+    });
+  });
+
   test("stopped by the harness because the evidence is in: a normal end, whatever comes of tearing it down", async () => {
     const tool = said("", {}, { content: [{ type: "tool_use", id: "t", name: "Read", input: { file_path: "a" } }] });
     query.mockImplementation(async function* () {
@@ -141,6 +206,8 @@ describe("runClaude", () => {
         throw new Error("aborted");
       }
     });
-    expect(await run({ stopWhen: (p) => p.filesRead.length > 0 })).toMatchObject({ isError: false, errorSubtype: undefined, measurementError: undefined, filesRead: ["a"] });
+    const r = await run({ stopWhen: (p) => p.filesRead.length > 0 });
+    expect(r).toMatchObject({ isError: false, errorSubtype: undefined, measurementError: undefined, filesRead: ["a"], silent: true }); // no name for a blank end
+    expect(r).not.toHaveProperty("lastMessage");
   });
 });

@@ -20,6 +20,22 @@ const look: Turn = { blocks: [{ text: "Let me look first." }, { name: "Glob", in
 const verdict = JSON.stringify({ results: [{ practice: "a practice", passed: true, evidence: "q" }] });
 const refusedVerdict: Turn = { text: verdict, stop: "refusal" };
 const cutThenEmpty = Array<Turn>(8).fill({ cut: "Half of", empty: true });
+const glob = { name: "Glob", input: { pattern: "*.none" } };
+const report: Turn = { text: "The report." };
+const reports: Turn = { blocks: [report, glob] };
+const nothing: Turn = { blocks: [] };
+const thinks: Turn = { blocks: [{ thinking: "I weigh it." }] };
+const white: Turn = { text: "  \n " };
+const plan = { text: "Which plan?" };
+const hm = { thinking: "Hm." };
+const cutAt = (stop: "max_tokens" | "model_context_window_exceeded", part?: string) => Array<Turn>(4).fill({ blocks: part ? [{ text: part }] : [], stop });
+/** What the CLI writes itself at either limit. */
+const SENTENCE = "API Error: Claude's response exceeded the 32000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+const LIMIT = expect.stringMatching(/^API Error: Claude's response exceeded the \d+ output token maximum/);
+const WINDOW = "API Error: The model has reached its context window limit.";
+const whole: Partial<Result> = { isError: false, errorSubtype: undefined, silent: false, notices: [] };
+const blankEnd: Partial<Result> = { isError: false, errorSubtype: "empty_final_message", notices: [] };
+const atLimit: Partial<Result> = { isError: true, errorSubtype: "max_output_tokens", lastMessage: undefined };
 interface Session {
   turns: Turn[];
   /** Attempts the CLI makes by itself after the first. */
@@ -47,6 +63,38 @@ const SESSIONS: Record<string, Session> = {
   "cut off": { turns: [{ cut: "Half of" }, { cut: "Half of" }], expected: { errorSubtype: "error", apiError: { kind: "server_error" } }, why: /^the API gave no answer \(no status/ },
   // An end of its own, without any message on an error.
   "cut off, then empty": { turns: cutThenEmpty, expected: { errorSubtype: "error_during_execution", apiError: undefined, text: "" }, why: /^the session ended without an answer/ },
+  // --- Whose words they are, and what the last message says. The CLI asks once more after an empty answer, and three times after the limit. ---
+  "one answer": { turns: [report], expected: { ...whole, text: "The report.", lastMessage: "The report." } },
+  empty: { turns: [nothing, nothing], expected: { ...blankEnd, silent: true, text: "" } },
+  "white space": { turns: [{ text: "  \n " }, { text: "  \n " }], expected: { ...blankEnd, silent: true, lastMessage: "  \n " } },
+  "only thinking": { turns: [thinks, thinks], expected: { ...blankEnd, silent: true, text: "" } },
+  "empty, then a report": { turns: [nothing, report], expected: { ...whole, text: "The report.", lastMessage: "The report." } },
+  "a report, then empty": { turns: [reports, nothing, nothing], expected: { ...blankEnd, silent: false, text: "The report.", lastMessage: "" } },
+  "a report, then only thinking": { turns: [reports, thinks, thinks], expected: { ...blankEnd, silent: false, text: "The report.", lastMessage: "" } },
+  "tools, then empty": { turns: [{ tools: [glob] }, nothing, nothing], expected: { ...blankEnd, silent: true, text: "", toolsUsed: ["Glob"] } },
+  "the turn cap without a word": { turns: Array<Turn>(3).fill({ tools: [glob] }), expected: { isError: true, errorSubtype: "error_max_turns", silent: true, text: "" } },
+  "the limit, with a part": { turns: cutAt("max_tokens", "Half."), expected: { ...atLimit, silent: false, text: "Half.\nHalf.\nHalf.\nHalf.", notices: [LIMIT] } },
+  "the limit, without a word": { turns: cutAt("max_tokens"), expected: { ...atLimit, silent: true, text: "", notices: [LIMIT] } },
+  "a report, then the limit": { turns: [reports, ...cutAt("max_tokens", "Half.")], opts: { maxTurns: 8 }, expected: { ...atLimit, silent: false, text: expect.stringMatching(/^The report\.\nHalf\.[^:]*$/), notices: [LIMIT] } },
+  "the context window, with a part": { turns: cutAt("model_context_window_exceeded", "Half."), expected: { ...atLimit, silent: false, text: "Half.\nHalf.\nHalf.\nHalf.", notices: [WINDOW] } },
+  "the context window, without a word": { turns: cutAt("model_context_window_exceeded"), expected: { ...atLimit, silent: true, text: "", notices: [WINDOW] } },
+  "the limit, and the CLI goes on": { turns: [{ text: "Half of", stop: "max_tokens" }, { text: "it." }], expected: { ...whole, text: "Half of\nit.", lastMessage: "it." } },
+  "a model that writes the sentence of the CLI": { turns: [{ text: `It said: ${SENTENCE}` }], expected: { ...whole, text: `It said: ${SENTENCE}`, lastMessage: `It said: ${SENTENCE}` } },
+  // `result` holds the last block alone. The boundary is in the stream: it says where a message begins, and its blocks share its id.
+  "a last message of two blocks": { turns: [reports, { blocks: [{ text: "Which plan?" }, { text: "I take the first." }] }], expected: { ...whole, text: "The report.\nWhich plan?\nI take the first.", lastMessage: "Which plan?\nI take the first." } },
+  "one with thinking in between": { turns: [{ blocks: [{ text: "Which plan?" }, { thinking: "Hm." }, { text: "I take the first." }] }], expected: { ...whole, lastMessage: "Which plan?\nI take the first." } },
+  "the same words before it": { turns: [{ blocks: [{ text: "I wait." }, glob] }, { blocks: [{ text: "Which plan?" }, { text: "I wait." }] }], expected: { ...whole, lastMessage: "Which plan?\nI wait." } },
+  // What it says stays, also where `result` is blank because of its last block …
+  "a last message that ends in thinking": { turns: [{ blocks: [plan, hm] }], expected: { ...whole, text: "Which plan?", lastMessage: "Which plan?" } },
+  "a last message that ends in white space": { turns: [{ blocks: [plan, { text: "  \n " }] }], expected: { ...whole, text: "Which plan?\n  \n ", lastMessage: "Which plan?" } },
+  "a decision, then thinking": { turns: [{ blocks: [plan, { text: "I take the first." }, hm] }], expected: { ...whole, lastMessage: "Which plan?\nI take the first." } },
+  "empty, then a message that ends in thinking": { turns: [nothing, { blocks: [plan, hm] }], expected: { ...whole, lastMessage: "Which plan?" } },
+  // … and what was said before it does not come in. In the last two nothing but the beginning of the message tells it from the one before:
+  // the CLI reminds of an empty answer once, and it gives the words before the cut as the `result`, though the last message is empty.
+  "a report, then white space": { turns: [reports, white, white], expected: { ...blankEnd, silent: false, lastMessage: "  \n " } },
+  "empty, then cut words, then white space": { turns: [nothing, { ...plan, stop: "max_tokens" }, white], expected: { ...blankEnd, silent: false, lastMessage: "  \n " } },
+  "empty, then cut words, then empty": { turns: [nothing, { ...plan, stop: "max_tokens" }, nothing], expected: { ...blankEnd, silent: false, text: "Which plan?", lastMessage: "" } },
+  "evidence before a word": { turns: [{ tools: [glob] }], opts: { stopWhen: (p) => p.toolsUsed.includes("Glob") }, expected: { isError: false, errorSubtype: undefined, silent: true, text: "", lastMessage: undefined } },
   "the same in the middle": { turns: [look, ...cutThenEmpty], expected: { errorSubtype: "error_during_execution", apiError: undefined, text: "Let me look first.", toolsUsed: ["Glob"] }, why: /^the session ended without an answer/ },
 };
 const ask = (name: string): string => `stub session: ${name}`;
@@ -56,7 +104,6 @@ const agent = (name: string, more: object = {}) => ({ name: "Agent", input: { su
 const started = (name: string): Turn => ({ tools: [agent(name)] });
 const waitedFor = (name: string): Turn => ({ tools: [agent(name, { run_in_background: false })] });
 const ends: Turn = { text: "The session ends." };
-const report: Turn = { text: "The report." };
 const refused: Turn = { status: 529 };
 const noAnswer: Turn = { text: "No.", stop: "refusal" };
 const endless = Array<Turn>(20).fill({ text: "more", stop: "max_tokens" });
@@ -93,6 +140,17 @@ const NESTED: Record<string, Session & Required<Pick<Session, "agents">>> = {
     expected: { ...kept, apiError: { kind: "invalid_request" } }, ...lost(1, 1, "invalid_request"),
   },
   "over its token limit": { turns: [started("limit"), ends], agents: { limit: endless }, expected: measured },
+  // The CLI's sentence on it stood in the text of a session that ended well, where it could meet a gate.
+  "over its token limit without a word": { turns: [started("silent limit"), ends], agents: { "silent limit": cutAt("max_tokens") }, expected: { ...measured, ...whole, text: expect.not.stringContaining("API Error"), notices: [LIMIT] } },
+  // In the background: the words of an agent that is waited for are not in the stream.
+  "that speaks for a session that does not": { turns: [started("speaks"), ...Array<Turn>(8).fill(nothing)], agents: { speaks: [report] }, expected: { ...measured, ...blankEnd, silent: true, text: "The report.", lastMessage: "" } },
+  // A second result: the first one was the question.
+  "that ends after the answer, and the session has nothing to add": {
+    turns: [started("after the answer"), plan, nothing, nothing], agents: { "after the answer": [{ ...report, afterMs: 3_000 }] },
+    expected: { ...measured, ...blankEnd, silent: false, text: "Which plan?\nThe report.", lastMessage: "" },
+  },
+  "refused, and the session ends with a blank message": { turns: [waitedFor("before a blank"), nothing, nothing], agents: { "before a blank": [refused] }, expected: { ...kept, text: expect.any(String) }, ...lost(1, 1) },
+  "that the CLI speaks for, and the model writes the same": { turns: [waitedFor("quoted limit"), { text: SENTENCE }], agents: { "quoted limit": cutAt("max_tokens") }, expected: { ...measured, ...whole, text: SENTENCE, lastMessage: SENTENCE } },
   // Beside an end of the session itself. Its own error goes first; the cap and the limit do not.
   "refused, like the session": {
     turns: [waitedFor("both"), refused], agents: { both: [refused] },
@@ -148,7 +206,7 @@ local("the end of a real session", () => {
       }
     };
     await Promise.all(Array.from({ length: 6 }, worker));
-  }, 180_000);
+  }, 300_000);
 
   afterAll(async () => {
     await api?.close();
@@ -160,7 +218,8 @@ local("the end of a real session", () => {
 
   test.each(Object.entries(SESSIONS))("%s", (name, { turns, expected, why }) => {
     const r = ended[name];
-    expect(r).toMatchObject(expected);
+    expect(r).toMatchObject(Object.fromEntries(Object.entries(expected).filter(([, value]) => value !== undefined)));
+    for (const [field, value] of Object.entries(expected)) if (value === undefined) expect(r[field as keyof Result], field).toBeUndefined();
     if (why) expect(r.measurementError).toMatch(why);
     else expect(r).toMatchObject({ measurementError: undefined, apiError: undefined });
     expect(r.metrics.durationMs).toBeGreaterThan(0);

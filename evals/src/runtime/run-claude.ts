@@ -15,7 +15,7 @@ import {
   type SkillListingMode,
 } from "./skill-listing.js";
 import { NestedAgents } from "./nested-agents.js";
-import { endingOf, type ApiError, type SessionEnd } from "./session-end.js";
+import { EMPTY_FINAL, REFUSAL, endingOf, namedIfBlank, type ApiError, type SessionEnd } from "./session-end.js";
 import { SessionTrace } from "./session-trace.js";
 import type { SkillUse } from "./skill-trace.js";
 
@@ -41,9 +41,18 @@ export interface Result extends SkillUse {
   isError: boolean;
   /**
    * How it ended when not normally (session-end.ts): `error_max_turns`, `max_output_tokens` and `refusal` leave something to
-   * judge. Any other comes with `measurementError`.
+   * judge, and so does `empty_final_message`, which is no error. Any other comes with `measurementError`.
    */
   errorSubtype?: string;
+  /**
+   * The session wrote no word itself: neither what an agent of it said nor what the CLI wrote counts. Absent for a real agent
+   * (run-subagent.ts), where such an end is a `measurementError`. Like the two below it is in no row.
+   */
+  silent?: boolean;
+  /** The whole last message of a session that ended normally, without its thinking. Blank if it held no word, whatever was said before it. */
+  lastMessage?: string;
+  /** What the CLI wrote itself and `text` therefore leaves out. */
+  notices?: string[];
   /**
    * The model this run ACTUALLY used — the resolved `opts.model ?? EVAL_MODEL`, not the config
    * default. `results/records.jsonl` is append-only and accumulates runs across models (an
@@ -188,7 +197,7 @@ export const memoryIsolation = (): Pick<Options, "settings" | "env"> => ({
   env: { ...subscriptionEnv(), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
 });
 
-/** The model name on a message the CLI wrote itself, such as an API error. */
+/** The model name on a message the CLI wrote itself, such as an API error. An agent's messages have it too. */
 export const SYNTHETIC = "<synthetic>";
 
 /** Something the SDK threw, and no fault of our own in the loop over its messages. */
@@ -242,6 +251,8 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     ...(opts.plugins ? { plugins: opts.plugins } : {}),
     settings,
     env: withListingBudget(env as Record<string, string>, listingMode, opts.skillListing?.budget),
+    // The stream then tells where each message of the session begins, also one without a word. The requests to the API stay the same.
+    includePartialMessages: true,
     // They only read what the CLI says; the model sees nothing of it.
     hooks: {
       Stop: [{ hooks: [async (input) => ((effortUsed = input.effort?.level ?? effortUsed), {})] }],
@@ -251,8 +262,19 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
 
   const trace = new SessionTrace();
   const { textParts, tools, subagents, skills, reads } = trace;
+  // Whose words they are. `textParts` has them all; these are the ones the models wrote, and those the CLI wrote itself.
+  const written: string[] = [];
+  const notices: string[] = [];
+  let silent = true;
+  /**
+   * The last message of the session itself. The stream brings its blocks one by one, and its id holds them together. `begun`: its
+   * beginning was seen, so what was said before it is surely no part of it, and nothing after it is missing.
+   */
+  let last: { id?: string; begun?: true; blocks: string[] } = { blocks: [] };
   let sessionId: string | undefined;
   let resultText = "";
+  /** The same without the results that report an error: there it is the CLI that speaks. */
+  let answerText = "";
   const end: SessionEnd = {};
   let began = false;
   let numTurns = 0;
@@ -283,12 +305,23 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
       nested.message(msg);
       sessionId ??= (msg as { session_id?: string }).session_id;
       if (msg.type === "system" && msg.subtype === "init") cliVersion = msg.claude_code_version;
+      if (msg.type === "stream_event" && msg.event.type === "message_start" && !msg.parent_tool_use_id) {
+        last = { id: msg.event.message.id, begun: true, blocks: [] };
+      }
       if (msg.type === "assistant") {
         numTurns++;
-        if (!msg.parent_tool_use_id && msg.message.model !== SYNTHETIC) modelsUsed.add(msg.message.model);
+        const byCli = msg.message.model === SYNTHETIC;
+        const own = !msg.parent_tool_use_id && !byCli;
+        if (own) modelsUsed.add(msg.message.model);
+        if (own && msg.message.id !== last.id) last = { id: msg.message.id, blocks: [] };
         if (!msg.parent_tool_use_id) end.error = msg.error;
         outputTokens += (msg.message as any).usage?.output_tokens ?? 0;
         for (const block of msg.message.content as any[]) {
+          if (block.type === "text") {
+            (byCli ? notices : written).push(block.text);
+            if (own) last.blocks.push(block.text);
+            if (own && block.text.trim()) silent = false;
+          }
           // Evidence is in — break the loop before a heavy nested subagent runs to completion.
           // Breaking the async iterator triggers its return()/abort, tearing down the subprocess.
           if (trace.said(block) && enough()) {
@@ -315,6 +348,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
         inputTokens = m.usage?.input_tokens ?? 0;
         outputTokens = m.usage?.output_tokens ?? 0;
         if (m.result) resultText = m.result;
+        if (m.result && !m.is_error) answerText = m.result;
       }
     }
   } catch (err) {
@@ -328,8 +362,21 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     if (!began) throw err.cause;
     end.thrown = err.message;
   }
+  // A sentence of the CLI is no answer, unless the model has written it as well.
+  const isNotice = (text: string) => !last.blocks.includes(text) && notices.includes(text);
+  const result = end.result?.subtype === "success" && !end.result.is_error ? (end.result.result ?? "") : "";
+  const final = isNotice(result) ? "" : result;
+  if (final.trim()) silent = false;
+  // `result` does not say what the last message holds (2.1.211). It is the last block alone, so blank if that is thinking or white space,
+  // and the words of an older message if the last one is empty after a cut. So its own blocks count, if its beginning was seen. Without
+  // that a blank `result` can stand for a message that nothing else tells of, and is taken for one.
+  const said = last.blocks.join("\n");
+  const lastMessage = said.trim() && (last.begun || last.blocks.includes(final)) ? said : written.includes(final) ? "" : final;
   // Stopped because the evidence was in: whatever came of tearing the session down, that is a normal end.
-  const ending = stoppedEarly ? {} : nested.endOf(endingOf(end));
+  const ending = stoppedEarly ? {} : namedIfBlank(nested.endOf(endingOf(end)), lastMessage);
+  const endedByItself = !stoppedEarly && (ending.subtype === undefined || ending.subtype === EMPTY_FINAL);
+  // What is judged holds no word of the CLI: such a sentence can meet a gate. Where nothing is judged it is the diagnosis, and stays.
+  const judged = ending.failure === undefined && ending.subtype !== REFUSAL;
 
   // Without a result message nobody says how long it took, so fall back to the wall-clock duration.
   if (!end.result) durationMs = Date.now() - startedAt;
@@ -338,7 +385,7 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
   const listing = given && { mode: listingMode, ...(await confirmListing(sessionId, cwd, given.expected)) };
 
   return {
-    text: assembleText(textParts, resultText),
+    text: judged ? assembleText(written, isNotice(answerText) ? "" : answerText) : assembleText(textParts, resultText),
     toolsUsed: [...new Set(tools)],
     subagents: [...new Set(subagents)],
     ...skills.use(),
@@ -346,8 +393,11 @@ export async function runClaude(prompt: string, opts: RunOptions = {}): Promise<
     ...(given ? { skillSource: given.source, skillListing: listing } : {}),
     sessionId,
     numTurns,
-    isError: ending.subtype !== undefined,
+    isError: ending.subtype !== undefined && ending.subtype !== EMPTY_FINAL,
     errorSubtype: ending.subtype,
+    silent,
+    ...(endedByItself ? { lastMessage } : {}),
+    ...(judged ? { notices } : {}),
     measurementError: ending.failure,
     apiError: ending.api,
     model,

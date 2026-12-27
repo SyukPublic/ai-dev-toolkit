@@ -75,6 +75,16 @@ describe("llmJudge", () => {
     }
   });
 
+  // The CLI's sentence on the limit used to stand in the text and in the message; now the end is named instead.
+  test.each([["max_output_tokens", ""], ["max_output_tokens", unclosed], ["empty_final_message", ""]])("a judge that ended at %s without a verdict is asked again, and the error names the end", async (errorSubtype, text) => {
+    runContent.mockResolvedValue({ ...reply(text), errorSubtype });
+    const error = await llmJudge("output", ["names the cause"]).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JudgeError);
+    expect(error).toMatchObject({ message: expect.stringMatching(new RegExp(`^judge returned .*\\(${errorSubtype}\\)$`)), calls: 2 });
+    runContent.mockReset().mockResolvedValue({ ...reply(pass), errorSubtype }); // a whole verdict before the cut is one, as ever
+    expect(await llmJudge("output", ["names the cause"])).toMatchObject({ score: 1, calls: 1 });
+  });
+
   test("a failed session is passed on, not retried as an unreadable reply", async () => {
     runContent.mockRejectedValue(new Error("529 Overloaded"));
     await expect(llmJudge("output", ["names the cause"])).rejects.toMatchObject({ message: "529 Overloaded", calls: 1 });

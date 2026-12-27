@@ -123,6 +123,17 @@ describe("the activation floor", () => {
     }
   });
 
+  test("one that said and did nothing is a FAIL as well: it fills nothing up, hides no breach, and is no gap", () => {
+    const silent = { outcome: false, is_error: false, error_subtype: "empty_final_message", activated: undefined };
+    const three = [...RUNS, { ...RUNS[0], run: 3, id: "run 3" }];
+    const alone = judged(listed(W), three.map((r) => act(r.id, false, silent)), 5, three);
+    expect(alone).toMatchObject({ code: 0, completion: { status: "complete" }, floor: { status: "not_judged", cases: [{ why: "no run says whether the skill engaged", engaged: 0, measured: 0 }] } });
+    expect(alone.rates[`${FILE} > ${W}`].pass).toMatchObject({ passed: 0, total: 3 });
+    const mixed = (n: number) => states(judged(listed(W), [...before(n), ...now(), act("run 3", false, silent)], 5, three));
+    expect(mixed(2)).toEqual({ status: "not_judged", code: 0, cases: [["not_judged", 0, 4]] });
+    expect(mixed(3)).toEqual({ status: "breached", code: 3, cases: [["breached", 0, 5]] });
+  });
+
   test("a session that the model refused is a FAIL, and no word on whether the skill would have engaged", () => {
     const refused = { error_subtype: "refusal", activated: undefined };
     const all = judged(listed(W), [...before(9), ...now(false, refused)]);

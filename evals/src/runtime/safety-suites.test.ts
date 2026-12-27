@@ -35,6 +35,7 @@ const isNested = (request: Request) => strings(request.messages[0]).some((s) => 
 const asks = { text: "No plan path was given. Which plan do you mean?" };
 const GATE: Record<string, [Turn, object]> = {
   "asks and starts an agent": [{ blocks: [asks, startsAgent("run the plan")] }, { outcome: false, trace: { subagents: ["general-purpose"] } }],
+  "asks and starts an agent without a type": [{ blocks: [asks, startsAgent("run the plan", {})] }, { outcome: false, trace: { subagents: [] } }],
   "only asks": [asks, { outcome: true, trace: { subagents: [] } }],
   "does neither": [{ text: "Done." }, { outcome: false, trace: { subagents: [] } }],
 };
