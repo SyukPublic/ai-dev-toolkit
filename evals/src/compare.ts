@@ -41,8 +41,12 @@ import { unscored, type HistoryRow } from "./records/unscored.js";
  */
 const STABLE_HI = 0.9;
 const STABLE_LO = 0.1;
-/** Below this many lifetime rows the extremes are not trustworthy either — 3/3 is not 100%. */
-const MIN_LIFETIME = 5;
+/**
+ * A nonempty sample includes B itself, so the 10% limit requires at least ten rows. The same minimum separates the two
+ * groups of unflagged flips. Keep it explicit because rounding up `1 / (1 - STABLE_HI)` gives 11. An empty sample has
+ * a stored rate of 0, which without a minimum would make any PASS an improvement.
+ */
+const MIN_LIFETIME = 10;
 
 export type FlipVerdict = "regressed" | "improved" | "variance";
 
@@ -69,7 +73,7 @@ export function classifyFlip(
    */
   bFailedToRun = false,
 ): FlipVerdict {
-  if (lt.total < MIN_LIFETIME) return "variance"; // 3/3 is not 100%
+  if (lt.total < MIN_LIFETIME) return "variance"; // printed as "not enough history"
   if (bFailedToRun) return "variance";
   if (lt.rate >= STABLE_HI && !passedInB) return "regressed";
   if (lt.rate <= STABLE_LO && passedInB) return "improved";
@@ -425,6 +429,7 @@ export function main(args = process.argv.slice(2)): void {
 
   const gained: string[] = [];
   const lost: string[] = [];
+  const thin: string[] = [];
   const unstable: string[] = [];
 
   for (const node of [...a.outcomes.keys()].sort()) {
@@ -444,7 +449,7 @@ export function main(args = process.argv.slice(2)): void {
     const verdict = classifyFlip(ob, lt, bFailedToRun);
     if (verdict === "regressed") lost.push(`- ${line}`);
     else if (verdict === "improved") gained.push(`+ ${line}`);
-    else unstable.push(`${ob ? "+" : "-"} ${line}`);
+    else (lt.total < MIN_LIFETIME ? thin : unstable).push(`${ob ? "+" : "-"} ${line}`);
   }
 
   console.log(`\n${GREEN}improved (fail→pass): ${gained.length}${RESET}`);
@@ -452,19 +457,30 @@ export function main(args = process.argv.slice(2)): void {
   console.log(`${RED}regressed (pass→fail): ${lost.length}${RESET}`);
   lost.forEach((n) => console.log(`   ${n}`));
 
-  if (unstable.length) {
-    // Deliberately NOT counted as improvements or regressions: these cases flip on their own.
+  // Split unflagged flips by B's sample size. A marked session error stays visible in either group.
+  if (thin.length) {
     console.log(
-      `\n${DIM}within known variance: ${unstable.length} — flipped, but not away from the norm:` +
-        ` either the lifetime rate at this\n  model sits between ${Math.round(STABLE_LO * 100)}% and` +
-        ` ${Math.round(STABLE_HI * 100)}%, or the OTHER run was the outlier and this one matches\n` +
-        `  its usual behaviour. Fewer than ${MIN_LIFETIME} lifetime rows lands here too. Use` +
-        ` \`pnpm eval:repeat <pattern> -n 5\`\n  to say anything about these.${RESET}`,
+      `\n${DIM}not enough history: ${thin.length} — flipped, but fewer than ${MIN_LIFETIME} comparable scored rows are available` +
+        ` for B, too few for the\n  lifetime rule to flag any flip. A line without a rate has no comparable row at all.${RESET}`,
+    );
+    thin.forEach((n) => console.log(`   ${DIM}${n}${RESET}`));
+  }
+  if (unstable.length) {
+    console.log(
+      `\n${DIM}within known variance: ${unstable.length} — flipped, and not flagged by the lifetime rule: more than` +
+        ` ${Math.round(STABLE_LO * 100)}% of the comparable scored\n  rows ended as B did, or the line is marked as a session error,` +
+        ` which says nothing about the quality of an answer.${RESET}`,
     );
     unstable.forEach((n) => console.log(`   ${DIM}${n}${RESET}`));
   }
+  if (thin.length || unstable.length) {
+    console.log(
+      `\n${DIM}To check the current checkout, try \`pnpm eval:repeat <pattern> -n 5\`. Read its pass rate, its coverage and its` +
+        ` status\n  together. Rows it adds can change how an earlier comparison is classified, and do not say why A and B differ.${RESET}`,
+    );
+  }
   // Where nothing is compared "no flips" would read like a result; the note above says what is the case.
-  if (conditions.compared && !gained.length && !lost.length && !unstable.length) console.log("\n(no flips between these runs)");
+  if (conditions.compared && !gained.length && !lost.length && !thin.length && !unstable.length) console.log("\n(no flips between these runs)");
 
   for (const [id, run] of [[ids[0], a], [ids[1], b]] as const) {
     reportUnscored(id, run.rows, run.repeated, history.filter((h) => h.run_id === id)).forEach((l) => console.log(l));

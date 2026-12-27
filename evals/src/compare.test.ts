@@ -59,6 +59,37 @@ describe("classifyFlip", () => {
   it("still reports the regression when the session ran fine and simply answered badly", () => {
     expect(classifyFlip(false, lt(20, 20), false)).toBe("regressed");
   });
+
+  it("calls exactly those flips news where at most one row in ten ended as B did", () => {
+    // Every state the command can reach with a norm: B is one of the k of n rows that ended its way. What is expected comes
+    // from whole numbers and from no constant of the code.
+    const wrong: string[] = [];
+    for (let n = 1; n <= 200; n++) {
+      for (let k = 1; k <= n; k++) {
+        for (const [passedInB, passed, news] of [[false, n - k, "regressed"], [true, k, "improved"]] as const) {
+          const [got, failedToRun] = [classifyFlip(passedInB, lt(passed, n)), classifyFlip(passedInB, lt(passed, n), true)];
+          if (got !== (10 * k <= n ? news : "variance")) wrong.push(`${k} of ${n} as B, a ${passedInB ? "PASS" : "FAIL"}: ${got}`);
+          if (failedToRun !== "variance") wrong.push(`${k} of ${n} as B, which failed to run: ${failedToRun}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  // By hand, on either side of both rates and of the least norm. A rate of 26/29 is printed as 90% and is below it.
+  it.each([
+    [8, 9, "variance", "variance"],
+    [9, 10, "regressed", "improved"],
+    [26, 29, "variance", "variance"],
+    [27, 30, "regressed", "improved"],
+  ] as const)("has its limits where they were worked out: %i of %i ended the other way", (others, n, fail, pass) => {
+    expect(classifyFlip(false, lt(others, n))).toBe(fail);
+    expect(classifyFlip(true, lt(n - others, n))).toBe(pass);
+  });
+
+  it("takes an empty norm, whose rate is stored as 0, for no news of either kind", () => {
+    for (const passedInB of [true, false]) for (const failed of [true, false]) expect(classifyFlip(passedInB, lt(0, 0), failed)).toBe("variance");
+  });
 });
 
 describe("lifetime", () => {

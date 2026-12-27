@@ -275,3 +275,133 @@ test("another payload is said of the cases that have it, also without a flip, an
   expect(said).toMatch(/cannot be isolated\.\n {3}~ x\.eval\.ts > d\n/);
   expect(said).toContain("(no flips between these runs)");
 });
+
+/** The flips by the heading they stand under, in the order of the output. None may stand under no heading, and each heading has to count its own. */
+const groups = (said: string): Record<string, string[]> => {
+  const [found, counts, astray] = [{} as Record<string, string[]>, {} as Record<string, number>, [] as string[]];
+  let group = "";
+  for (const line of said.split("\n")) {
+    const head = /^(improved|regressed|not enough history|within known variance)\b[^:]*: (\d+)/.exec(line);
+    if (head) {
+      group = head[1];
+      if (found[group]) astray.push(line); // a second heading of one name
+      [found[group], counts[group]] = [[], Number(head[2])];
+    } else if (/^ {3}[+-] /.test(line)) (found[group] ?? astray).push(line.trim());
+    else if (/^\S/.test(line)) group = "";
+  }
+  expect(astray).toEqual([]);
+  expect(Object.fromEntries(Object.entries(found).map(([g, lines]) => [g, lines.length]))).toEqual(counts);
+  return found;
+};
+const [THIN, KNOWN] = ["not enough history", "within known variance"];
+const advice = (said: string) => said.match(/`pnpm eval:repeat <pattern>/g)?.length ?? 0; // another line names the command as well
+
+/**
+ * The rows of one case, written as P and F, "?" for one without a verdict. The last two are the results of `<runs> A` and
+ * `<runs> B`; the ones before have runs of their own. `a` and `b` are what these two have beside `over`.
+ */
+const rowsOf = (runs: string, name: string, ends: string, { over = {}, a = {}, b = {} }: Record<string, object> = {}) =>
+  [...ends].map((end, i) => {
+    const left = ends.length - 1 - i; // 0 is B, 1 is A
+    const verdict = end === "?" ? { outcome: false, ...(i % 2 ? { judge_error: "no reply" } : { measurement_error: "refused" }) } : { outcome: end === "P" };
+    const row = { ...series(name, "z-1", true)[0], run_id: `${runs} ${["B", "A"][left] ?? i}`, ...verdict };
+    return { ...row, ...over, ...(left === 1 ? a : left === 0 ? b : {}) };
+  });
+const mirrored = (ends: string) => ends.replace(/[PF]/g, (end) => (end === "P" ? "F" : "P"));
+
+test.each([["a fail", "-", (s: string) => s], ["a pass", "+", mirrored]])("nine rows are not enough history and ten are, for %s", (what, sign, turned) => {
+  const place = (name: string, ends: string) => {
+    write("records", ...rowsOf(`${what}, ${name}`, `${what}, ${name}`, turned(ends)));
+    const said = compare(`${what}, ${name} A`, `${what}, ${name} B`);
+    const filled = Object.entries(groups(said)).filter(([, lines]) => lines.length);
+    expect(filled).toEqual([[expect.any(String), [expect.stringContaining(`${sign} x.eval.ts > ${what}, ${name}  lifetime `)]]]);
+    const [group] = filled[0];
+    if (group === THIN) expect(said).toContain("fewer than 10 comparable scored rows");
+    return group;
+  };
+  expect(place("alone among 9", "PPPPPPPPF")).toBe(THIN);
+  expect(place("alone among 10", "PPPPPPPPPF")).toBe(sign === "-" ? "regressed" : "improved");
+  expect(place("mixed, 9", "FFFPPPFPF")).toBe(THIN);
+  expect(place("mixed, 10", "FFFFPPPFPF")).toBe(KNOWN);
+  // Thirteen rows, but only those with a verdict count.
+  expect(place("9 of 13", "P??P??PPPPPPF")).toBe(THIN);
+  expect(place("10 of 14", "P??P??PPPPPPPF")).toBe(sign === "-" ? "regressed" : "improved");
+});
+
+test("every flip stands once in its own group, with its sign, name, lifetime and marks", () => {
+  const unlisted = (name: string) => ({ over: { nodeid: `E:/repo/evals/${FILE} > agent:x > ${name}` } }); // no list of skills on record, so it compares with nothing
+  const broke = { error_subtype: "error" }; // as before 2026-12-26: a technical failure that is a FAIL
+  const cases: [name: string, ends: string, more?: Record<string, object>][] = [
+    // Not in the order in which they are printed.
+    ["t alone, a pass", "FFFFFFFFFP"],
+    ["s alone, a fail", "PPPPPPPPPF"],
+    ["r steady", "PPPPPPPPPPP"],
+    ["q mixed", "PPPPFFFFPF"],
+    ["p other payload", "PPPPPFFFFFPF", { over: ALONE, a: REFS }],
+    ["o broke", "PPPPPPPPPPF", { a: { model: "m-1" }, b: broke }],
+    ["n as usual", "PPPPPPPPPFP"],
+    ["m two marks", "PPPF", { over: ALONE, a: { ...REFS, model: "m-1" } }],
+    ["l mixed, nine", "PPPFFFFFP"],
+    ["k alone, nine", "PPPPPPPPF"],
+    ["c no norm, broke", "PPPPPPPPPPPF", { ...unlisted("c no norm, broke"), b: broke }],
+    ["b no norm, a pass", "FFFFFFFFFFFP", unlisted("b no norm, a pass")],
+    ["a no norm, a fail", "PPPPPPPPPPPF", unlisted("a no norm, a fail")],
+  ];
+  for (const [name, ends, more] of cases) write("records", ...rowsOf("mixed", name, ends, more));
+  const said = compare("mixed A", "mixed B");
+  const line = (sign: string, name: string, rest: string) => `${sign} x.eval.ts > ${name}  lifetime ${rest}`;
+  const [none, session] = ["unknown, no comparable rows", "[session errored, not a bad answer]"];
+  const [model, payload] = ["[different models: m-1 vs z-1]", "[different payloads: with references vs SKILL.md alone]"];
+  const found = groups(said);
+  expect(found).toEqual({
+    improved: [line("+", "t alone, a pass", "1/10 10%")],
+    regressed: [line("-", "s alone, a fail", "9/10 90%")],
+    [THIN]: [
+      line("-", "a no norm, a fail", none),
+      line("+", "b no norm, a pass", none),
+      line("-", "c no norm, broke", `${none} ${session}`),
+      line("-", "k alone, nine", "8/9 89%"),
+      line("+", "l mixed, nine", "4/9 44%"),
+      line("-", "m two marks", `2/3 67% ${model} ${payload}`),
+    ],
+    [KNOWN]: [
+      line("+", "n as usual", "10/11 91%"),
+      line("-", "o broke", `9/10 90% ${session} ${model}`),
+      line("-", "p other payload", `5/11 45% ${payload}`),
+      line("-", "q mixed", "5/10 50%"),
+    ],
+  });
+  expect(Object.keys(found)).toEqual(["improved", "regressed", THIN, KNOWN]);
+  expect(advice(said)).toBe(1);
+  expect(said).not.toMatch(/not away from the norm|usual behaviour|no flips/);
+});
+
+test("the group is that of the norm of B, whatever norm A has", () => {
+  for (const [name, a, b, mark] of [
+    ["two models", { model: "m-1" }, { model: "z-1" }, "different models: m-1 vs z-1"],
+    ["two payloads", REFS, ALONE, "different payloads: with references vs SKILL.md alone"],
+  ] as const) {
+    // Twelve rows under one condition, the last a lone pass, and four under the other, the last a lone fail.
+    const [long, short] = [rowsOf(`${name} long`, name, "FFFFFFFFFFFP", { over: a }), rowsOf(`${name} short`, name, "PPPF", { over: b })];
+    write("records", ...long, ...short);
+    const [there, back] = [compare(`${name} long B`, `${name} short B`), compare(`${name} short B`, `${name} long B`)];
+    expect(groups(there)).toEqual({ improved: [], regressed: [], [THIN]: [`- x.eval.ts > ${name}  lifetime 3/4 75% [${mark}]`] });
+    expect(groups(back)).toEqual({ improved: [`+ x.eval.ts > ${name}  lifetime 1/12 8% [${mark.replace(/: (.*) vs (.*)/, ": $2 vs $1")}]`], regressed: [] });
+  }
+});
+
+test("a group without a flip is not printed, and the advice stands once beside those that are", () => {
+  const [thin, known, news, calm] = ["PPF", "PFPFPFPFPF", "PPPPPPPPPPF", "PP"];
+  const look = (runs: string, ...cases: string[]) => {
+    cases.forEach((ends, i) => write("records", ...rowsOf(runs, `${runs} case ${i}`, ends)));
+    const said = compare(`${runs} A`, `${runs} B`);
+    return [...Object.entries(groups(said)).map(([group, lines]) => `${group} ${lines.length}`), `advice ${advice(said)}`, ...(said.includes("(no flips between these runs)") ? ["no flips"] : [])];
+  };
+  expect(look("only thin", thin, calm)).toEqual(["improved 0", "regressed 0", `${THIN} 1`, "advice 1"]);
+  expect(look("only known", known, calm)).toEqual(["improved 0", "regressed 0", `${KNOWN} 1`, "advice 1"]);
+  expect(look("both", known, thin)).toEqual(["improved 0", "regressed 0", `${THIN} 1`, `${KNOWN} 1`, "advice 1"]);
+  expect(look("only news", news, calm)).toEqual(["improved 0", "regressed 1", "advice 0"]);
+  expect(look("no flip at all", calm)).toEqual(["improved 0", "regressed 0", "advice 0", "no flips"]);
+  write("records", ...rowsOf("nothing shared", "in A alone", "PP").slice(0, 1), { ...rowsOf("nothing shared", "in B alone", "PP")[1] });
+  expect(look("nothing shared")).toEqual(["improved 0", "regressed 0", "advice 0"]);
+});
