@@ -1,11 +1,14 @@
 /**
  * What the tiers send to the SDK, without a session. The agent tier gives candidate and baseline the same
  * plugins the same way, each from the revision EVAL_PLUGINS_DIR names, and loads no settings in either.
+ * Which tiers have a baseline, and what becomes of one that has none.
  * And what the row of a run says of the references of the skill it was given.
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -24,7 +27,7 @@ function revision(name: string, skills: string[]): string {
   writeFileSync(join(plugin, "agents", "lead.md"), "---\nname: lead\ntools: Read, Agent, Skill\n---\n\nLead.\n");
   for (const s of skills) {
     mkdirSync(join(plugin, "skills", s), { recursive: true });
-    writeFileSync(join(plugin, "skills", s, "SKILL.md"), `---\nname: ${s}\ndescription: ${s} of ${name}\n---\n\n# ${s}\n`);
+    writeFileSync(join(plugin, "skills", s, "SKILL.md"), `---\nname: ${s}\ndescription: ${s} of ${name}\n---\n\n# ${s}\n\nSkill ${s} of ${name}.\n`);
   }
   return join(root, name);
 }
@@ -109,24 +112,93 @@ test("EVAL_SKILL_LISTING=cli leaves the limit to the CLI, whatever the shell exp
   expect(full.options.env.SLASH_COMMAND_TOOL_CHAR_BUDGET).toBe("60000");
 });
 
-test.each(["skill", "agent", "retrieval", "workflow"])("eval:benchmark takes the %s tier exactly if EVAL_CONFIG changes its session", async (tier) => {
-  const plugins = revision("new", ["one"]);
-  const sent = async (config: string) => {
+describe("a baseline is a session without the definition, and only the skill and the agent tier have one", () => {
+  const NO_TOOLS = "You have NO tools available in this session"; // the harness says it to every session without tools, whatever the configuration
+  let plugins = "";
+  beforeEach(() => void (plugins = revision("canary-7f3a", ["one"])));
+
+  /** One session of a tier under this configuration: what reached the SDK, how often the workspace was asked for, and what came of it. */
+  async function session(tier: string, EVAL_CONFIG: string | undefined, more: Record<string, string> = {}) {
     vi.resetModules();
-    for (const [k, v] of Object.entries({ EVAL_QUIET: "1", EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG: config })) vi.stubEnv(k, v);
+    for (const [k, v] of Object.entries({ EVAL_QUIET: "1", EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG, ...more })) vi.stubEnv(k, v);
+    const workspace = vi.spyOn(await import("./workspace.js"), "evalWorkspace");
     const { skillTask, agentTask, workflowTask } = await import("./tasks.js");
     const { retrievalToolOptions } = await import("./config.js");
     query.mockClear();
-    if (tier === "skill") await skillTask("prompt", "one");
-    else if (tier === "agent") await agentTask("prompt", "helper");
-    else await workflowTask("prompt", tier === "retrieval" ? retrievalToolOptions() : {});
-    // Left out: paths, which are per process, and the hook, a function of each run.
-    const { cwd: _c, plugins: _p, env: _e, hooks: _h, ...rest } = query.mock.calls[0][0].options;
-    return JSON.stringify(rest);
-  };
-  const differs = (await sent("candidate")) !== (await sent("baseline"));
-  const { refusal } = await import("./records/benchmark.js");
-  expect(refusal([{ name: `${tier}:x > case`, file: "x.eval.ts" }]) === undefined).toBe(differs);
+    const task =
+      tier === "skill" ? skillTask("prompt", "one")
+      : tier === "agent" ? agentTask("prompt", "helper")
+      : workflowTask("prompt", tier === "retrieval" ? retrievalToolOptions() : {});
+    const ended = await task.then((result) => ({ result, error: undefined }), (error: Error) => ({ result: undefined, error }));
+    const calls = query.mock.calls.map(([{ prompt, options }]) => {
+      // Left out: paths, which are per process, and the hook, a function of each run.
+      const { cwd: _c, plugins: _p, env: _e, hooks: _h, systemPrompt, ...rest } = options;
+      return { system: (systemPrompt ?? "") as string, rest: { prompt, ...rest } };
+    });
+    return { ...ended, calls, workspaces: workspace.mock.calls.length };
+  }
+
+  test.each([
+    ["skill", "Skill one of canary-7f3a.", true],
+    ["agent", "Helper of canary-7f3a.", false],
+  ])("%s: the definition is there as candidate and gone as baseline, and nothing else differs", async (tier, definition, directive) => {
+    const [unset, candidate, baseline] = [await session(tier, undefined), await session(tier, "candidate"), await session(tier, "baseline")];
+    const all = [unset, candidate, baseline];
+    expect(all.map(({ calls }) => calls.length)).toEqual([1, 1, 1]);
+    expect(all.map(({ calls }) => JSON.stringify(calls).includes(definition))).toEqual([true, true, false]);
+    // So a system prompt of its own is no sign of a candidate, nor is its absence one of a baseline.
+    expect(all.map(({ calls }) => calls[0].system.includes(NO_TOOLS))).toEqual([directive, directive, directive]);
+    expect(baseline.calls[0].rest).toEqual(candidate.calls[0].rest);
+    expect(unset.calls).toEqual(candidate.calls);
+    expect(baseline.result).toMatchObject({ definitionLeftOut: true });
+    for (const { result } of [unset, candidate]) expect(result).not.toHaveProperty("definitionLeftOut");
+  });
+
+  test("skill through OpenRouter: the same, by the real client against a local server", async () => {
+    const asked: { messages: { role: string; content: string }[] }[] = [];
+    const server = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (d) => (raw += d));
+      req.on("end", () => {
+        asked.push(JSON.parse(raw));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }] }));
+      });
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    try {
+      const there = { EVAL_BACKEND: "openrouter", OPENROUTER_API_KEY: "stub", OPENROUTER_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+      const [candidate, baseline] = [await session("skill", "candidate", there), await session("skill", "baseline", there)];
+      expect([candidate.calls, baseline.calls, asked.length]).toEqual([[], [], 2]);
+      const [[with_, ...rest], [without, ...same]] = asked.map(({ messages }) => messages);
+      expect([with_, without].map(({ content }) => content.includes("Skill one of canary-7f3a."))).toEqual([true, false]);
+      expect([with_, without].map(({ content }) => content.includes(NO_TOOLS))).toEqual([true, true]);
+      expect(same).toEqual(rest);
+      expect({ ...asked[1], messages: [] }).toEqual({ ...asked[0], messages: [] });
+      expect(baseline.result).toMatchObject({ text: "ok", definitionLeftOut: true });
+      expect(candidate.result).not.toHaveProperty("definitionLeftOut");
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+  });
+
+  test.each(["retrieval", "workflow"])("%s: refused as baseline before anything happens, and otherwise a session that is none", async (tier) => {
+    for (const config of [undefined, "candidate"]) {
+      const { calls, result, workspaces } = await session(tier, config);
+      expect([calls.length, workspaces]).toEqual([1, 1]);
+      expect(result).not.toHaveProperty("definitionLeftOut");
+    }
+    const { calls, error, workspaces } = await session(tier, "baseline");
+    expect([error ? "refused" : "started", calls.length, workspaces]).toEqual(["refused", 0, 0]);
+    expect(error!.message).toMatch(/^EVAL_CONFIG=baseline: this session has no baseline, so it was not started\. .* Unset it, or select only tests that have one: -t "\^skill:" or -t "\^agent:"$/);
+  });
+
+  test.each(["skill", "agent", "retrieval", "workflow"])("eval:benchmark takes the %s tier exactly if a baseline of it starts", async (tier) => {
+    const { calls } = await session(tier, "baseline");
+    const { refusal } = await import("./records/benchmark.js");
+    expect(refusal([{ name: `${tier}:x > case`, file: "x.eval.ts" }]) === undefined).toBe(calls.length === 1);
+  });
 });
 
 describe("skill_ref_files on the row of a run", () => {

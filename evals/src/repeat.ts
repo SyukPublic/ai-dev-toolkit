@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GREEN, RED, DIM, RESET, rateColor } from "./ansi.js";
-import { ACTIVATION_FLOOR_FAIL_N, EVAL_ACTIVATION_MODEL, EVAL_CONFIG, REPEAT_WARN_SESSIONS } from "./config.js";
+import { ACTIVATION_FLOOR_FAIL_N, EVAL_ACTIVATION_MODEL, EVAL_CONFIG, IS_BASELINE, REPEAT_WARN_SESSIONS } from "./config.js";
 import { gitInfo } from "./git.js";
 import { SESSIONS_NOTE, runVitestOnce, testsToRun, type ListedTest } from "./run-vitest.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
@@ -33,6 +33,7 @@ import {
   perTier,
   rowsOf,
   tierOf,
+  withoutBaseline,
   withoutColours,
   type SeriesRun,
 } from "./records/completion.js";
@@ -118,6 +119,21 @@ function printTest(agg: NodeAggregate, times: number): void {
   console.log(statLine("duration", agg.metrics.durationMs));
   console.log(statLine("tok_out ", agg.metrics.outputTokens));
   if (times < 5) console.log(`      ${DIM}(n=${times}: stddev indicative only)${RESET}`);
+}
+
+/** Under EVAL_CONFIG=baseline a test that cannot leave the artifact out is refused here, and not one by one in runs that the others pay for. */
+function noBaseline(tests: ListedTest[]): string | undefined {
+  const without = IS_BASELINE ? withoutBaseline(tests) : [];
+  if (!without.length) return undefined;
+  return [
+    `  ${RED}Nothing was started: ${without.length} of ${tests.length} test(s) have no baseline, and EVAL_CONFIG=baseline asks for one.${RESET}`,
+    ...perTier(without),
+    "  Only the skill and the agent tier can leave the artifact out. Narrow the selection to these two, for example with one of",
+    '    -t "^skill:"   -t "^agent:"   -t "^(skill|agent):"',
+    // Each only where it helps: without the variable, a test that leaves no record is refused by the next check.
+    ...(without.some((t) => tierOf(t) !== undefined) ? ["  For retrieval or workflow, unset EVAL_CONFIG."] : []),
+    ...(without.some((t) => tierOf(t) === undefined) ? ["  A test of no known tier, or one that is no eval, is refused without the variable too: it is not known to leave a record."] : []),
+  ].join("\n");
 }
 
 /** Only the evals of a tier are known to leave a record, and without one there is nothing to say of a test. */
@@ -214,7 +230,8 @@ async function main(): Promise<void> {
   console.log(`\nRepeat: ${vitestArgs.map((a) => (a.includes(" ") ? JSON.stringify(a) : a)).join(" ")}`);
   const selected = testsToRun(vitestArgs);
   if (selected === undefined) return;
-  const refused = withoutRecord(selected) ?? noNameOfTheirOwn(selected);
+  // The baseline first: what withoutRecord() advises would lead straight to it.
+  const refused = noBaseline(selected) ?? withoutRecord(selected) ?? noNameOfTheirOwn(selected);
   if (refused) {
     console.error(refused);
     process.exitCode = 1;

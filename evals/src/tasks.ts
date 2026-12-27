@@ -25,7 +25,7 @@ import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
  * baseline, i.e. the raw model, used to measure the skill's lift.
  */
 export async function skillTask(prompt: string, skillName: string, opts: RunOptions = {}): Promise<Result> {
-  if (IS_BASELINE) return runContent(prompt, { ...opts, systemPrompt: undefined });
+  if (IS_BASELINE) return { ...(await runContent(prompt, { ...opts, systemPrompt: undefined })), definitionLeftOut: true };
   const { text, referenceFiles } = skillPayload(skillName);
   return { ...(await runContent(prompt, { ...opts, systemPrompt: text })), skillRefFiles: referenceFiles };
 }
@@ -51,7 +51,7 @@ export async function skillTask(prompt: string, skillName: string, opts: RunOpti
  * (src/runtime/run-subagent.ts). What either mode does not reproduce of a real run: evals/README.md, "Agent tier and a
  * real run".
  */
-export function agentTask(prompt: string, agentName: string, opts: RunOptions = {}) {
+export async function agentTask(prompt: string, agentName: string, opts: RunOptions = {}): Promise<Result> {
   const systemPrompt = IS_BASELINE ? undefined : agentContent(agentName);
   const allowedTools = agentTools(agentName);
   const { plugins, skills } = evalPlugins();
@@ -70,7 +70,7 @@ export function agentTask(prompt: string, agentName: string, opts: RunOptions = 
     // The CLI applies the rest, `opts.maxTurns` excepted: the clock takes its place (AGENT_TIME_LIMIT_MS).
     return runSubagent(prompt, agentName, { cwd: opts.cwd ?? evalWorkspace(), disallowedTools, skillListing: opts.skillListing });
   }
-  return runClaude(prompt, {
+  const result = await runClaude(prompt, {
     allowedTools,
     cwd: evalWorkspace(),
     ...opts,
@@ -79,13 +79,17 @@ export function agentTask(prompt: string, agentName: string, opts: RunOptions = 
     skills: { source: "plugins", expected: skills },
     disallowedTools,
   });
+  return IS_BASELINE ? { ...result, definitionLeftOut: true } : result;
 }
 
 /**
  * Run a prompt against the assembled on-disk harness (workspace CLAUDE.md + the plugins' skills
  * and agents loaded as project assets). Use for workflow-level evals: skill activation, subagent
- * dispatch, CLAUDE.md routing. Ignores EVAL_CONFIG — the workflow tier has its own
- * control-vs-treatment design.
+ * dispatch, CLAUDE.md routing.
+ *
+ * It has no baseline: no definition is injected here, so EVAL_CONFIG=baseline has nothing to leave out, and the session would be
+ * an ordinary one under a wrong name. So it is refused before anything else happens. A run without the project is the control of
+ * a contrast case, which has nothing to do with that variable.
  *
  * Safety: keep allowedTools a read-only allow-list (no Bash/Write/Edit) — a fresh session
  * with bypassPermissions could otherwise take real actions.
@@ -96,7 +100,13 @@ export function agentTask(prompt: string, agentName: string, opts: RunOptions = 
  * spawning — before the union it passed a filtered allow-list, the filter did nothing, and a
  * dispatched subagent's own preloaded skills showed up in the PARENT trace as a false activation.
  */
-export function workflowTask(prompt: string, opts: RunOptions = {}) {
+export async function workflowTask(prompt: string, opts: RunOptions = {}): Promise<Result> {
+  if (IS_BASELINE) {
+    throw new Error(
+      "EVAL_CONFIG=baseline: this session has no baseline, so it was not started. It runs with the plugins on disk, and the variable" +
+        ' takes none of them away. Unset it, or select only tests that have one: -t "^skill:" or -t "^agent:"',
+    );
+  }
   const cwd = opts.cwd ?? evalWorkspace();
   return runClaude(prompt, {
     allowedTools: WORKFLOW_ALLOWED_TOOLS,

@@ -12,7 +12,7 @@
  *              offered the tool.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,9 @@ import { runClaude, type Result } from "./run-claude.js";
 import { LISTING_BUDGET_ENV, checkListing } from "./skill-listing.js";
 import { skillEngaged } from "./skill-trace.js";
 import { startStubApi, type StubApi } from "./stub-api.js";
+
+// Before the imports below are loaded, and config.ts with them: the workflow tier refuses EVAL_CONFIG=baseline, which the shell may export.
+vi.hoisted(() => void delete process.env.EVAL_CONFIG);
 
 // Under openrouter env.ts points every session at that service, so there is no stub to talk to.
 const local = describe.skipIf(process.env.EVAL_BACKEND === "openrouter");

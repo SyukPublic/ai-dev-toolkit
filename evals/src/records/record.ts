@@ -11,7 +11,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
-import { EVAL_CONFIG, EVAL_JUDGE_MODEL, EVAL_SKILL_REFS } from "../config.js";
+import { EVAL_CONFIG, EVAL_JUDGE_MODEL, EVAL_SKILL_REFS, IS_BASELINE } from "../config.js";
 import { RESULTS_DIR } from "../artifacts/paths.js";
 import { gitInfo } from "../git.js";
 import { HISTORY_ENV, currentInvocationId, currentRunId } from "../run-id.js";
@@ -94,6 +94,13 @@ export const ownRecords = (body: () => Promise<void>): Promise<void> => {
   });
 };
 
+/** The keys that `record()` refuses in `extra`, whatever their value, and why. Only of `extra` itself: its values are the caller's. */
+const RESERVED = {
+  config: '"config" belongs to the harness and cannot be passed in extra.',
+  definitionLeftOut: '"definitionLeftOut" is internal to the harness and in no row, so it cannot be passed in extra. Pass the fields you need, not a whole result.',
+  toJSON: 'a "toJSON" in extra would speak for the whole row, whose other fields would be lost. Pass the fields themselves.',
+};
+
 export interface RecordData {
   result: Result;
   verdict?: Verdict;
@@ -110,7 +117,8 @@ export interface RecordData {
   judgeError?: string;
   /** Sessions the judge took for this case. */
   judgeCalls?: number;
-  extra?: Record<string, unknown>;
+  /** More fields for the row, but for those that `record()` refuses. */
+  extra?: Record<string, unknown> & { [key in keyof typeof RESERVED]?: never };
 }
 
 /**
@@ -136,9 +144,22 @@ export function deriveOutcome(data: RecordData): boolean {
  * Append a record for the currently-running test. Call from a `finally` so it fires even when
  * the assertions that follow it throw — that is what keeps a failing configuration's series
  * from being silently empty.
+ *
+ * What it refuses leaves nothing: no row, no reply file, no word on the test it is of. That is an `extra` with a reserved key, and
+ * a row that would say `baseline` of a session that was not started as one.
  */
 export function record(label: string, data: RecordData): void {
   const { result, verdict, grounded, threshold, judgeError, judgeCalls, extra } = data;
+  // By the key and not by its value: the type allows an explicit `undefined`, which would leave the row without its `config`.
+  for (const [key, why] of Object.entries(RESERVED)) {
+    if (Object.hasOwn(extra ?? {}, key)) throw new Error(`record(): ${why} Nothing was recorded.`);
+  }
+  if (IS_BASELINE && !result.definitionLeftOut) {
+    throw new Error(
+      "EVAL_CONFIG=baseline: the session of this record was not started as a baseline, so nothing was recorded. The session itself" +
+        " has already run. Unset EVAL_CONFIG for this test.",
+    );
+  }
   const { agentRun, measurementError } = result;
   const measured = measurementError === undefined;
   const own = owner.getStore();

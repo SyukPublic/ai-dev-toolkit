@@ -1,7 +1,7 @@
 /**
  * No series without a count: eval:repeat and eval:benchmark start nothing when nobody can say how many tests they are about to
- * run. And no benchmark of a test that has no baseline, no series of one that leaves no record, nor any of the two that ends as if it
- * had measured what it did not. Both are run as they are, with list-fixture/fake-vitest.mjs in the place of Vitest, and a few times with the
+ * run. And no benchmark and no baseline series of a test that has no baseline, no series of one that leaves no record, nor any of the
+ * two that ends as if it had measured what it did not. Both are run as they are, with list-fixture/fake-vitest.mjs in the place of Vitest, and a few times with the
  * real one, which list-fixture/only-list.mjs lets count tests and do nothing else. No model.
  */
 
@@ -32,9 +32,11 @@ afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-/** `there`: files that are in the results before, by their names. `outside`: the environment that the tests were started in. */
-async function series(tool: string, args: string[], more: Record<string, string>, preload: string[] = [], times = ["-n", "2"], there: Record<string, string> = {}, outside = process.env) {
-  const dir = mkdtempSync(join(base, "series-"));
+/**
+ * `there`: files that are in the results before, by their names. `outside`: the environment that the tests were started in. `dir`: the
+ * folder of an earlier one, whose results and commands are then there too.
+ */
+async function series(tool: string, args: string[], more: Record<string, string>, preload: string[] = [], times = ["-n", "2"], there: Record<string, string> = {}, outside = process.env, dir = mkdtempSync(join(base, "series-"))) {
   const started = join(dir, "started.txt");
   const results = join(dir, "results");
   if (Object.keys(there).length) mkdirSync(results);
@@ -53,6 +55,7 @@ async function series(tool: string, args: string[], more: Record<string, string>
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (d) => (said += d));
   const code = await new Promise((done) => child.on("close", done));
   return {
+    dir,
     code,
     said: said.replace(/\x1b\[[0-9;]*m/g, ""),
     /** The commands Vitest was started with, the real one or the other. */
@@ -183,6 +186,9 @@ describe("the tiers a series may hold", () => {
     expect(said).toContain("Nothing was started");
     expect(said).toMatch(reason);
     expect(said).toContain('-t "^skill:"');
+    // eval:repeat refuses these tests as well while the variable is set, and takes no others but these two tiers.
+    expect(said).toContain("\n  No other test has a baseline. Narrow the selection to these two, for example with one of\n");
+    expect(said).toContain("\n  For retrieval or workflow, unset EVAL_CONFIG and use eval:repeat.\n");
     expect({ code, started, results }).toEqual({ code: 1, started: ["list"], results: [] });
   });
 
@@ -227,6 +233,50 @@ describe("the tiers a series may hold", () => {
     expect(said).toMatch(/Nothing was started: .* not known to leave a record/);
     expect(said).toMatch(reason);
     expect({ code, started, results }).toEqual({ code: 1, started: ["list"], results: [] });
+  });
+
+  const labelled = (names: (string | ListedTest)[], env: Record<string, string>, args = ["-n", "2", "--label", "baseline"], dir?: string) =>
+    series(TOOLS["eval:repeat"], [PATTERN], { LIST: JSON.stringify({ out: listed(names) }), RUNS: JSON.stringify(ALL_PASS), ...env }, [FAKE], args, {}, process.env, dir);
+  const UNSET = "For retrieval or workflow, unset EVAL_CONFIG.";
+  const NO_RECORD = "is refused without the variable too: it is not known to leave a record.";
+
+  test.concurrent.each<[string, (string | ListedTest)[], RegExp, string[]]>([
+    ["retrieval only", [RETRIEVAL], /: 1 of 1 test[^]*retrieval +1  x\.eval\.ts/, [UNSET]],
+    ["workflow only", [WORKFLOW], /: 1 of 1 test[^]*workflow +1 /, [UNSET]],
+    ["30 that have one, and last in the list one that has none", [...Array.from({ length: 29 }, (_, i) => `${SKILL} ${i}`), AGENT, WORKFLOW], /: 1 of 31 test[^]*workflow +1 /, [UNSET]],
+    ["all four tiers", [SKILL, AGENT, RETRIEVAL, WORKFLOW], /: 2 of 4 test[^]*retrieval +1 [^]*workflow +1 /, [UNSET]],
+    ["a tier that is not known", ["other:x > case"], /: 1 of 1 test[^]*no known tier +1 /, [NO_RECORD]],
+    ["a unit test in a suite like the skill tier", [SKILL, unitTest("skill:x > y")], /: 1 of 2 test[^]*not an eval +1  a\.test\.ts/, [NO_RECORD]],
+    ["a tier without a baseline and no tier", [SKILL, WORKFLOW, "alone"], /: 2 of 3 test[^]*workflow +1 [^]*no known tier +1 /, [UNSET, NO_RECORD]],
+  ])("eval:repeat as baseline, %s: refused as a whole, before the first run", async (_, names, reason, advice) => {
+    const { code, said, started, results } = await labelled(names, { EVAL_CONFIG: "baseline" });
+    expect(said).toMatch(/Nothing was started: \d+ of \d+ test\(s\) have no baseline, and EVAL_CONFIG=baseline asks for one\./);
+    expect(said).toMatch(reason);
+    expect(said).toContain('-t "^skill:"   -t "^agent:"   -t "^(skill|agent):"');
+    // To unset it is advised where that helps, and nowhere else.
+    expect([UNSET, NO_RECORD].filter((line) => said.includes(line))).toEqual(advice);
+    expect({ code, started, results }).toEqual({ code: 1, started: ["list"], results: [] });
+  });
+
+  test.concurrent("eval:repeat as baseline: the refusal leaves the label free, and tests that have one are run and saved under it", async () => {
+    const refused = await labelled([SKILL, WORKFLOW], { EVAL_CONFIG: "baseline" });
+    expect({ code: refused.code, results: refused.results }).toEqual({ code: 1, results: [] });
+    const { code, said, started, results, read } = await labelled([SKILL, AGENT], { EVAL_CONFIG: "baseline" }, undefined, refused.dir);
+    expect({ code, started, results: results.sort() }, said).toEqual({ code: 0, started: ["list", "list", "run", "run"], results: ["records.jsonl", "repeat-baseline.json"] });
+    expect(JSON.parse(read("repeat-baseline.json"))).toMatchObject({ exit_code: 0, completion: { status: "complete" } });
+    expect(new Set(read("records.jsonl").trim().split("\n").map((l) => JSON.parse(l).config))).toEqual(new Set(["baseline"]));
+  });
+
+  // The name of a file, which chooses no configuration.
+  test.concurrent.each<[string, Record<string, string>]>([["not set", {}], ["candidate", { EVAL_CONFIG: "candidate" }]])("eval:repeat --label baseline with EVAL_CONFIG %s: every tier runs", async (_, env) => {
+    const { code, said, started, results } = await labelled([SKILL, AGENT, RETRIEVAL, WORKFLOW], env);
+    expect({ code, started, results: results.sort() }, said).toEqual({ code: 0, started: ["list", "run", "run"], results: ["records.jsonl", "repeat-baseline.json"] });
+  });
+
+  test.concurrent("eval:repeat as baseline, and nothing matches: an empty selection like any other", async () => {
+    const { code, said, started, results } = await labelled([], { EVAL_CONFIG: "baseline" });
+    expect(said).toContain("No test matches these arguments");
+    expect({ code, started, results }).toEqual({ code: 0, started: ["list"], results: [] });
   });
 
   // The suites themselves, by the real `vitest list`. If they are not refused, their runs are stopped by only-list.mjs, and this fails.

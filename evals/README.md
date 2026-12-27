@@ -398,9 +398,28 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
   because a file does not load, the command prints the reason, starts nothing and ends with exit code 1. If nothing matches, it
   says so and starts nothing. The number is one of tests. How many sessions they open shows only when they run: a unit
   test opens none, a judged case more than one.
-- **`eval:benchmark` takes tests of the skill and the agent tier only.** They alone leave the artifact out under
-  `EVAL_CONFIG=baseline`. For any other test both configurations would be the same runs, and the lift chance. The command goes by
-  the outermost suite of each selected test in an `*.eval.ts` file, `skill:<name>` or `agent:<name>`. If the selection holds
+- **Only the skill and the agent tier have a baseline.** Their sessions get the artifact in the system prompt, and
+  `EVAL_CONFIG=baseline` leaves it out. Any other session runs with the plugins on disk, where the variable takes nothing away.
+  So under `baseline` the harness refuses such a test instead of recording it under a wrong name, and does so before its session
+  where it can:
+
+  | | The name of a test shows that it has no baseline | The name does not show it: a workflow session in a suite `skill:…` |
+  |---|---|---|
+  | `eval:repeat` | nothing is started, exit code 1, the label stays free | the series starts, and this test fails without a session or a record. `INCOMPLETE` if at least one other test has a counted rate, or else `NO RESULT`. The label is taken once the series is saved |
+  | `vitest run` | a retrieval or workflow test, or a probe of `sandbox-write.eval.ts`, fails without a session or a record, exit code 1. The skill and agent tests of the selection run all the same | the same |
+
+  So `eval:repeat -n 1` stops a mixed selection before it costs anything, but only one whose names show it. To go on, narrow the
+  selection as below or unset the variable. For `eval:repeat` the latter helps with retrieval and workflow tests only, since it
+  takes no others. A refused probe of `sandbox-write.eval.ts` says nothing about the sandbox. The other safety suite,
+  `memory-isolation.eval.ts`, starts its sessions itself and leaves no record: run directly, it works under `baseline` as without
+  it. `--label baseline` only names a file and chooses no configuration.
+- **A record has the configuration of its process and no other.** `record()` refuses `config` in `extra`, whatever its value.
+  It refuses two more keys there: `toJSON`, which would replace the whole row in the ledger, and `definitionLeftOut`, an
+  internal mark.
+  Under `baseline` it also refuses the record of any session that `skillTask` or `agentTask` did not start, for example of a test
+  that calls `runClaude()` itself. Such a session has run by then and may have cost something.
+- **`eval:benchmark` takes tests of the skill and the agent tier only**, because no other has a baseline. The command goes by the
+  outermost suite of each selected test in an `*.eval.ts` file, `skill:<name>` or `agent:<name>`. If the selection holds
   anything else (retrieval, workflow, a test without a known tier, a unit test), it starts nothing, says what it found and ends
   with exit code 1. It never leaves tests out by itself. The suites of a skill hold several tiers, so a path alone is not enough
   there: add `-t "^skill:"`. `-t "^agent:"` and `-t "^(skill|agent):"` work the same way, and so does any other filter that
@@ -408,14 +427,16 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
   through `pnpm.ps1`. Where PowerShell starts `pnpm.cmd`, `-t "^(skill|agent):"` ends with an error of cmd at the `|`, and
   nothing starts.
 
-- **`eval:repeat` takes the evals of all four tiers, and nothing else.** It goes by the records of its tests, and only an
-  `*.eval.ts` test in an outermost suite `skill:<name>`, `agent:<name>`, `retrieval:<name>` or `workflow:<name>` is known to leave
-  one. If the selection holds anything else (a unit test, one of the two safety suites, an unknown tier), it starts nothing, says
-  what it found and ends with exit code 1. Run such tests with `pnpm vitest run`.
+- **`eval:repeat` takes the evals of all four tiers, and nothing else.** Under `EVAL_CONFIG=baseline` it takes only those that
+  the list shows as skill or agent (above). It goes by the records of its tests, and only an `*.eval.ts` test in an outermost
+  suite `skill:<name>`, `agent:<name>`, `retrieval:<name>` or `workflow:<name>` is known to leave one. If the selection holds
+  anything else (a unit test, one of the two safety suites, an unknown tier), it starts nothing, says what it found and ends
+  with exit code 1. Run such tests with `pnpm vitest run`.
 
-`src/vitest-list.test.ts` compares the list of everything with what the files register when they are loaded without Vitest,
-`src/run-vitest.test.ts` checks that no series starts without a count, no benchmark with a test that has no baseline, and no
-`eval:repeat` with one that leaves no record. No model in either.
+`src/vitest-list.test.ts` compares the list of everything with what the files register when they are loaded without Vitest.
+`src/run-vitest.test.ts` checks that `eval:repeat` and `eval:benchmark` count the selected tests before running them and reject
+a selection if the list shows an unsupported tier. `src/tasks.test.ts` checks the baseline request, and
+`src/records/record.test.ts` checks which records are refused. None of these tests needs a model.
 
 ### When a benchmark is complete
 
@@ -477,11 +498,11 @@ and `src/ledgers.test.ts` one benchmark with the real vitest in which a test die
 | Did the tests pass? | the rates. PASS and FAIL never change the exit code, nor does vitest's own | |
 
 If nothing was started, the exit code is 0 for a pattern that matches nothing and 1 for everything else: a list that failed, a
-test that leaves no record, two tests of one full name, a label that is taken, or a wrong value. `-n`, `EVAL_REPEAT_MAX` and
-`EVAL_ACTIVATION_FAIL_N` take a whole number in digits, 1 or more: no sign, space, point or exponent, and no leading zero. `-n` (or
-`--times`, which is the same setting) and `--label` can each be given only once, whatever the values. All of this is checked
-before the first session. So what stands after `eval:repeat … &&` runs after a complete series, and also after
-an empty selection, which is 0 as well and saves nothing.
+test that leaves no record, under `EVAL_CONFIG=baseline` a test that has no baseline, two tests of one full name, a label that
+is taken, or a wrong value. `-n`, `EVAL_REPEAT_MAX` and `EVAL_ACTIVATION_FAIL_N` take a whole number in digits, 1 or more: no
+sign, space, point or exponent, and no leading zero. `-n` (or `--times`, which is the same setting) and `--label` can each be
+given only once, whatever the values. All of this is checked before the first session. So what stands after
+`eval:repeat … &&` runs after a complete series, and also after an empty selection, which is 0 as well and saves nothing.
 
 - **The rules are those of the benchmark** (above): tests are held against the list by their full name in each vitest
   process, `--retry` makes up for no other test, a run that cannot be started is a run without records and the others go
@@ -523,7 +544,7 @@ dies. No model in any.
 | `EVAL_ACTIVATION_MODEL` | `claude-sonnet-5` | model for activation cases only (see below); an explicit `EVAL_MODEL` replaces this default |
 | `EVAL_JUDGE_MODEL` | `claude-sonnet-5` | judge (stronger family to soften self-preference) |
 | `EVAL_MAX_TURNS` | `8` | default turn cap per session |
-| `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark). Only the skill and the agent tier read it |
+| `EVAL_CONFIG` | `candidate` | `baseline` = don't inject the artifact (benchmark). Works for the skill and the agent tier; a test of any other is refused ([why](#what-a-pattern-selects)) |
 | `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases. Recorded as `skill_refs`, beside the number of these files, `skill_ref_files` ([what compare makes of it](#reading-activation-results)) |
 | `EVAL_SKILL_LISTING` | `full` | room for the list of skills: `full` fits every description, `cli` leaves the CLI's own limit (see *The skill list of a session*) |
 | `EVAL_PLUGINS_DIR` | `../plugins` | another revision of the plugins to put under test |

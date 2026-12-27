@@ -74,6 +74,12 @@ export interface Result extends SkillUse {
   skillListing?: ListingCheck & { mode: SkillListingMode };
   /** Set by the skill tier when it injected a skill: how many reference files that skill has (SkillPayload). */
   skillRefFiles?: number;
+  /**
+   * The session was started as a baseline: `skillTask` or `agentTask` left the definition of its artifact out of the system
+   * prompt, as EVAL_CONFIG=baseline asks. Nobody else sets it, and `record()` takes no baseline row without it. It is in no
+   * row, and does not say that an agent could not be reached through the plugins.
+   */
+  definitionLeftOut?: true;
   /** The CLI's id of the session, which names its transcript. */
   sessionId?: string;
   cliVersion?: string;
