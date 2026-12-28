@@ -17,7 +17,20 @@ import { runClaude, type Result, type RunOptions } from "./runtime/run-claude.js
 import { runSubagent } from "./runtime/run-subagent.js";
 import { runContent } from "./runtime/dispatch.js";
 import { skillPayload, agentContent, agentTools } from "./artifacts/load.js";
-import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
+import { confirmDefinition, evalPlugins, evalWorkspace, settleDefinition, workspaceSkills } from "./workspace.js";
+
+/** `agentTask` makes the working folder itself, so a caller names a host project and never a folder. */
+export type AgentOptions = Omit<RunOptions, "cwd"> & {
+  cwd?: never;
+  /** Absolute path of the project to run in, instead of `workspace-template/`. */
+  hostProject?: string;
+};
+
+/** A session that would not run in the host project a case names must not run at all: it would be judged on another project. */
+function refuseHostProject(opts: object): void {
+  const { hostProject } = opts as { hostProject?: unknown };
+  if (hostProject !== undefined) throw new Error(`only a case of the agent tier can name a hostProject, so the session was not started: ${hostProject}`);
+}
 
 /**
  * Run a prompt with a skill's content injected (the 'candidate' condition). Under
@@ -25,6 +38,7 @@ import { evalPlugins, evalWorkspace, workspaceSkills } from "./workspace.js";
  * baseline, i.e. the raw model, used to measure the skill's lift.
  */
 export async function skillTask(prompt: string, skillName: string, opts: RunOptions = {}): Promise<Result> {
+  refuseHostProject(opts);
   if (IS_BASELINE) return { ...(await runContent(prompt, { ...opts, systemPrompt: undefined })), definitionLeftOut: true };
   const { text, referenceFiles } = skillPayload(skillName);
   return { ...(await runContent(prompt, { ...opts, systemPrompt: text })), skillRefFiles: referenceFiles };
@@ -41,20 +55,32 @@ export async function skillTask(prompt: string, skillName: string, opts: RunOpti
  * (docs/architecture.md) and the paved-path skills it consults are on disk — the way production
  * does. Both conditions (candidate + baseline) get the same tools so the measured lift stays fair.
  *
+ * And neither has the agent under test in the two copies made for the session: its definition is not in the plugins and not in the
+ * workspace (src/workspace.ts), so the session cannot start it from there or read its file there. A baseline that could would be
+ * judged on what the artifact wrote. Other agents, all skills and the delegation a case allows stay.
+ *
  * The plugins are loaded as plugins, from a throwaway copy and in both conditions alike, so the Skill tool
  * knows `engineering-paved-path:security`, the name the definitions use, and `security`. The session still
  * loads no settings and no CLAUDE.md. Until 2026-12-24 it had no plugin skill at all and every call answered
  * `Unknown skill`; records made since carry `skill_source: "plugins"` and never pool with the older ones.
  *
  * All of this is the default mode. Under EVAL_AGENT_RUN=subagent the CLI starts the agent itself, with the model, effort
- * and `skills:` it declares, from the same workspace, with the same plugins and the same tools blocked
- * (src/runtime/run-subagent.ts). What either mode does not reproduce of a real run: evals/README.md, "Agent tier and a
- * real run".
+ * and `skills:` it declares, with the same tools blocked, from a workspace and with plugins that are complete, because it has to
+ * find the agent there (src/runtime/run-subagent.ts). What either mode does not reproduce of a real run: evals/README.md,
+ * "Agent tier and a real run".
  */
-export async function agentTask(prompt: string, agentName: string, opts: RunOptions = {}): Promise<Result> {
+export async function agentTask(prompt: string, agentName: string, options: AgentOptions = {}): Promise<Result> {
+  // The key and not its value: `cwd: undefined` would have led the session to the repository, where every definition is. And asked of
+  // what the caller passed: the rest below has only the keys that can be enumerated.
+  if ("cwd" in options) throw new Error("agentTask prepares the working folder itself; name a hostProject instead");
+  const { hostProject, ...opts } = options;
+  const without = EVAL_AGENT_RUN === "injected" ? agentName : undefined;
+  settleDefinition(without); // before the definition is read, in either mode
   const systemPrompt = IS_BASELINE ? undefined : agentContent(agentName);
   const allowedTools = agentTools(agentName);
-  const { plugins, skills } = evalPlugins();
+  const { plugins, skills } = evalPlugins(without);
+  confirmDefinition(agentName); // after it was read: these copies may be older
+  const cwd = evalWorkspace(hostProject, without);
   // Stripping mutating tools from the DECLARED list is not a guard on its own: bypassPermissions
   // ignores allowedTools (same reason workflowTask carries a blocklist). `implementer` declares
   // Write/Edit/Bash and its entire purpose is to use them, so without this an implementer eval
@@ -68,12 +94,12 @@ export async function agentTask(prompt: string, agentName: string, opts: RunOpti
   const disallowedTools = [...new Set([...MUTATING_TOOLS, ...(spawns ? [] : SPAWN_TOOLS), ...(opts.disallowedTools ?? [])])];
   if (EVAL_AGENT_RUN === "subagent") {
     // The CLI applies the rest, `opts.maxTurns` excepted: the clock takes its place (AGENT_TIME_LIMIT_MS).
-    return runSubagent(prompt, agentName, { cwd: opts.cwd ?? evalWorkspace(), disallowedTools, skillListing: opts.skillListing });
+    return runSubagent(prompt, agentName, { cwd, disallowedTools, skillListing: opts.skillListing });
   }
   const result = await runClaude(prompt, {
     allowedTools,
-    cwd: evalWorkspace(),
     ...opts,
+    cwd,
     systemPrompt,
     plugins,
     skills: { source: "plugins", expected: skills },
@@ -107,6 +133,7 @@ export async function workflowTask(prompt: string, opts: RunOptions = {}): Promi
         ' takes none of them away. Unset it, or select only tests that have one: -t "^skill:" or -t "^agent:"',
     );
   }
+  refuseHostProject(opts);
   const cwd = opts.cwd ?? evalWorkspace();
   return runClaude(prompt, {
     allowedTools: WORKFLOW_ALLOWED_TOOLS,

@@ -10,9 +10,9 @@ export default defineConfig({
     globalSetup: ["./src/global-setup.ts"],
     // *.eval.ts = model-backed evals; src/**/*.test.ts = the pure stats unit tests.
     include: ["**/*.eval.ts", "src/**/*.test.ts"],
-    // *-fixture: suites that src/ledgers.test.ts, src/temp-root.test.ts and src/vitest-list.test.ts run in processes of
-    // their own.
-    exclude: ["**/node_modules/**", "workspace-template/**", "src/ledger-fixture/**", "src/temp-fixture/**", "src/list-fixture/**"],
+    // *-fixture: suites that src/ledgers.test.ts, src/temp-root.test.ts, src/vitest-list.test.ts and src/workspace.test.ts run in
+    // processes of their own.
+    exclude: ["**/node_modules/**", "workspace-template/**", "src/ledger-fixture/**", "src/temp-fixture/**", "src/list-fixture/**", "src/host-fixture/**"],
     // Real Claude sessions (and a subagent dispatch) are slow — give them room. 480s, not 240s:
     // a dispatch case runs a FULL nested architecture-reviewer session inside the main one, and
     // with a mandatory Gate verdict + full evidence-gathering that nested session alone can run

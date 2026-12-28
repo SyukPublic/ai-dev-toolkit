@@ -42,14 +42,20 @@ In this repo the assets are **plugin payloads** (`plugins/<plugin>/skills/<name>
   bare name out of the plugin catalog — `src/artifacts/paths.ts` scans
   `plugins/*/skills/<name>` and `plugins/*/agents/<name>.md`.
 - **Tool tiers** (`agentTask` cwd, `workflowTask`): `src/workspace.ts` assembles a throwaway
-  temp project once per process — it copies `workspace-template/` (a small neutral host
+  temp project — it copies `workspace-template/` (a small neutral host
   project: `CLAUDE.md` with a "Read when" routing table, `docs/` with documented layer
   contracts, a stub `server/` module) and then copies **every** plugin's skills and agents
   into the workspace's `.claude/`. Sessions run with `cwd` = that workspace; `workflowTask` loads it as
   a project (`settingSources: ["project"]`), `agentTask` loads no settings and gets the skills by loading
-  every plugin **as a plugin**, from a second throwaway copy (`evalPlugins()`). An agent case that needs documents the shared template should
-  not carry (decision records, an imported specification) names a host project of its own with
-  `hostProject: fixturePath(import.meta.url)("<directory>")`; it replaces the template for that case.
+  every plugin **as a plugin**, from a second throwaway copy (`evalPlugins()`). In the default mode of the agent tier
+  both copies are made without one file, the definition of the agent under test (*Agent tier and a real run*).
+  Within a process a copy is made once and used again: that of the plugins for each agent that is left out, that of the
+  project for each pair of host project and agent left out. "No agent left out" counts as one more.
+  An agent case that needs documents the shared template should not carry (decision records, an imported specification)
+  names a host project of its own with
+  `hostProject: fixturePath(import.meta.url)("<directory>")`; it replaces the template for that case. Only agent cases
+  have this field: a skill or retrieval case with one is refused before the session. Whatever the tier and the mode, a host
+  project that is a link, or has one in its `.claude/`, is refused as well: the harness writes into the copy of that folder.
 
 Note on namespacing: installed as plugins, these skills are invoked namespaced
 (`engineering-paved-path:security`). In the workflow and retrieval tiers they run as **plain project
@@ -86,10 +92,21 @@ not save a version of a plugin that was never committed, and the copy may be the
 1. run with `EVAL_KEEP_TEMP=1`, which prints the folder;
 2. copy `marketplace-eval-plugins-*` and `marketplace-eval-ws-*` with their `.json` files from it to a place outside the
    temp folder, together with the `run_id` of the rows. Do it soon, some systems empty the temp folder by themselves;
-3. remove the folder by hand.
+3. in the default mode of the agent tier, save the definition of the agent under test as well, from where the plugins under
+   test are (`EVAL_PLUGINS_DIR`, if it was set): it is in neither copy;
+4. remove the folder by hand.
 
 `plugins_digest` is taken from the files as they are on disk, line endings included, so a checkout of the same commit on
-another machine can have another one.
+another machine can have another one. It is taken once per process, before a session of the agent tier reads anything. If the
+plugins change while a run goes on:
+
+- a copy that is made later is compared with the digest and refused, and so is every session of an agent whose own definition has
+  changed or is in another place. The error says `changed`; run again, and the new run measures the new state;
+- a change of another file is not looked for while the copies are ready. It does not reach the sessions, which go on with the state
+  of the digest;
+- under `EVAL_AGENT_RUN=subagent` a definition that is a link to a file is not in the digest, and a change behind it is not noticed.
+  The default mode refuses such an agent;
+- the skill tier has no copies. It reads the skill from the source for each session, and nothing compares that with the digest.
 
 ### Another revision of the plugins
 
@@ -175,6 +192,7 @@ with CLI 2.1.211 and the stub, by comparing what is sent:
 | Model | `EVAL_MODEL` (haiku by default) | the declared one, under a pinned full ID | the declared one, by the aliases of the user's CLI |
 | Effort | `EVAL_EFFORT`, unset by default | the declared one; `medium` where none is declared | the declared one, or the session's |
 | Skills in the definition's `skills:` | **not loaded**; the agent has to call them | their full text is in the context from the start | the same |
+| The agent itself, as one that can be started | not in the plugins, and its file is not in the workspace | in both, because the CLI has to find it | in the plugins |
 | Other plugin skills | on demand, by full or bare name | on demand | on demand |
 | Project `CLAUDE.md` | not loaded | not loaded | loaded |
 | Tools | mutating ones blocked, and `Agent` unless the definition declares it; other undeclared ones (`WebSearch`) are there, because an allow-list is inert under `bypassPermissions` | the declared ones without the mutating ones | exactly the declared ones, `Write`, `Edit` and `Bash` included |
@@ -184,6 +202,32 @@ with CLI 2.1.211 and the stub, by comparing what is sent:
 
 So in the default mode a red can come from guidance the real agent has preloaded, and in neither a green says anything
 about edits, builds or commands it would run. The two modes never share a rate and never compare.
+
+**In the default mode the agent under test is in neither copy.** The harness leaves its definition out of the two copies it makes
+for a session, the plugins and the workspace, for candidate and baseline alike. The candidate has the text in its system
+prompt, the baseline has not. A session that could start the agent, or read its file, would get what the baseline is meant to
+lack. Other agents, all skills and the delegation a case allows stay. This is no sandbox: the internet, other folders of the
+machine and texts that repeat the definition are not covered. A case cannot choose its working folder, it names a `hostProject`.
+One with a definition of its own for the agent under test (`.claude/agents/<name>.md`) is refused before the session.
+
+Three fields that say less than they seem to:
+
+| Field | Says | Does not say |
+|---|---|---|
+| `plugins_digest` | which plugins the copies were made *from*, the definition that was left out included | what was loaded: in the default mode one file less |
+| `skill_listing_id` | which list of *skills* the session was shown | anything about agents |
+| `definitionLeftOut` (in the code, in no row) | the session was started as a baseline | that the definition is in no copy; that holds for the candidate too |
+
+Before this rule (end of December 2026) both copies were complete, and **no tool tells the older rows from the newer ones**: a
+rate, `eval:compare` and `eval:delta` can take them together where all else agrees. 16 injected candidates of that time had the
+plugins (four each of `architecture-reviewer`, `dataplane-reviewer`, `implementer` and `test-writer`). For a statement about a
+cause compare only rows of one version of the harness; a benchmark does so by itself. `git_sha` can place a row only if `dirty`
+is `false` and the value is not `unknown`, which means that git gave no answer and comes with `dirty: false` too. The commit
+then says where the row is from, but not that the change was never taken back.
+
+`src/workspace.test.ts` checks both folders for every agent and host project and everything that is refused, also in a later
+session of the same process, `src/tasks.test.ts` that candidate and baseline differ in the system prompt alone, and
+`src/runtime/own-definition.test.ts` with the real CLI against a stub that the agent under test does not start. No model in any.
 
 A run under `subagent` is **confirmed, or it is no measurement** (`src/runtime/run-subagent.ts`):
 
@@ -399,9 +443,10 @@ set: a test skipped by a condition is not in it, nor are the neighbours of a `te
   says so and starts nothing. The number is one of tests. How many sessions they open shows only when they run: a unit
   test opens none, a judged case more than one.
 - **Only the skill and the agent tier have a baseline.** Their sessions get the artifact in the system prompt, and
-  `EVAL_CONFIG=baseline` leaves it out. Any other session runs with the plugins on disk, where the variable takes nothing away.
-  So under `baseline` the harness refuses such a test instead of recording it under a wrong name, and does so before its session
-  where it can:
+  `EVAL_CONFIG=baseline` leaves it out. What is left is no bare model: for a skill a session without tools and without the
+  skill's text, for an agent one with the same tools, skills and other agents as its candidate. Any other session runs with the
+  plugins on disk, where the variable takes nothing away. So under `baseline` the harness refuses such a test instead of
+  recording it under a wrong name, and does so before its session where it can:
 
   | | The name of a test shows that it has no baseline | The name does not show it: a workflow session in a suite `skill:…` |
   |---|---|---|

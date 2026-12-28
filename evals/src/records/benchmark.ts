@@ -1,8 +1,11 @@
 /**
- * Benchmark a skill/agent's LIFT: run a pattern N times with the artifact injected (candidate)
- * and N times without it (baseline: raw model), then report mean ± stddev / min / max per
- * configuration, the delta, a per-practice matrix, and deterministic analyst flags. This is the
- * with_skill vs without_skill comparison from skill-creator v2.
+ * Benchmark a skill's or an agent's LIFT: run a pattern N times with the target definition injected into the system prompt
+ * (candidate) and N times with it omitted (baseline), then report mean ± stddev / min / max per configuration, the delta, a
+ * per-practice matrix, and deterministic analyst flags. This is the with_skill vs without_skill comparison from skill-creator v2.
+ *
+ * The target definition is the SKILL.md of a skill (with its references under EVAL_SKILL_REFS=1) or the body of an agent. Its
+ * baseline is no bare model. A skill's is a session without tools, like its candidate. An agent's has the tools, skills and other
+ * agents of its candidate, and in neither of the two is the agent under test in the copies made for the session (workspace.ts).
  *
  * The lift is computed over the runs both configurations have in common: per case, those of one skill environment
  * (`skillEnvironment`), and only cases where both sides have a verdict in it. A candidate that had the skills against
@@ -343,7 +346,7 @@ async function main(): Promise<void> {
   }
   const nCases = tests.length;
   console.log(`  ${nCases} test(s) × ${times} runs × 2 configs = ${nCases * times * 2} test runs (${SESSIONS_NOTE})`);
-  console.log(`  ${GREEN}candidate${RESET} = artifact injected (with skill)   ${DIM}·${RESET}   ${YELLOW}baseline${RESET} = raw model, no artifact\n`);
+  console.log(`  ${GREEN}candidate${RESET} = target definition injected   ${DIM}·${RESET}   ${YELLOW}baseline${RESET} = target definition omitted\n`);
   const series = await runConfig("candidate", times, vitestArgs, tests);
   const why = noLiftPossible(countedRows(tests, series, loadRecords()));
   if (why === undefined) series.push(...(await runConfig("baseline", times, vitestArgs, tests)));
@@ -392,7 +395,7 @@ export function renderConsole(report: Report): string {
     `  ${whole ? GREEN : RED}${said.status}${RESET}`,
     ...said.counts.map((l) => `    ${l}`),
     "",
-    `  ${GREEN}candidate${RESET} = with artifact   ${YELLOW}baseline${RESET} = raw model   Δ = candidate − baseline, mean over the cases\n`,
+    `  ${GREEN}candidate${RESET} = target definition injected   ${YELLOW}baseline${RESET} = target definition omitted   Δ = candidate − baseline, mean over the cases\n`,
     `  ${"metric".padEnd(12)}${"candidate".padEnd(W)}${"baseline".padEnd(W)}Δ`,
     row("pass_rate", pct(c.pass_rate), pct(b.pass_rate), delta.pass_rate, `${signed((delta.pass_rate ?? 0) * 100)}%`, true),
     row("tok_out", num(c.outputTokens, 0), num(b.outputTokens, 0), delta.outputTokens, signed(delta.outputTokens ?? 0)),
