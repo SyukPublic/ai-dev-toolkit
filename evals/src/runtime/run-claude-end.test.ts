@@ -31,16 +31,24 @@ const hm = { thinking: "Hm." };
 const cutAt = (stop: "max_tokens" | "model_context_window_exceeded", part?: string) => Array<Turn>(4).fill({ blocks: part ? [{ text: part }] : [], stop });
 /** What the CLI writes itself at either limit. */
 const SENTENCE = "API Error: Claude's response exceeded the 32000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
-const LIMIT = expect.stringMatching(/^API Error: Claude's response exceeded the \d+ output token maximum/);
+const LIMIT = () => expect.stringMatching(/^API Error: Claude's response exceeded the \d+ output token maximum/);
 const WINDOW = "API Error: The model has reached its context window limit.";
 const whole: Partial<Result> = { isError: false, errorSubtype: undefined, silent: false, notices: [] };
 const blankEnd: Partial<Result> = { isError: false, errorSubtype: "empty_final_message", notices: [] };
 const atLimit: Partial<Result> = { isError: true, errorSubtype: "max_output_tokens", lastMessage: undefined };
+/** Makes a matcher when the test runs. While the file loads there may be none: the collector of vitest-list.test.ts loads it without Vitest. */
+type Later = () => object;
+type Expected = Partial<Omit<Result, "text" | "notices">> & { text?: string | Later; notices?: (string | Later)[] };
+/** What a row expects, with its matchers made: once per test. A field that is `undefined` stays, and is checked. */
+const made = (expected: Expected): Record<string, unknown> => {
+  const now = (value: unknown): unknown => (typeof value === "function" ? value() : Array.isArray(value) ? value.map(now) : value);
+  return Object.fromEntries(Object.entries(expected).map(([field, value]) => [field, now(value)]));
+};
 interface Session {
   turns: Turn[];
   /** Attempts the CLI makes by itself after the first. */
   retries?: number;
-  expected: Partial<Result>;
+  expected: Expected;
   /** What the reason has to say, a text being all of it; without it the session was measured. */
   why?: RegExp | string;
   /** The agents that it starts, by the name of their task: what each of them is answered. */
@@ -75,7 +83,7 @@ const SESSIONS: Record<string, Session> = {
   "the turn cap without a word": { turns: Array<Turn>(3).fill({ tools: [glob] }), expected: { isError: true, errorSubtype: "error_max_turns", silent: true, text: "" } },
   "the limit, with a part": { turns: cutAt("max_tokens", "Half."), expected: { ...atLimit, silent: false, text: "Half.\nHalf.\nHalf.\nHalf.", notices: [LIMIT] } },
   "the limit, without a word": { turns: cutAt("max_tokens"), expected: { ...atLimit, silent: true, text: "", notices: [LIMIT] } },
-  "a report, then the limit": { turns: [reports, ...cutAt("max_tokens", "Half.")], opts: { maxTurns: 8 }, expected: { ...atLimit, silent: false, text: expect.stringMatching(/^The report\.\nHalf\.[^:]*$/), notices: [LIMIT] } },
+  "a report, then the limit": { turns: [reports, ...cutAt("max_tokens", "Half.")], opts: { maxTurns: 8 }, expected: { ...atLimit, silent: false, text: () => expect.stringMatching(/^The report\.\nHalf\.[^:]*$/), notices: [LIMIT] } },
   "the context window, with a part": { turns: cutAt("model_context_window_exceeded", "Half."), expected: { ...atLimit, silent: false, text: "Half.\nHalf.\nHalf.\nHalf.", notices: [WINDOW] } },
   "the context window, without a word": { turns: cutAt("model_context_window_exceeded"), expected: { ...atLimit, silent: true, text: "", notices: [WINDOW] } },
   "the limit, and the CLI goes on": { turns: [{ text: "Half of", stop: "max_tokens" }, { text: "it." }], expected: { ...whole, text: "Half of\nit.", lastMessage: "it." } },
@@ -111,8 +119,8 @@ const measured: Partial<Result> = { isError: false, errorSubtype: undefined, sub
 /** Not measured because an agent was lost: how many of how many, and why each of them. */
 const lost = (n: number, of: number, why = "server_error", after = "") => ({ why: `${n} of ${of} nested agents ended without a result: general-purpose (${why})${after}` });
 /** What the session said and did stays. No status: nothing says it. */
-const kept: Partial<Result> = { isError: true, errorSubtype: "error", apiError: { kind: "server_error" }, subagents: ["general-purpose"], text: expect.stringContaining("The session ends.") };
-const unnamed: Partial<Result> = { ...kept, apiError: undefined };
+const kept: Expected = { isError: true, errorSubtype: "error", apiError: { kind: "server_error" }, subagents: ["general-purpose"], text: () => expect.stringContaining("The session ends.") };
+const unnamed: Expected = { ...kept, apiError: undefined };
 const NESTED: Record<string, Session & Required<Pick<Session, "agents">>> = {
   "refused at once": { turns: [started("at once"), ends], agents: { "at once": [refused] }, expected: kept, ...lost(1, 1) },
   "refused after a part of its work": { turns: [started("part"), ends], agents: { part: [look, refused] }, expected: kept, ...lost(1, 1) },
@@ -141,7 +149,7 @@ const NESTED: Record<string, Session & Required<Pick<Session, "agents">>> = {
   },
   "over its token limit": { turns: [started("limit"), ends], agents: { limit: endless }, expected: measured },
   // The CLI's sentence on it stood in the text of a session that ended well, where it could meet a gate.
-  "over its token limit without a word": { turns: [started("silent limit"), ends], agents: { "silent limit": cutAt("max_tokens") }, expected: { ...measured, ...whole, text: expect.not.stringContaining("API Error"), notices: [LIMIT] } },
+  "over its token limit without a word": { turns: [started("silent limit"), ends], agents: { "silent limit": cutAt("max_tokens") }, expected: { ...measured, ...whole, text: () => expect.not.stringContaining("API Error"), notices: [LIMIT] } },
   // In the background: the words of an agent that is waited for are not in the stream.
   "that speaks for a session that does not": { turns: [started("speaks"), ...Array<Turn>(8).fill(nothing)], agents: { speaks: [report] }, expected: { ...measured, ...blankEnd, silent: true, text: "The report.", lastMessage: "" } },
   // A second result: the first one was the question.
@@ -149,7 +157,7 @@ const NESTED: Record<string, Session & Required<Pick<Session, "agents">>> = {
     turns: [started("after the answer"), plan, nothing, nothing], agents: { "after the answer": [{ ...report, afterMs: 3_000 }] },
     expected: { ...measured, ...blankEnd, silent: false, text: "Which plan?\nThe report.", lastMessage: "" },
   },
-  "refused, and the session ends with a blank message": { turns: [waitedFor("before a blank"), nothing, nothing], agents: { "before a blank": [refused] }, expected: { ...kept, text: expect.any(String) }, ...lost(1, 1) },
+  "refused, and the session ends with a blank message": { turns: [waitedFor("before a blank"), nothing, nothing], agents: { "before a blank": [refused] }, expected: { ...kept, text: () => expect.any(String) }, ...lost(1, 1) },
   "that the CLI speaks for, and the model writes the same": { turns: [waitedFor("quoted limit"), { text: SENTENCE }], agents: { "quoted limit": cutAt("max_tokens") }, expected: { ...measured, ...whole, text: SENTENCE, lastMessage: SENTENCE } },
   // Beside an end of the session itself. Its own error goes first; the cap and the limit do not.
   "refused, like the session": {
@@ -159,11 +167,11 @@ const NESTED: Record<string, Session & Required<Pick<Session, "agents">>> = {
   "refused, and the model refuses the session": { turns: [waitedFor("before a refusal"), noAnswer], agents: { "before a refusal": [refused] }, expected: { isError: true, errorSubtype: "refusal" } },
   "refused, and the session meets its turn cap": {
     turns: [waitedFor("before the cap"), look, look], opts: { maxTurns: 3 }, agents: { "before the cap": [refused] },
-    expected: { ...kept, text: expect.any(String) }, ...lost(1, 1, "server_error", "; the session itself ended with error_max_turns"),
+    expected: { ...kept, text: () => expect.any(String) }, ...lost(1, 1, "server_error", "; the session itself ended with error_max_turns"),
   },
   "refused, and the session meets its token limit": {
     turns: [waitedFor("before the limit"), ...endless], agents: { "before the limit": [refused] },
-    expected: { ...kept, text: expect.any(String) }, ...lost(1, 1, "server_error", "; the session itself ended with max_output_tokens"),
+    expected: { ...kept, text: () => expect.any(String) }, ...lost(1, 1, "server_error", "; the session itself ended with max_output_tokens"),
   },
   // `stopWhen` protects a run that it has ended, and no other.
   "refused, and then the evidence is in": {
@@ -218,8 +226,9 @@ local("the end of a real session", () => {
 
   test.each(Object.entries(SESSIONS))("%s", (name, { turns, expected, why }) => {
     const r = ended[name];
-    expect(r).toMatchObject(Object.fromEntries(Object.entries(expected).filter(([, value]) => value !== undefined)));
-    for (const [field, value] of Object.entries(expected)) if (value === undefined) expect(r[field as keyof Result], field).toBeUndefined();
+    const fields = Object.entries(made(expected));
+    expect(r).toMatchObject(Object.fromEntries(fields.filter(([, value]) => value !== undefined)));
+    for (const [field, value] of fields) if (value === undefined) expect(r[field as keyof Result], field).toBeUndefined();
     if (why) expect(r.measurementError).toMatch(why);
     else expect(r).toMatchObject({ measurementError: undefined, apiError: undefined });
     expect(r.metrics.durationMs).toBeGreaterThan(0);
@@ -233,7 +242,7 @@ local("the end of a real session", () => {
     const r = ended[name];
     if (typeof why === "object") expect(r.measurementError).toMatch(why);
     else expect(r.measurementError).toBe(why);
-    expect(r).toMatchObject(expected);
+    expect(r).toMatchObject(made(expected));
     expect(r.apiError).toEqual(expected.apiError); // with a status only where the session itself was refused
   });
 
