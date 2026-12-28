@@ -1,16 +1,18 @@
 /**
  * What the tiers send to the SDK, without a session. The agent tier gives candidate and baseline the same
- * plugins the same way, each from the revision EVAL_PLUGINS_DIR names, and loads no settings in either.
+ * plugins the same way, each from the revision EVAL_PLUGINS_DIR names, and loads no settings in either. In neither is the
+ * definition of the agent under test in the folders of the session (all ten agents and the refusals: workspace.test.ts).
  * Which tiers have a baseline, and what becomes of one that has none.
  * And what the row of a run says of the references of the skill it was given.
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { WORKSPACE_TEMPLATE } from "./artifacts/paths.js";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query }));
@@ -32,6 +34,15 @@ function revision(name: string, skills: string[]): string {
   return join(root, name);
 }
 
+/** Path → text of every file below a folder, under names that begin with `as`. */
+const filesIn = (dir: string, as = ""): Record<string, string> =>
+  Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((e) => !e.isDirectory())
+      .map((e) => join(e.parentPath, e.name))
+      .map((path) => [as + relative(dir, path).replace(/\\/g, "/"), readFileSync(path, "utf8")]),
+  );
+
 /** Load the harness afresh under this environment, run the agent tier once, return what the SDK was given. */
 async function agentOptions(env: Record<string, string>, agent = "helper") {
   vi.resetModules();
@@ -45,7 +56,9 @@ async function agentOptions(env: Record<string, string>, agent = "helper") {
 
 beforeEach(() => {
   // The defaults, whatever the shell exports: every test here is about them, and the mock above stands in for this backend only.
+  vi.stubEnv("EVAL_CONFIG", "candidate");
   vi.stubEnv("EVAL_AGENT_RUN", "injected");
+  vi.stubEnv("EVAL_SKILL_LISTING", "full");
   vi.stubEnv("EVAL_BACKEND", "subscription");
   root = mkdtempSync(join(tmpdir(), "revisions-"));
   query.mockImplementation(async function* () {
@@ -58,26 +71,50 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("candidate and baseline differ in the injected definition and in nothing else", async () => {
+test.each([
+  ["helper", "lead", "Helper of new."],
+  ["lead", "helper", "Lead."], // may start other agents
+])("%s: candidate and baseline differ in the injected definition and in nothing else", async (agent, other, definition) => {
   const plugins = revision("new", ["one", "two"]);
-  const candidate = await agentOptions({ EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG: "candidate" });
-  const baseline = await agentOptions({ EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG: "baseline" });
-  expect(candidate.options.systemPrompt).toContain("Helper of new.");
+  const candidate = await agentOptions({ EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG: "candidate" }, agent);
+  const baseline = await agentOptions({ EVAL_PLUGINS_DIR: plugins, EVAL_CONFIG: "baseline" }, agent);
+  expect(candidate.options.systemPrompt).toContain(definition);
   expect(baseline.options.systemPrompt).toBeUndefined();
 
-  for (const { options, loaded, result } of [candidate, baseline]) {
-    expect(options.plugins).toEqual(loaded.plugins);
+  // Each side by itself against the files on disk. Held only against each other, both could lack the same thing, or have it.
+  const plugin = filesIn(join(plugins, "demo"));
+  expect(plugin[`agents/${agent}.md`]).toContain(definition);
+  delete plugin[`agents/${agent}.md`];
+  const workspace = {
+    ...filesIn(WORKSPACE_TEMPLATE),
+    ...filesIn(join(plugins, "demo", "skills"), ".claude/skills/"),
+    [`.claude/agents/${other}.md`]: plugin[`agents/${other}.md`],
+  };
+  for (const [side, { options, loaded, result }] of Object.entries({ candidate, baseline })) {
     expect(options.plugins).toMatchObject([{ type: "local", skipMcpDiscovery: true }]);
     expect(options.plugins[0].path.startsWith(plugins)).toBe(false); // a throwaway copy, never the original
+    expect(filesIn(options.plugins[0].path), side).toEqual(plugin);
+    expect(filesIn(options.cwd), side).toEqual(workspace);
     expect(options.settingSources).toEqual([]);
     expect(loaded.skills.map((s) => s.name)).toEqual(["demo:one", "demo:two"]);
     // The mock writes no transcript, so the run has to say that nothing is confirmed.
     expect(result).toMatchObject({ skillSource: "plugins", skillListing: { mode: "full", visibility: "unknown" } });
   }
-  // Paths apart, which are per process, and the hook, a function of each run: same tools, same limits, same environment.
+  // Paths apart, which are per process, and the hook, a function of each run: same tools, same limits, same settings. Of the
+  // environment only what the harness sets for a session: the rest is inherited, and EVAL_CONFIG has to differ.
   const same = ({ systemPrompt, plugins: _p, cwd: _c, env, hooks, ...rest }: any) =>
-    ({ ...rest, hooks: Object.keys(hooks), limit: env.SLASH_COMMAND_TOOL_CHAR_BUDGET });
+    ({ ...rest, hooks: Object.keys(hooks), limit: env.SLASH_COMMAND_TOOL_CHAR_BUDGET, noMemory: env.CLAUDE_CODE_DISABLE_AUTO_MEMORY });
   expect(same(baseline.options)).toEqual(same(candidate.options));
+  expect(same(baseline.options)).toMatchObject({ limit: "60000", noMemory: "1", settings: { autoMemoryEnabled: false } });
+});
+
+test("a real agent (EVAL_AGENT_RUN=subagent) has to be found by the CLI: its definition is in both folders", async () => {
+  const plugins = revision("new", ["one"]);
+  writeFileSync(join(plugins, "demo", "agents", "helper.md"), "---\nname: helper\nmodel: opus\ntools: Read, Skill\n---\n\nHelper.\n"); // a real one needs a model
+  const { options } = await agentOptions({ EVAL_PLUGINS_DIR: plugins, EVAL_AGENT_RUN: "subagent" });
+  const copy = options.plugins.find((p: { path: string }) => p.path.endsWith("demo")).path;
+  expect(filesIn(copy)).toEqual(filesIn(join(plugins, "demo")));
+  expect(filesIn(join(options.cwd, ".claude", "agents"))).toEqual(filesIn(join(plugins, "demo", "agents")));
 });
 
 test("each revision brings its own skills and its own digest", async () => {

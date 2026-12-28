@@ -13,15 +13,14 @@ import {
   WORKFLOW_ALLOWED_TOOLS,
   retrievalToolOptions,
 } from "../config.js";
-import { skillTask, agentTask, workflowTask } from "../tasks.js";
-import { runClaude, type Result, type RunOptions } from "../runtime/run-claude.js";
+import { skillTask, agentTask, workflowTask, type AgentOptions } from "../tasks.js";
+import { runClaude, type Result } from "../runtime/run-claude.js";
 import { isSkill, skillEngaged } from "../runtime/skill-trace.js";
 import { patternMatch, type ExpectedPattern } from "../scoring/pattern-match.js";
 import { llmJudge, type Verdict } from "../scoring/llm-judge.js";
 import { logTrace, logVerdict, skillReport } from "../logging/log.js";
 import { faultOf, faultOfTrace, ownRecords, record } from "../records/record.js";
 import { tempFolder } from "../temp-root.js";
-import { evalWorkspace } from "../workspace.js";
 
 declare module "vitest" {
   interface TaskMeta {
@@ -65,20 +64,21 @@ export interface QualityCase {
    *
    * The reason it exists: an agent that declares `Agent` (`brainstormer`, `implementation-planner`,
    * `spec-creator`) really does spawn subagents in the agent tier — `agentTask` grants the declared
-   * frontmatter tools minus the mutating ones, and the assembled workspace has every plugin agent on
-   * disk, so the spawn resolves. That costs nested sessions with `WebSearch` (a near-miss researcher
-   * run once burned 199s) and, worse, muddies the row: a subagent's reads and preloaded skills land
+   * frontmatter tools minus the mutating ones, and the plugins are loaded with the other agents (under
+   * EVAL_AGENT_RUN=subagent with all), so the spawn resolves. That costs nested sessions with `WebSearch` (a near-miss
+   * researcher run once burned 199s) and, worse, muddies the row: a subagent's reads and preloaded skills land
    * in the PARENT trace. Blocking is what works — under bypassPermissions an allow-list is inert.
    */
   disallowedTools?: string[];
+}
+export type SkillCase = QualityCase;
+export interface AgentCase extends QualityCase {
   /**
-   * Absolute path of a host project to run in, instead of `workspace-template/` (agent tier only;
-   * see src/workspace.ts). Get it from `fixturePath(import.meta.url)`.
+   * Absolute path of a host project to run in, instead of `workspace-template/` (see src/workspace.ts). Get it
+   * from `fixturePath(import.meta.url)`. The other tiers refuse a case that has one.
    */
   hostProject?: string;
 }
-export type SkillCase = QualityCase;
-export type AgentCase = QualityCase;
 
 /** A trace-asserted workflow case — a discriminated union routed by `kind`. */
 export type WorkflowCase =
@@ -136,17 +136,17 @@ export function describedIn(result: Pick<Result, "skillListing">, skill: string)
 
 // --- Runners ----------------------------------------------------------------
 
-type Task = (prompt: string, artifact: string, opts?: RunOptions) => Promise<Result>;
+type Task = (prompt: string, artifact: string, opts?: AgentOptions) => Promise<Result>;
 
-function runQualityCases(artifact: string, cases: QualityCase[], task: Task): void {
+function runQualityCases(artifact: string, cases: AgentCase[], task: Task): void {
   for (const c of cases) {
     recordedTest(c.name, async () => {
       const threshold = c.threshold ?? DEFAULT_THRESHOLD;
       const result = await task(c.prompt, artifact, {
         maxTurns: c.maxTurns,
         disallowedTools: c.disallowedTools,
-        // Only when set: an explicit `cwd: undefined` would override the task's own default.
-        ...(c.hostProject ? { cwd: evalWorkspace(c.hostProject) } : {}),
+        // For agentTask, which makes the working folder. The other tasks refuse it, whatever the types let through.
+        hostProject: c.hostProject,
       });
       logTrace(c.name, result);
       // Nothing was measured, or the model refused: there is nothing to judge, and the record says which. recordedTest fails.

@@ -75,9 +75,10 @@ export interface Result extends SkillUse {
   /** Set by the skill tier when it injected a skill: how many reference files that skill has (SkillPayload). */
   skillRefFiles?: number;
   /**
-   * The session was started as a baseline: `skillTask` or `agentTask` left the definition of its artifact out of the system
-   * prompt, as EVAL_CONFIG=baseline asks. Nobody else sets it, and `record()` takes no baseline row without it. It is in no
-   * row, and does not say that an agent could not be reached through the plugins.
+   * The session was started as a baseline: `skillTask` or `agentTask` took the branch that leaves the definition of its artifact
+   * out of the system prompt, as EVAL_CONFIG=baseline asks. Nobody else sets it, and `record()` takes no baseline row without it.
+   * It is in no row. That in the injected mode of the agent tier the two copies are without the definition as well is the work of
+   * workspace.ts, for candidate and baseline alike.
    */
   definitionLeftOut?: true;
   /** The CLI's id of the session, which names its transcript. */
