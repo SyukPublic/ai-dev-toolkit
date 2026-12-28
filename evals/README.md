@@ -141,8 +141,9 @@ sets the limit itself:
   both configurations share: per case the same list, and a verdict on both sides. Of several shared lists a confirmed
   one goes first, then the one with more runs. If none is left, or more than one equally good, the lift is `N/A`
   (`null` in the JSON) with the reason. `eval:delta` and the lifetime rates of `eval:compare` compare versions, so
-  there two complete lists with different texts do compare; an incomplete list compares only with the very same one.
-- **An unconfirmed list compares with none, not even with itself**, and knowing its id changes nothing. A series of
+  two confirmed complete lists can compare even when their texts differ. A partial list or one marked `-target`
+  requires a matching recorded environment.
+- **A list with unknown visibility compares with none, not even with itself**, and knowing its id changes nothing. A series of
   such runs still gets its rate in `eval:repeat`, marked as not confirmed, but no history, lift, delta or norm.
 - Rows from before 2026-12-24 have no such fields and count as **unknown**, whatever their model (`unrecorded`). The
   skill tier is the exception (`no-skills`): it gives a session no skills by design, so its rows compare as ever.
@@ -593,7 +594,7 @@ dies. No model in any.
 | `EVAL_SKILL_REFS` | `0` | skill tier injects SKILL.md only; `1` also injects every `references/*.md` **and** registers the two index-shaped suites' content cases. Recorded as `skill_refs`, beside the number of these files, `skill_ref_files` ([what compare makes of it](#reading-activation-results)) |
 | `EVAL_SKILL_LISTING` | `full` | room for the list of skills: `full` fits every description, `cli` leaves the CLI's own limit (see *The skill list of a session*) |
 | `EVAL_PLUGINS_DIR` | `../plugins` | another revision of the plugins to put under test |
-| `EVAL_EFFORT` | unset | reasoning effort for the model under test (`low`…`max`). Unset = the SDK default for that model, which is what every row predating the knob was taken at. It exists because an agent definition can DECLARE one (`effort: xhigh` on five agents here) and the agent tier does not honour it by default — `agentTask` injects the definition as a system prompt, so frontmatter is prose to the session, not configuration. `EVAL_AGENT_RUN=subagent` measures an agent with all it declares. Stamped on every row and diffed by `eval:compare`, which warns on a mixed pair — the SDK **silently downgrades** an unsupported level, so a green run is not proof the level applied |
+| `EVAL_EFFORT` | unset | Reasoning effort requested for the model under test (`low`…`max`). With no explicit request, a standard SDK session uses the model's default. Injecting an agent's definition does not apply its frontmatter. Under `EVAL_AGENT_RUN=subagent`, this setting overrides the agent's effort. A row can record the requested level in `effort` and the level reported by the CLI in `effort_used`. Either field can be absent. The SDK can silently lower an unsupported level. `eval:compare` compares A with B for each shared case (see *Other conditions of a result* below). |
 | `EVAL_AGENT_RUN` | `injected` | agent tier: `subagent` = the CLI starts the agent with its declared model, effort and `skills:` (see *Agent tier and a real run*) |
 | `EVAL_AGENT_TIME_LIMIT_MS` | `780000` | when such an agent is stopped. It has to leave the judge time within the 900 s of a test |
 | `EVAL_BACKEND` | `subscription` | `openrouter` = route inference via OpenRouter |
@@ -765,6 +766,45 @@ in vitest, several records of one case. A run with older rows, or without a hist
 `eval:benchmark` pass `--reporter=dot`, which replaces the configured reporters), is reported as not known, and so is a
 process whose two ledgers do not name the files alike, for example because vitest ran from `evals/plugins`. A bespoke
 test that calls `record()` is registered with `recordedTest`, or its failure stays unexplained.
+
+#### Other conditions of a result
+
+Effort, configuration, the way an agent was run and the skills a session was shown are compared in the same way: by shared case,
+with the cases named if only a part is concerned, and with a mark at each flip in all four groups. A row without a verdict, a
+case with several rows and a case of one run have no part in it.
+
+| Condition | Different | Not known |
+|---|---|---|
+| effort | The two reported levels differ. If either report is missing, two different named requests count as a difference in requests. | Only one row names a request and at least one report is missing. A lone report also leaves effort unknown if it conflicts with a shared request or both rows used defaults. |
+| configuration | `candidate` against `baseline` | a row names none |
+| agent run | injected against `subagent`, or two CLI versions of a real agent | both runs use `subagent` and at least one CLI version is missing |
+| skills | the source, complete or partial, the limit of a partial list, the text of a partial list, the description under test there or not, or a list against none by design | no list on record, unknown visibility, no usable list ID, or a missing detail that prevents comparison |
+
+Two reports take precedence. For example, `xhigh, reported high` and `high, reported high` give no effort warning.
+`default` means the row has no named request. With no reports, matching requests (including two defaults) count as equal by
+convention. With just one report, matching requests count as equal only if both name the reported level. Two defaults and one
+report therefore give `effort unconfirmed`.
+
+For the skills, compare shows the environment of a row: `project/complete#aaa`, `plugins/cli/partial#aaa+target`, `no-skills`, or
+`unrecorded` for an old row. `#` is the ID of the text of the list, `~` one made of the revision of the plugins and the missing
+descriptions. Two different `~` can stand for one text, so they never prove a difference. `+target` and `-target` say whether
+the description under test was in the list of an activation case. If only one row says so, that is *unconfirmed* unless something
+else is proven to differ. For two complete lists the text counts as such a difference only if one of them is `-target`: a complete
+list without the description under test is not a confirmed one.
+
+Two confirmed complete lists with other texts are no other condition, since descriptions are part of what is under test. Compare
+prints a note without a mark, and says that the texts differ only where both have a `#`. That can be their order alone.
+
+**A mark is about the pair, a group is about B.** A mark says that the two results differ in a condition, or that this is not known, so
+that the pair does not isolate the change. It does not say that the condition made the difference, and it does not say that A is
+outside the sample of B: the lifetime rate goes by the *requested* model and effort. `opus` and its full ID can be one model without
+a mark and still have two samples. One requested effort with two reported levels has a mark and, for injected sessions, one sample.
+No mark means that none of the comparison rules called for one. It does not prove that all conditions were the same.
+
+The Git note requires at least one case with a result in both runs. Each run must record exactly one known SHA, and the two must match.
+It says which runs report uncommitted changes. The separate `plugins under test` line appears when the sets of recorded plugin
+digests differ. Both messages use all rows, including those without a verdict. They establish neither identical versions nor a
+cause for a change. Swapping digests between cases leaves the sets unchanged.
 
 ### Optional: cheap models via the LiteLLM proxy
 

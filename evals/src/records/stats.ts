@@ -208,7 +208,7 @@ export function skillEnvironment(r: ListingFields): string {
 }
 
 /** An environment without the part about the agent. */
-const skillsPart = (environment: string): string => environment.split(" | ").at(-1)!;
+export const skillsPart = (environment: string): string => environment.split(" | ").at(-1)!;
 
 /** No skills by design, a real agent without the Skill tool included. */
 export const isWithoutSkills = (environment: string): boolean => skillsPart(environment) === NO_SKILLS;
@@ -226,7 +226,7 @@ export const isConfirmed = (environment: string): boolean =>
   /^\w+\/complete(?![\w/])/.test(skillsPart(environment)) && !environment.endsWith("-target");
 
 /** An environment that can be compared: what was visible in its list is known, and so is which list it was. */
-const KNOWN_LIST = /^\w+\/(\w+\/)?(complete|partial)[#~]\w+([+-]target)?$/;
+const KNOWN_LIST = /^(\w+)\/(?:(\w+)\/)?(complete|partial)([#~]\w+)([+-]target)?$/;
 
 /**
  * What a difference between two results can mean, by the environments they come from:
@@ -242,6 +242,25 @@ export function relation(a: string, b: string): "same" | "other-list" | "differe
   if (![a, b].every((e) => isConfirmed(e) && known(e))) return "different";
   const kind = (e: string) => e.replace(/[#~]\w+/, "");
   return kind(a) === kind(b) ? "other-list" : "different";
+}
+
+/**
+ * What is established about the skills of two sessions, by their environments and without the part about the agent. Not a
+ * second rule of what compares: `same` is all that `relation` lets compare, another confirmed list included. The rest is told
+ * apart for a reader. `different` needs a part that both name and that differs; anything else is `unknown`. Two ids made of
+ * the revision (`~`) can stand for one list, so they prove no difference. Nor do the texts of two confirmed lists, here as in
+ * `relation`. A complete list without the description under test (`-target`) is not confirmed, and there the texts count.
+ */
+export function skillsMatch(a: string, b: string): "same" | "different" | "unknown" {
+  const [x, y] = [skillsPart(a), skillsPart(b)];
+  if (relation(x, y) !== "different") return "same";
+  if (x === UNRECORDED || y === UNRECORDED) return "unknown";
+  if (x === NO_SKILLS || y === NO_SKILLS) return "different"; // the other names a source of skills
+  const [p, q] = [KNOWN_LIST.exec(x), KNOWN_LIST.exec(y)];
+  if (!p || !q) return "unknown";
+  const named = (part?: string) => part !== undefined && part !== "unknown" && !part.startsWith("~");
+  const texts = isConfirmed(x) && isConfirmed(y) ? 4 : 0;
+  return p.some((part, i) => i > 0 && i !== texts && named(part) && named(q[i]) && part !== q[i]) ? "different" : "unknown";
 }
 
 /**

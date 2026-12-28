@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { DIM, GREEN, RED, RESET, YELLOW } from "./ansi.js";
 import { RESULTS_DIR } from "./artifacts/paths.js";
 import { countsFor, flagOf, hadReferences, payloadMatch } from "./records/payload.js";
-import { isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, testId, type EvalRecord } from "./records/stats.js";
+import { isUnscored, ledgerRows, loadRecords, relation, skillEnvironment, skillsMatch, skillsPart, testId, type EvalRecord } from "./records/stats.js";
 import { unscored, type HistoryRow } from "./records/unscored.js";
 
 /**
@@ -87,13 +87,8 @@ interface Run {
   shas: Set<string>;
   dirty: boolean;
   models: Set<string>;
-  /** Reasoning-effort levels behind the run; "default" is a row taken before EVAL_EFFORT existed. */
-  efforts: Set<string>;
-  configs: Set<string>;
   /** Revisions of the plugins under test; empty on rows predating `plugins_digest`. */
   plugins: Set<string>;
-  /** case → what its session was given to choose skills from. See skillEnvironment. */
-  environments: Map<string, string>;
   /** Only cases with exactly one row, and a scored one. */
   outcomes: Map<string, boolean>;
   labels: Map<string, string>;
@@ -116,10 +111,7 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
         shas: new Set<string>(),
         dirty: false,
         models: new Set<string>(),
-        efforts: new Set<string>(),
-        configs: new Set<string>(),
         plugins: new Set<string>(),
-        environments: new Map<string, string>(),
         outcomes: new Map<string, boolean>(),
         labels: new Map<string, string>(),
         repeated: new Map<string, EvalRecord[]>(),
@@ -129,8 +121,6 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
     run.shas.add(r.git_sha);
     run.dirty ||= Boolean(r.dirty);
     if (r.model) run.models.add(r.model);
-    run.efforts.add(r.effort ?? "default");
-    if (r.config) run.configs.add(r.config);
     if (r.plugins_digest) run.plugins.add(r.plugins_digest);
     runs.set(r.run_id, run);
   }
@@ -144,8 +134,6 @@ export function loadRuns(records: EvalRecord[]): Map<string, Run> {
         run.repeated.set(id, rows);
         continue;
       }
-      // A run that measured nothing has no environment, so there is none to warn about.
-      if (r.measurement_error === undefined) run.environments.set(id, skillEnvironment(r));
       // A row without a verdict has no outcome to compare. Left out here, it shows up below among the
       // cases that were run and not scored.
       if (!isUnscored(r)) run.outcomes.set(id, r.outcome);
@@ -234,14 +222,12 @@ export function modelMatch(a: EvalRecord, b: EvalRecord): "same" | "different" |
   return x === y || undated(x) === y || x === undated(y) ? "same" : "different";
 }
 
-type Match = "same" | "different" | "unknown";
-
 /** A condition of a run that is not under test, and what is said where two results do not share it. */
-interface Condition {
-  match(a: EvalRecord, b: EvalRecord): Match;
+interface Condition<Kind extends string = "different" | "unknown"> {
+  match(a: EvalRecord, b: EvalRecord): "same" | Kind;
   shown(r: EvalRecord): string;
-  /** How a warning begins, how it ends, and the mark at a flip. */
-  said: Record<Exclude<Match, "same">, readonly [head: string, tail: string, mark: string]>;
+  /** How a warning begins, how it ends, and the mark at a flip. Printed in this order. */
+  said: Record<Kind, readonly [head: string, tail: string, mark: string]>;
 }
 
 const MODEL: Condition = {
@@ -269,9 +255,63 @@ const PAYLOAD: Condition = {
 };
 
 /**
- * What is to be said of the conditions behind the results that are compared, the models and what the skill tier injected:
- * of the cases with one scored row in either run, and no others. A run has no single model (activation cases have their own)
- * and holds tiers to which the payload means nothing, so what is true of two runs says nothing here.
+ * What a row says of its effort: the level that was asked for, and the one the CLI reported. A request is no proof of the level
+ * (the SDK lowers one it does not support), and a row that asked for none does not even name one.
+ */
+const EFFORT: Condition<"different" | "requested" | "unknown"> = {
+  match: (a, b) => {
+    const [p, q] = [a.effort || undefined, b.effort || undefined];
+    const [x, y] = [a.effort_used || undefined, b.effort_used || undefined];
+    if (x && y) return x === y ? "same" : "different";
+    if (p !== q) return p && q ? "requested" : "unknown";
+    // One request on both sides passes for one level, unless the one report there is says something else than was asked for.
+    const reported = x ?? y;
+    return !reported || reported === p ? "same" : "unknown";
+  },
+  shown: (r) => (r.effort || "default") + (r.effort_used ? `, reported ${r.effort_used}` : ""),
+  said: {
+    different: ["different reported effort for", "The effort may affect these results; the effect of the evaluated change cannot be isolated.", "different reported effort"],
+    requested: ["different requested effort for", "The levels that ran are not confirmed on both sides; the effect of the evaluated change cannot be isolated.", "different requested effort"],
+    unknown: ["the reasoning effort could not be established for", "Effort comparability is unconfirmed.", "effort unconfirmed"],
+  },
+};
+
+const CONFIG: Condition = {
+  match: (a, b) => (!a.config || !b.config ? "unknown" : a.config === b.config ? "same" : "different"),
+  shown: (r) => r.config || "not recorded",
+  said: {
+    different: ["different configurations for", "The configuration may affect these results; the effect of the evaluated change cannot be isolated.", "different configurations"],
+    unknown: ["the configuration could not be established for", "Comparability of the configurations is unconfirmed.", "configuration unconfirmed"],
+  },
+};
+
+/** How the agent tier ran the agent. The CLI counts for a real agent only, as in `skillEnvironment`; in the other tiers all is one. */
+const AGENT_RUN: Condition = {
+  match: (a, b) => {
+    if (a.agent_run !== b.agent_run) return "different";
+    if (!a.agent_run) return "same";
+    return !a.cli_version || !b.cli_version ? "unknown" : a.cli_version === b.cli_version ? "same" : "different";
+  },
+  shown: (r) => (r.agent_run ? `${r.agent_run}, CLI ${r.cli_version || "not recorded"}` : "injected"),
+  said: {
+    different: ["different agent runs for", "How the agent was run may affect these results; the effect of the evaluated change cannot be isolated.", "different agent runs"],
+    unknown: ["the way the agent was run could not be established for", "Comparability of the agent runs is unconfirmed.", "agent run unconfirmed"],
+  },
+};
+
+const SKILLS: Condition = {
+  match: (a, b) => skillsMatch(skillEnvironment(a), skillEnvironment(b)),
+  shown: (r) => skillsPart(skillEnvironment(r)),
+  said: {
+    different: ["different skill environments for", "The skills a session was shown may affect these results; the effect of the evaluated change cannot be isolated.", "different skill environments"],
+    unknown: ["the skill environment could not be confirmed for", "Comparability of the skill environments is unconfirmed.", "skill environment unconfirmed"],
+  },
+};
+
+/**
+ * What is to be said of the conditions behind the results that are compared: of the cases with one scored row in either
+ * run, and no others. A run has no single model (activation cases have their own) and holds tiers to which the payload means
+ * nothing, so what is true of two runs says nothing here.
  * Every shared case is looked at and not the flips alone, since "no flip" between two models is no news about the change
  * either. `marks` and `names` are for the lines of the flips, where a case is called as in the warnings; `compared` is the
  * number of shared cases.
@@ -283,9 +323,9 @@ export function reportConditions(a: Run, b: Run): { compared: number; lines: str
   const names = namesOf(new Map(shared.map((id) => [id, b.labels.get(id)!])));
   const [lines, marks] = [[] as string[], new Map<string, string>()];
   if (!shared.length) lines.push(`${DIM}note: no case has a result in both runs, so nothing is compared here.${RESET}`);
-  for (const { match, shown, said } of [MODEL, PAYLOAD]) {
-    for (const kind of ["different", "unknown"] as const) {
-      const [head, tail, mark] = said[kind];
+  const conditions: Condition<string>[] = [MODEL, EFFORT, CONFIG, AGENT_RUN, PAYLOAD, SKILLS];
+  for (const { match, shown, said } of conditions) {
+    for (const [kind, [head, tail, mark]] of Object.entries(said)) {
       const ids = shared.filter((id) => match(ra.get(id)!, rb.get(id)!) === kind);
       if (!ids.length) continue;
       const pairs = new Map<string, number>();
@@ -300,7 +340,25 @@ export function reportConditions(a: Run, b: Run): { compared: number; lines: str
       if (ids.length < shared.length) lines.push(...ids.map((id) => `${DIM}   ~ ${names.get(id)}${RESET}`));
     }
   }
+  // Another complete list is no other condition: what stands in it is part of what is under test. Two ids of texts (#) prove that the
+  // texts differ, if only in their order. An id made of the revision (~) proves nothing about a text.
+  const others = shared.map((id) => [ra, rb].map((run) => skillsPart(skillEnvironment(run.get(id)!)))).filter(([x, y]) => relation(x, y) === "other-list");
+  const texts = others.filter((pair) => pair.every((e) => e.includes("#"))).length;
+  for (const [n, what] of [[texts, "their recorded texts differ"], [others.length - texts, "the rows do not show whether their texts differ"]] as const) {
+    if (n) lines.push(`${DIM}note: for ${n} of ${shared.length} shared case(s) both skill lists were complete, and ${what}.${RESET}`);
+  }
   return { compared: shared.length, lines, marks, names };
+}
+
+/**
+ * The Git metadata of the two runs, where each names one commit and it is the same. Of whole runs and not of cases: a row that is
+ * compared with nothing counts as well. No statement about versions, nor about why results differ.
+ */
+export function reportRevision(a: Run, b: Run): string | undefined {
+  const [sha, other] = [...new Set([...a.shas, ...b.shas])];
+  if (other !== undefined || !/^[0-9a-f]{7,40}$/.test(sha)) return undefined;
+  const dirty = a.dirty && b.dirty ? "Both runs report" : a.dirty ? "Run A reports" : b.dirty ? "Run B reports" : "Neither run reports";
+  return `note: Both runs record the same Git SHA. ${dirty} uncommitted changes.`;
 }
 
 const shaOf = (r: Run) => [...r.shas].join(",") + (r.dirty ? "-dirty" : "");
@@ -383,49 +441,15 @@ export function main(args = process.argv.slice(2)): void {
 
   console.log(`A ${ids[0]}  sha ${shaOf(a)}  ${[...a.models].sort().join(",")}`);
   console.log(`B ${ids[1]}  sha ${shaOf(b)}  ${[...b.models].sort().join(",")}`);
-  const samePlugins = [...a.plugins].join(",") === [...b.plugins].join(",");
-  if (!samePlugins) {
-    console.log(`${DIM}plugins under test: ${[...a.plugins].join(",") || "not recorded"} vs ${[...b.plugins].join(",") || "not recorded"}${RESET}`);
-  }
-  if ([...a.shas].join(",") === [...b.shas].join(",") && samePlugins) {
-    console.log(`${DIM}note: same git sha — differences are run-to-run noise, not a version change.${RESET}`);
-  }
+  const [pa, pb] = [a, b].map((r) => [...r.plugins].sort().join(",") || "not recorded");
+  if (pa !== pb) console.log(`${DIM}plugins under test: ${pa} vs ${pb}${RESET}`);
   // Two results of two models may differ because of the model, and nothing here can tell that from the effect of the
-  // change. Same trap the activation floor and summary already guard against. The same goes for a skill that was given to
-  // one of them with its references and to the other without.
+  // change. Same trap the activation floor and summary already guard against. The same goes for the effort, the
+  // configuration, the way an agent was run, the skills that were shown, and a skill given with or without its references.
   const conditions = reportConditions(a, b);
+  const revision = conditions.compared ? reportRevision(a, b) : undefined;
+  if (revision) console.log(`${DIM}${revision}${RESET}`);
   conditions.lines.forEach((l) => console.log(l));
-  // Reasoning effort is the same trap wearing different clothes, and it is worse in one way: nothing
-  // else in the output hints at it, and the two series can share a model AND a sha while measuring
-  // different amounts of thinking. "default" is a row taken before EVAL_EFFORT existed.
-  const sameEffort = [...a.efforts].sort().join(",") === [...b.efforts].sort().join(",");
-  if (!sameEffort) {
-    console.log(
-      `${YELLOW}warning: different reasoning effort (${[...a.efforts].sort().join(",")} vs ` +
-        `${[...b.efforts].sort().join(",")}) — this diff measures the effort level, not the change.${RESET}`,
-    );
-  }
-  const shared = [...b.environments].filter(([id]) => a.environments.has(id));
-  const relations = shared.map(([id, env]) => relation(a.environments.get(id)!, env));
-  const otherList = relations.filter((r) => r === "other-list").length;
-  if (otherList) {
-    console.log(
-      `${DIM}note: ${otherList} case(s) saw another list of skills, both complete: names or descriptions ` +
-        `changed between the runs.${RESET}`,
-    );
-  }
-  const moved = shared.filter((_, i) => relations[i] === "different");
-  if (moved.length) {
-    const kinds = [...new Set(moved.map(([id, env]) => `${a.environments.get(id)} vs ${env}`))].sort();
-    console.log(
-      `${YELLOW}warning: ${moved.length} case(s) were given other skills, or a skill list that differs or is not ` +
-        `confirmed (${kinds.join("; ")}) — for them this diff may measure that, not the change.${RESET}`,
-    );
-  }
-  const configs = new Set([...a.configs, ...b.configs]);
-  if (configs.size > 1) {
-    console.log(`${YELLOW}warning: mixed configs (${[...configs].join(", ")}) — candidate and baseline are not comparable.${RESET}`);
-  }
 
   const gained: string[] = [];
   const lost: string[] = [];
@@ -438,8 +462,9 @@ export function main(args = process.argv.slice(2)): void {
     const ob = b.outcomes.get(node)!;
     if (oa === ob) continue;
 
-    // The norm is that of B's row, since B is the run being judged; an outcome means there is exactly one. When the
-    // two results come from different models or payloads, or it is not known whether they do, the line says so.
+    // The norm is that of B's row, since B is the run being judged; an outcome means there is exactly one. Where the
+    // two results do not share a condition, or it is not known whether they do, the line says so. That is about this
+    // pair, and no statement on whether A is in the norm of B.
     const lt = lifetime(records, b.rows.find((r) => caseOf(r) === node)!);
     const pct = lt.total ? `${lt.passed}/${lt.total} ${Math.round(lt.rate * 100)}%` : "unknown, no comparable rows";
     const bFailedToRun = b.failedToRun.has(node);

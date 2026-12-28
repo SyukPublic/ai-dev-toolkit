@@ -2,8 +2,8 @@
  * `eval:compare` beside a run that is still writing. The other process is made to finish exactly between the two reads,
  * so nothing here depends on timing: the first read of a ledger, whichever it is, is followed by its last writes.
  * And what the whole command says of one test whose rows were written under two drive letters, or that ran at several
- * models, configurations or effort levels or with several skill payloads, and what it says of the models and payloads
- * behind the results.
+ * models, configurations or effort levels or with several skill payloads, and what it says of the conditions behind the
+ * results and of the commit of the runs.
  */
 
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -352,14 +352,15 @@ test("every flip stands once in its own group, with its sign, name, lifetime and
   const line = (sign: string, name: string, rest: string) => `${sign} x.eval.ts > ${name}  lifetime ${rest}`;
   const [none, session] = ["unknown, no comparable rows", "[session errored, not a bad answer]"];
   const [model, payload] = ["[different models: m-1 vs z-1]", "[different payloads: with references vs SKILL.md alone]"];
+  const noList = "[skill environment unconfirmed: unrecorded vs unrecorded]";
   const found = groups(said);
   expect(found).toEqual({
     improved: [line("+", "t alone, a pass", "1/10 10%")],
     regressed: [line("-", "s alone, a fail", "9/10 90%")],
     [THIN]: [
-      line("-", "a no norm, a fail", none),
-      line("+", "b no norm, a pass", none),
-      line("-", "c no norm, broke", `${none} ${session}`),
+      line("-", "a no norm, a fail", `${none} ${noList}`),
+      line("+", "b no norm, a pass", `${none} ${noList}`),
+      line("-", "c no norm, broke", `${none} ${session} ${noList}`),
       line("-", "k alone, nine", "8/9 89%"),
       line("+", "l mixed, nine", "4/9 44%"),
       line("-", "m two marks", `2/3 67% ${model} ${payload}`),
@@ -404,4 +405,108 @@ test("a group without a flip is not printed, and the advice stands once beside t
   expect(look("no flip at all", calm)).toEqual(["improved 0", "regressed 0", "advice 0", "no flips"]);
   write("records", ...rowsOf("nothing shared", "in A alone", "PP").slice(0, 1), { ...rowsOf("nothing shared", "in B alone", "PP")[1] });
   expect(look("nothing shared")).toEqual(["improved 0", "regressed 0", "advice 0"]);
+});
+
+/** A row of the workflow or agent tier, with a confirmed list of skills. */
+const listed = (tier: string, name: string, over: object = {}) =>
+  ({ nodeid: `E:/repo/evals/${FILE} > ${tier}:x > ${name}`, session_id: "s", skill_source: "plugins", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "aaa", ...over });
+const REAL = { agent_run: "subagent", cli_version: "2.1.211", model_used: "z-1", effort: "high", effort_used: "high" };
+const INJECTED = { agent_run: undefined, cli_version: undefined, model_used: undefined, effort_used: undefined };
+
+test("another way to run the agent is called that at a regression, and the regression stays one", () => {
+  const name = "run mode";
+  const rows = rowsOf(name, name, "PPPPPPPPPPPF", { over: listed("agent", name, REAL), a: { ...INJECTED, git_sha: "aaaaaaa" }, b: { git_sha: "bbbbbbb" } });
+  write("records", ...rows);
+  expect(compare(`${name} A`, `${name} B`)).toContain(
+    `A ${name} A  sha aaaaaaa  z-1
+B ${name} B  sha bbbbbbb  z-1
+warning: different agent runs for 1 of 1 shared case(s) (injected vs subagent, CLI 2.1.211). How the agent was run may affect these results; the effect of the evaluated change cannot be isolated.
+
+improved (fail→pass): 0
+regressed (pass→fail): 1
+   - x.eval.ts > ${name}  lifetime 10/11 91% [different agent runs: injected vs subagent, CLI 2.1.211]
+`,
+  );
+});
+
+// The line itself, in every group and with both signs where a group has both. A never counts for B here.
+test.each<[group: string, ends: string, start: string]>([
+  ["improved", "FFFFFFFFFFP", "+ x.eval.ts > NAME  lifetime 1/10 10%"],
+  ["regressed", "PPPPPPPPPPF", "- x.eval.ts > NAME  lifetime 9/10 90%"],
+  [KNOWN, "PPPPFFFFFFP", "+ x.eval.ts > NAME  lifetime 5/10 50%"],
+  [KNOWN, "PPPPPFFFFPF", "- x.eval.ts > NAME  lifetime 5/10 50%"],
+  [THIN, "PFFP", "+ x.eval.ts > NAME  lifetime 2/3 67%"],
+  [THIN, "PFPF", "- x.eval.ts > NAME  lifetime 1/3 33%"],
+])("the line of a flip has every mark of its case: %s, %s", (group, ends, start) => {
+  const look = (kind: string, a: object) => {
+    const name = `${kind} ${group} ${ends}`;
+    write("records", ...rowsOf(name, name, ends, { over: listed("agent", name, REAL), a }));
+    const found = groups(compare(`${name} A`, `${name} B`));
+    expect(Object.entries(found).filter(([, lines]) => lines.length).map(([g]) => g)).toEqual([group]);
+    return [found[group], start.replace("NAME", name)] as const;
+  };
+  const [other, line] = look("other", { ...INJECTED, model: "m-1", effort: "low", config: "baseline", skill_listing_mode: "cli", skill_listing_visibility: "partial", skill_listing_id: "bbb" });
+  expect(other).toEqual([
+    `${line} [different models: m-1 vs z-1] [different requested effort: low vs high, reported high] [different configurations: baseline vs candidate] ` +
+      "[different agent runs: injected vs subagent, CLI 2.1.211] [different skill environments: plugins/cli/partial#bbb vs plugins/complete#aaa]",
+  ]);
+  const [open, line_] = look("open", { ...REAL, model_used: undefined, model: undefined, effort: undefined, effort_used: undefined, config: undefined, cli_version: undefined, session_id: undefined, skill_source: undefined });
+  expect(open).toEqual([
+    `${line_} [model unconfirmed: not recorded vs z-1] [effort unconfirmed: default vs high, reported high] [configuration unconfirmed: not recorded vs candidate] ` +
+      "[agent run unconfirmed: subagent, CLI not recorded vs subagent, CLI 2.1.211] [skill environment unconfirmed: unrecorded vs plugins/complete#aaa]",
+  ]);
+});
+
+test("two incomplete lists stand in the order of the runs at the flip, from either side", () => {
+  const name = "two lists";
+  const partial = { skill_source: "project", skill_listing_mode: "cli", skill_listing_visibility: "partial" };
+  write("records", ...rowsOf(name, name, "PF", { over: listed("workflow", name, partial), b: { skill_listing_id: "bbb" } }));
+  const flip = (...ids: string[]) => groups(compare(...ids.map((id) => `${name} ${id}`)))[THIN];
+  expect(flip("A", "B")).toEqual([`- x.eval.ts > ${name}  lifetime 0/1 0% [different skill environments: project/cli/partial#aaa vs project/cli/partial#bbb]`]);
+  expect(flip("B", "A")).toEqual([`+ x.eval.ts > ${name}  lifetime 1/1 100% [different skill environments: project/cli/partial#bbb vs project/cli/partial#aaa]`]);
+});
+
+test("each flip has the marks of its own case, beside one without any", () => {
+  const runs = "side by side";
+  write("records",
+    ...rowsOf(runs, "effort asked", "PF", { a: { effort: "high" }, b: { effort: "low" } }),
+    ...rowsOf(runs, "effort not asked", "PF", { b: { effort: "low" } }),
+    ...rowsOf(runs, "other config", "PF", { a: { config: "baseline" } }),
+    ...rowsOf(runs, "same", "PF"),
+  );
+  const said = compare(`${runs} A`, `${runs} B`);
+  expect(said).toContain(`warning: different requested effort for 1 of 4 shared case(s) (high vs low). The levels that ran are not confirmed on both sides; the effect of the evaluated change cannot be isolated.
+   ~ x.eval.ts > effort asked
+warning: the reasoning effort could not be established for 1 of 4 shared case(s) (default vs low). Effort comparability is unconfirmed.
+   ~ x.eval.ts > effort not asked
+warning: different configurations for 1 of 4 shared case(s) (baseline vs candidate). The configuration may affect these results; the effect of the evaluated change cannot be isolated.
+   ~ x.eval.ts > other config
+
+`);
+  expect(groups(said)[THIN]).toEqual([
+    "- x.eval.ts > effort asked  lifetime 0/1 0% [different requested effort: high vs low]",
+    "- x.eval.ts > effort not asked  lifetime 0/1 0% [effort unconfirmed: default vs low]",
+    "- x.eval.ts > other config  lifetime 0/1 0% [different configurations: baseline vs candidate]",
+    "- x.eval.ts > same  lifetime 1/2 50%",
+  ]);
+});
+
+test("one commit is said of the runs and beside their plugins, and nothing where the runs share no result", () => {
+  const name = "one commit";
+  const [sha, note] = [{ git_sha: "abc1234" }, "note: Both runs record the same Git SHA."];
+  const look = (id: string, a: object, b: object) => {
+    write("records", ...rowsOf(`${name} ${id}`, name, "PP", { over: sha, a, b }));
+    return compare(`${name} ${id} A`, `${name} ${id} B`);
+  };
+  const other = look("plugins", { plugins_digest: "p1" }, { plugins_digest: "p2", dirty: true });
+  expect(other).toContain(`\nplugins under test: p1 vs p2\n${note} Run B reports uncommitted changes.\n\nimproved`);
+  expect(look("unnamed", { plugins_digest: "p1" }, {})).toContain(`\nplugins under test: p1 vs not recorded\n${note} Neither run reports uncommitted changes.\n`);
+  expect(look("same", {}, {})).not.toMatch(/plugins under test|warning:|noise|version/);
+  const apart = look("apart", { nodeid: "E:/repo/evals/y > skill:x > y", effort: "high" }, { config: "baseline" });
+  expect(apart).toContain("nothing is compared here");
+  expect(apart).not.toMatch(/Git SHA|warning:/);
+  // Several revisions in one run, written in another order.
+  const beside = (id: string, plugins_digest: string) => ({ ...rowsOf(`${name} ${id}`, "beside", "P", { over: { ...sha, plugins_digest } })[0] });
+  write("records", { ...beside("x", "p2"), run_id: `${name} several A` }, { ...beside("x", "p1"), run_id: `${name} several B` });
+  expect(look("several", { plugins_digest: "p1" }, { plugins_digest: "p2" })).not.toContain("plugins under test");
 });
