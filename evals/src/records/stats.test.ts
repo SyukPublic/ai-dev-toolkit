@@ -22,6 +22,8 @@ import {
   ledgerRows,
   relation,
   skillEnvironment,
+  skillsMatch,
+  skillsPart,
   testId,
   withEvidence,
   writtenBy,
@@ -157,6 +159,52 @@ describe("skill environments", () => {
       expect(relation(a, b), `${a} vs ${b}`).toBe("different");
       expect(relation(b, a), `${b} vs ${a}`).toBe("different");
     }
+  });
+
+  test.each<[string, a: string, b: string, "same" | "different" | "unknown"]>([
+    // what `relation` lets compare
+    ["one list", "project/complete#a", "project/complete#a", "same"],
+    ["two confirmed lists with two texts", "project/complete#a", "project/complete#b", "same"],
+    ["two confirmed lists known by two revisions", "project/complete~a", "project/complete~b", "same"],
+    ["one incomplete list", "project/cli/partial#a", "project/cli/partial#a", "same"],
+    ["no skills on either side", NO_SKILLS, NO_SKILLS, "same"],
+    // a part that both name
+    ["two sources", "project/complete#a", "plugins/complete#a", "different"],
+    ["complete and not", "project/complete#a", "project/cli/partial#a", "different"],
+    ["two limits", "project/cli/partial#a", "project/full/partial#a", "different"],
+    ["two incomplete lists", "project/cli/partial#a", "project/cli/partial#b", "different"],
+    ["the description there and not", "project/complete#a+target", "project/complete#a-target", "different"],
+    ["none by design against a list", NO_SKILLS, "project/complete#a", "different"],
+    // nothing that both name differs
+    ["an old row", UNRECORDED, "project/complete#a", "unknown"],
+    ["an old row and none by design", UNRECORDED, NO_SKILLS, "unknown"],
+    ["two old rows", UNRECORDED, UNRECORDED, "unknown"],
+    ["a list that is not confirmed, twice", "project/full/unknown", "project/full/unknown", "unknown"],
+    ["a complete list without any id", "project/complete", "project/complete#a", "unknown"],
+    ["two incomplete lists known by two revisions", "project/cli/partial~a", "project/cli/partial~b", "unknown"],
+    ["an incomplete list by its text and by its revision", "project/cli/partial#a", "project/cli/partial~b", "unknown"],
+    ["a limit that is not known", "project/cli/partial#a", "project/unknown/partial#a", "unknown"],
+    // the description under test on record once: complete is not confirmed where it is known to be missing
+    ["seen, not on record", "project/complete#a+target", "project/complete#a", "unknown"],
+    ["seen, not on record, two texts", "project/complete#a+target", "project/complete#b", "unknown"],
+    ["missing, not on record", "project/complete#a-target", "project/complete#a", "unknown"],
+    ["missing, not on record, two texts", "project/complete#a-target", "project/complete#b", "different"],
+    ["missing, not on record, two revisions", "project/complete~a-target", "project/complete~b", "unknown"],
+    ["incomplete, seen, not on record", "project/cli/partial#a+target", "project/cli/partial#a", "unknown"],
+    ["incomplete, seen, not on record, two texts", "project/cli/partial#a+target", "project/cli/partial#b", "different"],
+  ])("what is established of the skills of two sessions: %s", (_, a, b, state) => {
+    for (const [x, y] of [[a, b], [b, a]]) {
+      expect(skillsMatch(x, y)).toBe(state);
+      expect(relation(x, y) !== "different").toBe(state === "same"); // it says more of what does not compare, and nothing else
+      expect(skillsMatch(`subagent 2.1.211 m-1 high | ${x}`, y)).toBe(state); // how the agent ran is not asked here
+    }
+  });
+
+  test("a mode or visibility that is missing is one that is unknown", () => {
+    const partial = (over: Partial<EvalRecord>) => skillEnvironment(rec({ ...CONFIRMED, skill_listing_id: "aaa", skill_listing_visibility: "partial", ...over }));
+    expect(skillsMatch(partial({ skill_listing_mode: undefined }), partial({ skill_listing_mode: "unknown" as never }))).toBe("same");
+    expect(skillsMatch(partial({ skill_listing_visibility: undefined }), partial({ skill_listing_visibility: "unknown" }))).toBe("unknown");
+    expect(skillsPart(`subagent 2.1.211 m-1 high | ${NO_SKILLS}`)).toBe(NO_SKILLS);
   });
 
   test("what is not confirmed does not compare even with itself, whatever else is known of it", () => {

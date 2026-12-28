@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { EVALS_DIR } from "./artifacts/paths.js";
-import { caseOf, classifyFlip, lifetime, loadRuns, modelMatch, reportConditions, reportUnscored } from "./compare.js";
+import { caseOf, classifyFlip, lifetime, loadRuns, modelMatch, reportConditions, reportRevision, reportUnscored } from "./compare.js";
 import { UNRECORDED, evidenceKey, skillEnvironment, withEvidence, type EvalRecord } from "./records/stats.js";
 
 const lt = (passed: number, total: number) => ({ passed, total, rate: total ? passed / total : 0 });
@@ -266,7 +266,6 @@ describe("loadRuns", () => {
     for (const order of [rows, [...rows].reverse()]) {
       const run = loadRuns([...order, row({ nodeid: "b" })]).get("r")!;
       expect([...run.outcomes]).toEqual([["b", true]]);
-      expect([...run.environments.keys()]).toEqual(["b"]);
       expect(reportUnscored("r", run.rows, run.repeated, []).join("\n")).toMatch(/several records of one case in r: 1[^]*1\/2 passed, 1 not scored/);
     }
   });
@@ -275,16 +274,15 @@ describe("loadRuns", () => {
     const rows = [row({ nodeid: UPPER }), row({ nodeid: LOWER, outcome: false })];
     for (const order of [rows, [...rows].reverse()]) {
       const run = loadRuns(order).get("r")!;
-      expect([run.outcomes.size, run.environments.size]).toEqual([0, 0]);
+      expect(run.outcomes.size).toBe(0);
       expect(run.rows).toEqual(order); // with the nodeid each was written with
       expect([...run.repeated]).toEqual([[UPPER, order]]);
       expect(reportUnscored("r", run.rows, run.repeated, []).join("\n")).toMatch(/several records of one case in r: 1[^]*1\/2 passed/);
     }
   });
 
-  it("knows no environment of a run that measured nothing, and warns of none", () => {
+  it("takes no result from a run that measured nothing", () => {
     const run = loadRuns([row({ outcome: false, agent_run: "subagent", measurement_error: "the time was up" }), row({ nodeid: "b" })]).get("r")!;
-    expect([...run.environments.keys()]).toEqual(["b"]);
     expect([...run.outcomes.keys()]).toEqual(["b"]);
     expect(reportUnscored("r", run.rows, run.repeated, []).join("\n")).toMatch(/not scored in r: 1/);
   });
@@ -344,7 +342,7 @@ describe("reportConditions", () => {
   const plain = (lines: string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const report = (a: Row[], b: Row[], mix = (rows: EvalRecord[]) => rows) => {
     const rows = ([["A", a], ["B", b]] as const).flatMap(([run_id, list]) =>
-      list.map(([label, model, over]) => ({ run_id, skill_refs: false, nodeid: `E:/repo/evals/p/x.eval.ts > skill:x > ${label}`, label, model, outcome: true, ...over }) as EvalRecord));
+      list.map(([label, model, over]) => ({ run_id, config: "candidate", skill_refs: false, nodeid: `E:/repo/evals/p/x.eval.ts > skill:x > ${label}`, label, model, outcome: true, ...over }) as EvalRecord));
     const runs = loadRuns(mix(rows));
     const { compared, lines, marks } = reportConditions(runs.get("A")!, runs.get("B")!);
     return { compared, lines: plain(lines), marks: [...marks].map(([id, m]) => id.split(" > ").at(-1) + plain([m])[0]).sort() };
@@ -459,7 +457,7 @@ describe("reportConditions", () => {
         [{ ...NONE, skill_refs: true }, NONE],
         [{ ...NONE, skill_refs: true }, ALONE],
         [REFS, NONE],
-        ...[{ config: "baseline" }, { nodeid: "f > retrieval:x > c" }, { nodeid: "f > agent:x > c" }].map((o) => [{ ...REFS, ...o }, { ...ALONE, ...o }]),
+        ...[{ config: "baseline" }, { nodeid: "f > retrieval:x > c", session_id: "s" }, { nodeid: "f > agent:x > c", session_id: "s" }].map((o) => [{ ...REFS, ...o }, { ...ALONE, ...o }]),
       ]) {
         expect(report([c(a)], [c(b)])).toEqual(nothing(1));
         expect(report([c(b)], [c(a)])).toEqual(nothing(1));
@@ -506,10 +504,164 @@ describe("reportConditions", () => {
     });
   });
 
+  /** One case, "c", whose two rows have these fields. */
+  const pair = (a: Partial<EvalRecord>, b: Partial<EvalRecord>) => report([["c", "m-1", a]], [["c", "m-1", b]]);
+  const LIST = { session_id: "s", skill_source: "project", skill_listing_mode: "full", skill_listing_visibility: "complete", skill_listing_id: "aaa" } as const;
+  const isolated = (what: string) => `${what}; the effect of the evaluated change cannot be isolated.`;
+  const OTHER_EFFORT = isolated("The effort may affect these results");
+  const OTHER_REQUEST = isolated("The levels that ran are not confirmed on both sides");
+
+  // [requested, reported]. The mark is the one from the first to the second; the other way its two sides change places.
+  type Effort = [requested?: string, reported?: string];
+  it.each<[string, Effort, Effort, kind: string, shown?: [string, string]]>([
+    ["1 two requests, one reported level", ["xhigh", "high"], ["high", "high"], ""],
+    ["1 a request and none, one reported level", [undefined, "high"], ["high", "high"], ""],
+    ["2 one request, two reported levels", ["xhigh", "xhigh"], ["xhigh", "high"], "different reported effort", ["xhigh, reported xhigh", "xhigh, reported high"]],
+    ["2 no request, two reported levels", [undefined, "medium"], [undefined, "high"], "different reported effort", ["default, reported medium", "default, reported high"]],
+    ["3 two requests, none reported", ["xhigh"], ["high"], "different requested effort", ["xhigh", "high"]],
+    ["3 two requests, the lower one reported", ["xhigh"], ["high", "high"], "different requested effort", ["xhigh", "high, reported high"]],
+    ["3 two requests, the higher one lowered", ["xhigh", "high"], ["high"], "different requested effort", ["xhigh, reported high", "high"]],
+    ["4 a request and none", [], ["high"], "effort unconfirmed", ["default", "high"]],
+    ["4 a request and none, which reports that level", [undefined, "high"], ["high"], "effort unconfirmed", ["default, reported high", "high"]],
+    ["5 one request, lowered on the one side that reports", ["xhigh", "high"], ["xhigh"], "effort unconfirmed", ["xhigh, reported high", "xhigh"]],
+    ["6 no request, one side reports", [], [undefined, "medium"], "effort unconfirmed", ["default", "default, reported medium"]],
+    ["7 one request, confirmed on one side", ["high", "high"], ["high"], ""],
+    ["8 one request, nothing reported", ["high"], ["high"], ""],
+    ["8 no request, nothing reported", [], [], ""],
+  ])("tells what is requested from what is reported, rule %s", (_, [effort, effort_used], [effort_, used_], kind, shown) => {
+    const [a, b] = [{ effort, effort_used }, { effort: effort_, effort_used: used_ }];
+    const [x, y] = shown ?? [];
+    expect(pair(a, b).marks).toEqual(kind ? [`c [${kind}: ${x} vs ${y}]`] : []);
+    expect(pair(b, a).marks).toEqual(kind ? [`c [${kind}: ${y} vs ${x}]`] : []);
+    if (!kind) expect(pair(a, b).lines).toEqual([]);
+  });
+
+  it("says of the efforts of two runs what is true of each case, and which", () => {
+    const [a, b]: Row[][] = [
+      [["c", "m-1", { effort: "high", effort_used: "high" }], ["d", "m-1", { effort: "high" }], ["e", "m-1"], ["f", "m-1", { effort: "low" }]],
+      [["c", "m-1", { effort: "high", effort_used: "low" }], ["d", "m-1", { effort: "low" }], ["e", "m-1", { effort: "low" }], ["f", "m-1", { effort: "low" }]],
+    ];
+    expect(report(a, b).lines).toEqual([
+      `warning: different reported effort for 1 of 4 shared case(s) (high, reported high vs high, reported low). ${OTHER_EFFORT}`,
+      "   ~ x.eval.ts > c",
+      `warning: different requested effort for 1 of 4 shared case(s) (high vs low). ${OTHER_REQUEST}`,
+      "   ~ x.eval.ts > d",
+      "warning: the reasoning effort could not be established for 1 of 4 shared case(s) (default vs low). Effort comparability is unconfirmed.",
+      "   ~ x.eval.ts > e",
+    ]);
+    // One set of efforts in both runs, and yet another one for each case.
+    const swapped = report([["c", "m-1", { effort: "high" }], ["d", "m-1", { effort: "low" }]], [["c", "m-1", { effort: "low" }], ["d", "m-1", { effort: "high" }]]);
+    expect(swapped.lines).toEqual([`warning: different requested effort for 2 of 2 shared case(s) (high vs low: 1; low vs high: 1). ${OTHER_REQUEST}`]);
+  });
+
+  it("asks for the configuration by case, so both may stand in both runs", () => {
+    const base: Partial<EvalRecord> = { config: "baseline" };
+    expect(report([["c", "m-1"], ["d", "m-1", base]], [["c", "m-1"], ["d", "m-1", base]])).toEqual(nothing(2));
+    expect(report([["c", "m-1"], ["d", "m-1", base]], [["c", "m-1", base], ["d", "m-1"]])).toEqual({
+      compared: 2,
+      lines: [`warning: different configurations for 2 of 2 shared case(s) (baseline vs candidate: 1; candidate vs baseline: 1). ${isolated("The configuration may affect these results")}`],
+      marks: ["c [different configurations: candidate vs baseline]", "d [different configurations: baseline vs candidate]"],
+    });
+    expect(pair({ config: undefined }, {})).toEqual({
+      compared: 1,
+      lines: ["warning: the configuration could not be established for 1 of 1 shared case(s) (not recorded vs candidate). Comparability of the configurations is unconfirmed."],
+      marks: ["c [configuration unconfirmed: not recorded vs candidate]"],
+    });
+  });
+
+  it("names the way an agent was run, and not the skills, where only that differs", () => {
+    const injected = { ...LIST, nodeid: "f > agent:x > c", skill_source: "plugins", effort: "high" } as const;
+    const real = { ...injected, agent_run: "subagent", cli_version: "2.1.211", model_used: "m-1", effort_used: "high" } as const;
+    expect(pair(injected, real)).toEqual({
+      compared: 1,
+      lines: [`warning: different agent runs for 1 of 1 shared case(s) (injected vs subagent, CLI 2.1.211). ${isolated("How the agent was run may affect these results")}`],
+      marks: ["c [different agent runs: injected vs subagent, CLI 2.1.211]"],
+    });
+    expect(pair(real, { ...real, cli_version: "2.1.358" }).marks).toEqual(["c [different agent runs: subagent, CLI 2.1.211 vs subagent, CLI 2.1.358]"]);
+    expect(pair(real, { ...real, cli_version: undefined })).toEqual({
+      compared: 1,
+      lines: ["warning: the way the agent was run could not be established for 1 of 1 shared case(s) (subagent, CLI 2.1.211 vs subagent, CLI not recorded). Comparability of the agent runs is unconfirmed."],
+      marks: ["c [agent run unconfirmed: subagent, CLI 2.1.211 vs subagent, CLI not recorded]"],
+    });
+    expect(pair(real, { ...real, effort: "xhigh", effort_used: "xhigh" }).marks).toEqual(["c [different reported effort: high, reported high vs xhigh, reported xhigh]"]);
+    expect(pair(real, { ...real, model: "z-1", model_used: "z-1" }).marks).toEqual(["c [different models: m-1 vs z-1]"]);
+    expect(pair(real, real)).toEqual(nothing(1));
+    // The CLI of an injected session is no part of its environment either.
+    expect(pair({ ...injected, cli_version: "2.1.211" }, { ...injected, cli_version: "2.1.358" })).toEqual(nothing(1));
+  });
+
+  it("shows the skills of each side in its own place, and not the way the agent was run", () => {
+    const partial = { ...LIST, skill_listing_mode: "cli", skill_listing_visibility: "partial" } as const;
+    expect(pair(partial, { ...partial, skill_listing_id: "bbb" })).toEqual({
+      compared: 1,
+      lines: [`warning: different skill environments for 1 of 1 shared case(s) (project/cli/partial#aaa vs project/cli/partial#bbb). ${isolated("The skills a session was shown may affect these results")}`],
+      marks: ["c [different skill environments: project/cli/partial#aaa vs project/cli/partial#bbb]"],
+    });
+    expect(pair({ ...partial, skill_listing_id: "bbb" }, partial).marks).toEqual(["c [different skill environments: project/cli/partial#bbb vs project/cli/partial#aaa]"]);
+    const agent = { ...LIST, nodeid: "f > agent:x > c", skill_source: "plugins", agent_run: "subagent", cli_version: "2.1.211", model_used: "m-1", effort_used: "high" } as const;
+    expect(pair(agent, { ...agent, skill_source: undefined }).marks).toEqual(["c [different skill environments: plugins/complete#aaa vs no-skills]"]);
+    const old = { nodeid: "f > workflow:x > c" };
+    expect(pair(old, { ...LIST, ...old })).toEqual({
+      compared: 1,
+      lines: ["warning: the skill environment could not be confirmed for 1 of 1 shared case(s) (unrecorded vs project/complete#aaa). Comparability of the skill environments is unconfirmed."],
+      marks: ["c [skill environment unconfirmed: unrecorded vs project/complete#aaa]"],
+    });
+  });
+
+  it("takes the description under test on record once for unknown, unless something else is proven", () => {
+    const act = (skill_described?: boolean, skill_listing_id = "aaa") => ({ ...LIST, case_kind: "activation", skill_described, skill_listing_id }) as const;
+    const [open, other] = ["skill environment unconfirmed", "different skill environments"];
+    for (const [a, b, kind, x, y] of [
+      [act(true), act(), open, "+target", "#aaa"],
+      [act(true), act(undefined, "bbb"), open, "+target", "#bbb"],
+      [act(false), act(), open, "-target", "#aaa"],
+      [act(false), act(undefined, "bbb"), other, "-target", "#bbb"], // complete, and yet not confirmed: here the texts count
+      [act(true), act(false), other, "+target", "#aaa-target"],
+    ] as const) {
+      const [s, t] = [`project/complete#aaa${x}`, `project/complete${y}`];
+      expect(pair(a, b).marks).toEqual([`c [${kind}: ${s} vs ${t}]`]);
+      expect(pair(b, a).marks).toEqual([`c [${kind}: ${t} vs ${s}]`]);
+    }
+    expect(pair(act(true), act(true, "bbb")).marks).toEqual([]);
+  });
+
+  it("notes two complete lists without a mark, and says that their texts differ only where that is on record", () => {
+    const TEXTS = "note: for 1 of 1 shared case(s) both skill lists were complete, and their recorded texts differ.";
+    const OPEN = "note: for 1 of 1 shared case(s) both skill lists were complete, and the rows do not show whether their texts differ.";
+    const byRevision = (plugins_digest: string) => ({ ...LIST, skill_listing_id: undefined, plugins_digest });
+    const noted = (line: string) => ({ compared: 1, lines: [line], marks: [] });
+    expect(pair(LIST, { ...LIST, skill_listing_id: "bbb" })).toEqual(noted(TEXTS));
+    expect(pair(byRevision("p1"), byRevision("p2"))).toEqual(noted(OPEN));
+    expect(pair(byRevision("p1"), { ...LIST, plugins_digest: "p1" })).toEqual(noted(OPEN));
+    expect(pair({ ...LIST, plugins_digest: "p1" }, byRevision("p1"))).toEqual(noted(OPEN));
+    expect(pair(byRevision("p1"), byRevision("p1"))).toEqual(nothing(1));
+    const both = report([["c", "m-1", LIST], ["d", "m-1", byRevision("p1")], ["e", "m-1", LIST]], [["c", "m-1", { ...LIST, skill_listing_id: "bbb" }], ["d", "m-1", byRevision("p2")], ["e", "m-1", LIST]]);
+    expect(both).toEqual({ compared: 3, lines: [TEXTS.replace("1 of 1", "1 of 3"), OPEN.replace("1 of 1", "1 of 3")], marks: [] });
+  });
+
+  it("asks no row for its conditions that is no result shared by both runs", () => {
+    const other: Partial<EvalRecord> = { ...LIST, skill_listing_visibility: "partial", effort: "low", config: "baseline" };
+    const lost = { ...other, outcome: false, measurement_error: "refused" };
+    const a: Row[] = [["c", "m-1"], ["judge", "m-1", { ...other, ...failed }], ["lost", "m-1", lost], ["twice", "m-1", other], ["twice", "m-1", other], ["only in A", "m-1", other]];
+    const b: Row[] = [["c", "m-1"], ["judge", "m-1"], ["lost", "m-1"], ["twice", "m-1"], ["only in B", "m-1", other]];
+    expect(report(a, b)).toEqual(nothing(1));
+    expect(report(b, a)).toEqual(nothing(1));
+  });
+
+  it("marks one case with all that is said of it, in one order", () => {
+    const a = { ...LIST, nodeid: "f > agent:x > c", skill_listing_visibility: "partial", effort: "low" } as const;
+    const b = { ...LIST, nodeid: "f > agent:x > c", model: "z-1", effort: "high", effort_used: "high", config: "baseline", agent_run: "subagent", cli_version: "2.1.211" } as const;
+    expect(pair(a, b).marks).toEqual([
+      "c [different models: m-1 vs z-1] [different requested effort: low vs high, reported high] [different configurations: candidate vs baseline] " +
+        "[different agent runs: injected vs subagent, CLI 2.1.211] [different skill environments: project/full/partial#aaa vs project/complete#aaa]",
+    ]);
+  });
+
   it("says when nothing is compared, and claims no difference then", () => {
     const none = { compared: 0, lines: ["note: no case has a result in both runs, so nothing is compared here."], marks: [] };
     expect(report([["c", "m-1"]], [["d", "z-1"]])).toEqual(none);
     expect(report([["c", "m-1", failed]], [["c", "z-1"]])).toEqual(none);
+    expect(report([["c", "m-1", { effort: "high" }]], [["d", "m-1", { effort: "low", config: "baseline" }]])).toEqual(none);
   });
 
   it("says the same whatever the order of the rows, and the reverse for the reverse", () => {
@@ -520,5 +672,34 @@ describe("reportConditions", () => {
     expect(report(a, b, (rows) => [...rows].reverse())).toEqual(said);
     expect(report(a, b, (rows) => rows.filter((_, i) => i % 2).concat(rows.filter((_, i) => i % 2 === 0)))).toEqual(said);
     expect(report(b, a).lines[0]).toContain("different models for 3 of 5 shared case(s) (m-1 vs z-1: 1; z-1 vs m-1: 2)");
+  });
+});
+
+describe("reportRevision", () => {
+  const say = (a: Partial<EvalRecord>[], b: Partial<EvalRecord>[]) => {
+    const rows = ([["A", a], ["B", b]] as const).flatMap(([run_id, list]) => list.map((r, i) => ({ run_id, nodeid: `c${i}`, label: `c${i}`, outcome: true, git_sha: "abc1234", dirty: false, ...r }) as EvalRecord));
+    const runs = loadRuns(rows);
+    return reportRevision(runs.get("A")!, runs.get("B")!);
+  };
+  const said = (who: string) => `note: Both runs record the same Git SHA. ${who} uncommitted changes.`;
+  const dirty = { dirty: true };
+
+  it("repeats what the runs record of one commit, and concludes nothing", () => {
+    expect(say([{}], [{}])).toBe(said("Neither run reports"));
+    expect(say([dirty], [{}])).toBe(said("Run A reports"));
+    expect(say([{}], [dirty])).toBe(said("Run B reports"));
+    expect(say([dirty], [dirty])).toBe(said("Both runs report"));
+  });
+
+  it("speaks of whole runs: a row without a verdict counts, and the plugins do not", () => {
+    expect(say([{}, { ...dirty, judge_error: "no reply" }], [{}])).toBe(said("Run A reports"));
+    expect(say([{ plugins_digest: "p1" }], [{ plugins_digest: "p2" }])).toBe(said("Neither run reports"));
+  });
+
+  it("is silent without one commit that Git named", () => {
+    expect(say([{}], [{ git_sha: "def5678" }])).toBeUndefined();
+    expect(say([{}, { git_sha: "def5678" }], [{}])).toBeUndefined();
+    expect(say([{}, { git_sha: "def5678" }], [{ git_sha: "def5678" }, {}])).toBeUndefined();
+    expect(say([{ git_sha: "unknown" }], [{ git_sha: "unknown" }])).toBeUndefined();
   });
 });
