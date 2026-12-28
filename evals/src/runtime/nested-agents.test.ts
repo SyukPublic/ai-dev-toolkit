@@ -30,6 +30,8 @@ const endOf = (events: Event[], session: Ending = {}, under?: string): Ending =>
 const lost = (n: number, of: number, each: string, kind?: string): Ending => ({
   subtype: "error", failure: `${n} of ${of} nested agents ended without a result: ${each}`, ...(kind && { api: { kind } }),
 });
+/** Nobody can say that one was lost, and nobody can say that none was. */
+const maybe = (of: number, each: string, n = "1"): Ending => ({ subtype: "error", failure: `${n} of ${of} nested agents may have ended without a result: ${each}` });
 const orders = <T>(xs: T[]): T[][] => (xs.length < 2 ? [xs] : xs.flatMap((x, i) => orders(xs.filter((_, j) => j !== i)).map((rest) => [x, ...rest])));
 
 const ONE = lost(1, 1, "worker (server_error)", "server_error");
@@ -101,8 +103,6 @@ const stranger = (status: string) => end("a", status, { tool_use_id: "t-x" });
 const noCall = (status: string) => end("a", status, { tool_use_id: undefined });
 const errorA = says("a", "server_error");
 const atLeast = (n: number, of: number, each: string): Ending => ({ subtype: "error", failure: `at least ${lost(n, of, each).failure}` });
-/** Nobody can say that one was lost, and nobody can say that none was. */
-const maybe = (of: number, each: string, n = "1"): Ending => ({ subtype: "error", failure: `${n} of ${of} nested agents may have ended without a result: ${each}` });
 /** The agent `a` again, by a start that does not say which call it is. */
 const U = start("a", { tool_use_id: undefined });
 
